@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AL-HARRAM MANAGEMENT SYSTEM (Rev. 1.0.0)</title>
+    <meta name="description" content="AL-HARRAM ENTERPRISES, KOHAT. — Enterprise distribution management system with offline support, RBAC, MR targets, doctor investments, and cash book." />
+    <meta property="og:title" content="AL-HARRAM MANAGEMENT SYSTEM (Rev. 1.0.0)" />
+    <meta property="og:description" content="AL-HARRAM ENTERPRISES, KOHAT. — Enterprise distribution management system with offline support, RBAC, MR targets, doctor investments, and cash book." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="AlHarram ERP" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      (function () {
+        var FLAG = 'atlas_sw_recovered';
+        function recoverFromStaleBundle() {
+          try {
+            if (sessionStorage.getItem(FLAG)) return;
+            sessionStorage.setItem(FLAG, '1');
+            var tasks = [];
+            if ('serviceWorker' in navigator) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                })
+              );
+            }
+            if ('caches' in window) {
+              tasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                })
+              );
+            }
+            Promise.all(tasks).finally(function () {
+              window.location.reload();
+            });
+          } catch (e) {}
+        }
+        window.addEventListener(
+          'error',
+          function (ev) {
+            var msg = (ev && ev.message) || '';
+            var target = ev && ev.target;
+            var isScriptEl = target && target.tagName === 'SCRIPT';
+            if (isScriptEl || msg.indexOf("Unexpected token '<'") !== -1 || msg.indexOf('Failed to fetch dynamically imported module') !== -1) {
+              recoverFromStaleBundle();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

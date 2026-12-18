@@ -1,0 +1,8 @@
+{
+  "name": "AL-HARRAM ERP",
+  "description": "Ready-to-use enterprise web ERP with secure role-based access control for Admin, Manager, and Employee workflows across Sales, Inventory, Procurement, and Finance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

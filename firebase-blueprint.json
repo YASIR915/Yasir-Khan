@@ -1,0 +1,954 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Workspace staff profile and RBAC role assignment without direct PII fields.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "allowedModules": { "type": "array", "description": "Optional per-user allowed module IDs overriding default role tabs." },
+        "ccvPermissions": { "type": "array", "description": "Optional granular CCV action permissions (ccv_create, ccv_edit, ccv_cancel, ccv_print, ccv_handover, ccv_reopen, ccv_warehouse)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "department", "jobTitle", "status", "createdAt", "updatedAt"]
+    },
+    "UserPrivateContact": {
+      "title": "UserPrivateContact",
+      "description": "Isolated PII contact information for a user (owner and admin only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "RoleInvite": {
+      "title": "RoleInvite",
+      "description": "Admin-issued pre-authorization assigning a role and optional custom module list to a verified email address.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "assignedRole": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "allowedModules": { "type": "array", "description": "Optional custom module access list." },
+        "ccvPermissions": { "type": "array", "description": "Optional granular CCV action permissions." },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "assignedRole", "department", "jobTitle", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Accounts receivable customer & distribution party directory record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "custCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "ntn": { "type": "string", "maxLength": 40 },
+        "custType": { "type": "string", "maxLength": 40 },
+        "licenseNo": { "type": "string", "maxLength": 60 },
+        "licenseExpiry": { "type": "string", "maxLength": 20 },
+        "form9No": { "type": "string", "maxLength": 60 },
+        "form9Expiry": { "type": "string", "maxLength": 20 },
+        "creditLimit": { "type": "number" },
+        "balance": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "company", "email", "creditLimit", "balance", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Procurement supplier and accounts payable vendor record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "paymentTerms": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "balance": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "company", "email", "category", "paymentTerms", "balance", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory catalog SKU with stock levels, MRP, and TP (-15%) pricing.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "sku": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[A-Z0-9\\-_]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "costPrice": { "type": "number" },
+        "unitPrice": { "type": "number", "description": "Trade Price (TP = MRP - 15%)" },
+        "mrp": { "type": "number", "description": "Maximum Retail Price (MRP)" },
+        "stockQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "warehouseLocation": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["active", "discontinued"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "sku", "name", "category", "unit", "costPrice", "unitPrice", "stockQty", "reorderLevel", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Distribution sales invoice header linked to a customer/party with TP pricing, bonus, license, Form 9, and 236H WHT.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "invoiceNumber": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "ccv": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyCode": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "partyAddress": { "type": "string", "maxLength": 240 },
+        "partyNtn": { "type": "string", "maxLength": 40 },
+        "partyType": { "type": "string", "maxLength": 40 },
+        "licenseNo": { "type": "string", "maxLength": 60 },
+        "licenseExpiry": { "type": "string", "maxLength": 20 },
+        "form9No": { "type": "string", "maxLength": 60 },
+        "form9Expiry": { "type": "string", "maxLength": 20 },
+        "bookerName": { "type": "string", "maxLength": 100 },
+        "salesmanName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["draft", "issued", "paid", "overdue", "void"] },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "subtotal": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "whtRate": { "type": "number" },
+        "whtAmount": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "totalUnits": { "type": "number" },
+        "totalBonus": { "type": "number" },
+        "totalCartons": { "type": "number" },
+        "totalPackets": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "amountInWords": { "type": "string", "maxLength": 240 },
+        "itemCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "settlementPartyAddress": { "type": "string", "maxLength": 240 },
+        "settlementPartyNtn": { "type": "string", "maxLength": 40 },
+        "settlementPartyType": { "type": "string", "maxLength": 40 },
+        "settlementLicenseNo": { "type": "string", "maxLength": 60 },
+        "settlementLicenseExpiry": { "type": "string", "maxLength": 20 },
+        "settlementForm9No": { "type": "string", "maxLength": 60 },
+        "settlementForm9Expiry": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "invoiceNumber", "customerId", "customerName", "status", "issueDate", "dueDate", "subtotal", "taxRate", "taxAmount", "totalAmount", "itemCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "InvoiceItem": {
+      "title": "InvoiceItem",
+      "description": "Line item belonging to a sales invoice (with batch/expiry, TP rate, QTY, BON, CRTN, PKT, WHT).",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "batchExp": { "type": "string", "maxLength": 60 },
+        "quantity": { "type": "number" },
+        "bonus": { "type": "number" },
+        "cartons": { "type": "number" },
+        "packets": { "type": "number" },
+        "mrp": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "grossAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "whtAmount": { "type": "number" },
+        "lineTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "sku", "productName", "quantity", "unitPrice", "lineTotal", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Procurement purchase order linked to a vendor.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "poNumber": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["draft", "pending_approval", "approved", "received", "cancelled"] },
+        "orderDate": { "type": "string", "maxLength": 20 },
+        "expectedDate": { "type": "string", "maxLength": 20 },
+        "totalAmount": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "poNumber", "vendorId", "vendorName", "status", "orderDate", "expectedDate", "totalAmount", "itemCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrderItem": {
+      "title": "PurchaseOrderItem",
+      "description": "Line item belonging to a purchase order.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "lineTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "sku", "productName", "quantity", "unitCost", "lineTotal", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operational expense claim subject to manager/admin approval.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["Operations", "Payroll", "Logistics", "Utilities", "Marketing", "Software", "Other"] },
+        "amount": { "type": "number" },
+        "vendorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "expenseDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "reimbursed"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "submittedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "title", "category", "amount", "vendorName", "expenseDate", "status", "submittedBy", "submittedByName", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and operational audit log entry.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRole": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "module": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "actorUid", "actorName", "actorRole", "action", "module", "targetId", "summary", "createdAt"]
+    },
+    "OrgSettings": {
+      "title": "OrgSettings",
+      "description": "Organization-wide ERP fiscal and formatting configuration.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "erpName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "currency": { "type": "string", "enum": ["USD", "PKR", "EUR", "GBP", "AED"] },
+        "defaultTaxRate": { "type": "number" },
+        "invoicePrefix": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "poPrefix": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "principalCompanies": { "type": "array", "description": "Configured distribution principal companies (e.g. LISKO, STERIES, UNIHEB, plus user-added companies)." },
+        "itemGroups": { "type": "array", "description": "Configured item groups per company encoded as COMPANY::GROUP_NAME." },
+        "itemGroupMappings": { "type": "array", "description": "Public item-to-group assignments encoded as COMPANY::GROUP_NAME::PRODCODE." },
+        "shortcutBindings": { "type": "array", "description": "Custom keyboard shortcuts encoded as moduleId=KEY." },
+        "ccvLabel": { "type": "string", "enum": ["CCV", "Summary", "DC"], "description": "Configurable sidebar/module label for Consolidated Challan Voucher." },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "companyName", "currency", "defaultTaxRate", "invoicePrefix", "poPrefix", "updatedBy", "updatedAt"]
+    },
+    "DistributionSale": {
+      "title": "DistributionSale",
+      "description": "Imported or entered distribution sales transaction line item in PKR tagged by principal company (LISKO, STERIES, UNIHEB).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "company": { "type": "string", "maxLength": 60 },
+        "custCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "custName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "custAdd1": { "type": "string", "maxLength": 120 },
+        "custAdd2": { "type": "string", "maxLength": 120 },
+        "custPhone": { "type": "string", "maxLength": 40 },
+        "custLicense": { "type": "string", "maxLength": 80 },
+        "custType": { "type": "string", "maxLength": 40 },
+        "prodCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "prodName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "prodDesc": { "type": "string", "maxLength": 200 },
+        "price": { "type": "number" },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "isoDate": { "type": "string", "maxLength": 20 },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "batch": { "type": "string", "maxLength": 40 },
+        "tradePrice": { "type": "number" },
+        "unit": { "type": "number" },
+        "bonus": { "type": "number" },
+        "discount": { "type": "number" },
+        "netValue": { "type": "number" },
+        "flag": { "type": "string", "maxLength": 20 },
+        "bookerCode": { "type": "string", "maxLength": 40 },
+        "bookerName": { "type": "string", "maxLength": 100 },
+        "importBatchId": { "type": "string", "maxLength": 80 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "custCode", "custName", "custAdd1", "custAdd2", "custType", "prodCode", "prodName", "price", "invoiceNo", "date", "isoDate", "monthKey", "batch", "tradePrice", "unit", "bonus", "discount", "netValue", "bookerCode", "bookerName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StockBatch": {
+      "title": "StockBatch",
+      "description": "Batch-wise closing stock units and bonus stock record tagged by principal company.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "company": { "type": "string", "maxLength": 60 },
+        "prodCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "prodName": { "type": "string", "maxLength": 140 },
+        "batchCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "batchPrice": { "type": "number" },
+        "closingUnits": { "type": "number" },
+        "closingBonus": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "prodCode", "batchCode", "batchPrice", "closingUnits", "closingBonus", "date", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ItemNetRate": {
+      "title": "ItemNetRate",
+      "description": "Configured MRP, TP (-15%), net purchase cost rate (PKR), principal company, and supplier per item code.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "company": { "type": "string", "maxLength": 60 },
+        "itemGroup": { "type": "string", "maxLength": 80 },
+        "prodCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "prodName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "mrp": { "type": "number" },
+        "tpRate": { "type": "number" },
+        "netCostRate": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "prodCode", "prodName", "netCostRate", "updatedBy", "updatedAt"]
+    },
+    "CustomerTarget": {
+      "title": "CustomerTarget",
+      "description": "Custom PKR investment and multi-company sales target assigned to a customer.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "custCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "custName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "companies": { "type": "array", "description": "Selected principal companies (e.g. LISKO, STERIES, UNIHEB)" },
+        "investedAmount": { "type": "number" },
+        "targetAmount": { "type": "number" },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "custCode", "custName", "investedAmount", "targetAmount", "periodLabel", "updatedBy", "updatedAt"]
+    },
+    "Investment": {
+      "title": "Investment",
+      "description": "Doctor or Pharmacy investment attribution linking multiple pharmacies, areas, items, and companies with Cash Book deduction.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "referenceType": { "type": "string", "enum": ["Doctor", "Pharmacy"] },
+        "referenceName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "companies": { "type": "array" },
+        "investedAmount": { "type": "number" },
+        "commissionPct": { "type": "number" },
+        "targetAmount": { "type": "number" },
+        "investmentDate": { "type": "string", "maxLength": 20 },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "selectedCustCodes": { "type": "array" },
+        "selectedAreas": { "type": "array" },
+        "allItems": { "type": "boolean" },
+        "selectedProdCodes": { "type": "array" },
+        "deductedFromCashBook": { "type": "boolean" },
+        "cashBookEntryId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["active", "completed", "closed"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "referenceType", "referenceName", "companies", "investedAmount", "targetAmount", "investmentDate", "periodLabel", "selectedCustCodes", "selectedAreas", "allItems", "selectedProdCodes", "deductedFromCashBook", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CashBookEntry": {
+      "title": "CashBookEntry",
+      "description": "Cash Book ledger tracking Cash In and Cash Out including Doctor/Pharmacy investment deductions.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "entryDate": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["in", "out"] },
+        "category": { "type": "string", "enum": ["Opening Balance", "Customer Receipt", "Doctor Investment", "Supplier Payment", "Operating Expense", "Staff Advance", "Other"] },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 60 },
+        "amount": { "type": "number" },
+        "linkedInvestmentId": { "type": "string", "maxLength": 128 },
+        "linkedInvoiceId": { "type": "string", "maxLength": 128 },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "originalPartyId": { "type": "string", "maxLength": 128 },
+        "originalPartyCode": { "type": "string", "maxLength": 40 },
+        "originalPartyName": { "type": "string", "maxLength": 140 },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "entryDate", "type", "category", "partyName", "amount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SalesRep": {
+      "title": "SalesRep",
+      "description": "Medical Sales Representative (MR) profile with assigned companies, product groups/items, areas, home geofence coordinates, and daily 5 PM email settings.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "repCode": { "type": "string", "maxLength": 40 },
+        "repName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "companies": { "type": "array" },
+        "areas": { "type": "array" },
+        "weeklySchedule": { "type": "object" },
+        "productGroupName": { "type": "string", "maxLength": 100 },
+        "assignedGroups": { "type": "array", "description": "Assigned company item groups (COMPANY::GROUP_NAME) restricting MR targets, reports, and mobile ordering." },
+        "allItems": { "type": "boolean" },
+        "selectedProdCodes": { "type": "array" },
+        "dailyEmailTime": { "type": "string", "maxLength": 10 },
+        "autoEmailEnabled": { "type": "boolean" },
+        "lastEmailSentDate": { "type": "string", "maxLength": 20 },
+        "homeLat": { "type": "number" },
+        "homeLng": { "type": "number" },
+        "homeRadiusMeters": { "type": "number" },
+        "homeLabel": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "repCode", "repName", "email", "companies", "areas", "allItems", "selectedProdCodes", "dailyEmailTime", "autoEmailEnabled", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SalesRepTarget": {
+      "title": "SalesRepTarget",
+      "description": "Monthly item-wise pack and/or PKR value target assigned to a Medical Sales Rep (MR).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "repId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "repName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "monthKey": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "companies": { "type": "array" },
+        "areas": { "type": "array" },
+        "targetMode": { "type": "string", "enum": ["item_wise", "value_wise", "both"] },
+        "valueTargetPkr": { "type": "number" },
+        "itemTargets": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "repId", "repName", "monthKey", "companies", "areas", "targetMode", "valueTargetPkr", "itemTargets", "updatedBy", "updatedAt"]
+    },
+    "BookerOrder": {
+      "title": "BookerOrder",
+      "description": "Field order booked from mobile PWA by a Sales Rep / Order Booker at TP rate.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "bookerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "repId": { "type": "string", "maxLength": 128 },
+        "custCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "custName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "partyAddress": { "type": "string", "maxLength": 240 },
+        "companies": { "type": "array" },
+        "orderDate": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "totalPacks": { "type": "number" },
+        "totalBonus": { "type": "number" },
+        "totalTpValue": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["submitted", "converted", "cancelled"] },
+        "convertedInvoiceId": { "type": "string", "maxLength": 128 },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "orderNumber", "bookerUid", "bookerName", "custCode", "custName", "companies", "orderDate", "items", "totalPacks", "totalBonus", "totalTpValue", "status", "createdAt", "updatedAt"]
+    },
+    "AttendanceLog": {
+      "title": "AttendanceLog",
+      "description": "Daily 9:00 AM biometric fingerprint attendance, 5:00 PM CP closing, off-day status, and daily working hisab per staff user.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userRole": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "repId": { "type": "string", "maxLength": 128 },
+        "repName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "checkInTime": { "type": "string", "maxLength": 16 },
+        "windowStatus": { "type": "string", "enum": ["on_time", "late", "absent", "off"] },
+        "authMethod": { "type": "string", "enum": ["webauthn_fingerprint", "gps_verified"] },
+        "credentialId": { "type": "string", "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "distanceFromHomeMeters": { "type": "number" },
+        "locationStatus": { "type": "string", "enum": ["field_work", "at_home", "unknown"] },
+        "hazriStatus": { "type": "string", "enum": ["hazir", "ghair_hazir", "off"] },
+        "cp5pmTime": { "type": "string", "maxLength": 16 },
+        "cp5pmLocationStatus": { "type": "string", "enum": ["field_work", "at_home", "unknown"] },
+        "cp5pmLat": { "type": "number" },
+        "cp5pmLng": { "type": "number" },
+        "batteryPct": { "type": "number" },
+        "networkType": { "type": "string", "maxLength": 40 },
+        "plannedArea": { "type": "string", "maxLength": 120 },
+        "visitedArea": { "type": "string", "maxLength": 120 },
+        "callsCount": { "type": "number" },
+        "productiveCalls": { "type": "number" },
+        "dailyOrderPacks": { "type": "number" },
+        "dailyOrderValuePkr": { "type": "number" },
+        "dailyWorkSummary": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "uid", "repName", "dateKey", "checkInTime", "windowStatus", "authMethod", "locationStatus", "hazriStatus", "createdAt", "updatedAt"]
+    },
+    "RepLocation": {
+      "title": "RepLocation",
+      "description": "Latest live field GPS coordinates, battery/network status, and Home vs Field status per staff user.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userRole": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "repId": { "type": "string", "maxLength": 128 },
+        "repName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "speedKmh": { "type": "number" },
+        "isAtHome": { "type": "boolean" },
+        "distanceFromHomeMeters": { "type": "number" },
+        "workStatus": { "type": "string", "enum": ["field_work", "at_home", "offline"] },
+        "batteryPct": { "type": "number" },
+        "batteryCharging": { "type": "boolean" },
+        "networkType": { "type": "string", "maxLength": 40 },
+        "downlinkMbps": { "type": "number" },
+        "isOnline": { "type": "boolean" },
+        "lastPingAt": { "type": "string", "maxLength": 40 },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "uid", "repName", "lat", "lng", "accuracyMeters", "isAtHome", "workStatus", "lastPingAt", "dateKey", "updatedAt"]
+    },
+    "RecoveryVoucher": {
+      "title": "RecoveryVoucher",
+      "description": "Single-party or combined multi-party cash/bank receipt voucher with invoice-level salesman ownership and consolidated Cash Book linkage.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "voucherNo": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "voucherType": { "type": "string", "enum": ["single", "combined_multi"] },
+        "voucherDate": { "type": "string", "maxLength": 20 },
+        "salesmanId": { "type": "string", "maxLength": 128 },
+        "salesmanCode": { "type": "string", "maxLength": 40 },
+        "salesmanName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "accountType": { "type": "string", "enum": ["cash", "bank"] },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Cheque", "Online Transfer", "Bank Deposit", "JazzCash / EasyPaisa"] },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "remarks": { "type": "string", "maxLength": 300 },
+        "allowAdvance": { "type": "boolean" },
+        "totalAmount": { "type": "number" },
+        "partyCount": { "type": "number" },
+        "invoiceCount": { "type": "number" },
+        "cashBookEntryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allocations": { "type": "array" },
+        "partyBreakdowns": { "type": "array" },
+        "status": { "type": "string", "enum": ["posted", "cancelled"] },
+        "idempotencyKey": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "cancelledBy": { "type": "string", "maxLength": 128 },
+        "cancelledByName": { "type": "string", "maxLength": 100 },
+        "cancelledAt": { "type": "string", "maxLength": 40 },
+        "cancellationReason": { "type": "string", "maxLength": 240 },
+        "editedBy": { "type": "string", "maxLength": 128 },
+        "editedAt": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "voucherNo", "voucherType", "voucherDate", "salesmanName", "accountType", "accountName", "paymentMethod", "allowAdvance", "totalAmount", "partyCount", "invoiceCount", "cashBookEntryId", "allocations", "partyBreakdowns", "status", "idempotencyKey", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "PartyLedgerNote": {
+      "title": "PartyLedgerNote",
+      "description": "Party Balance Ledger entries for Opening Balance, Sales Returns, Debit Notes, Credit Notes, and Adjustments.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "voucherNo": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "noteDate": { "type": "string", "maxLength": 20 },
+        "noteType": { "type": "string", "enum": ["opening_balance", "sales_return", "debit_note", "credit_note", "adjustment"] },
+        "custCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "custName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "accountOn": { "type": "string", "enum": ["normal", "fake"] },
+        "settlementPartyId": { "type": "string", "maxLength": 128 },
+        "settlementPartyCode": { "type": "string", "maxLength": 40 },
+        "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "salesmanName": { "type": "string", "maxLength": 120 },
+        "area": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "enum": ["debit", "credit"] },
+        "linkedInvoiceNo": { "type": "string", "maxLength": 40 },
+        "remarks": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["posted", "cancelled"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "voucherNo", "noteDate", "noteType", "custCode", "custName", "amount", "direction", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "MRSalarySlip": {
+      "title": "MRSalarySlip",
+      "description": "Monthly Medical Representative salary slip with basic, allowances, fuel, mobile, incentives, deductions, advances, and net payable.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "slipNumber": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "monthKey": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "payDate": { "type": "string", "maxLength": 20 },
+        "repId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "repCode": { "type": "string", "maxLength": 40 },
+        "repName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "designation": { "type": "string", "maxLength": 80 },
+        "department": { "type": "string", "maxLength": 60 },
+        "areas": { "type": "array" },
+        "companies": { "type": "array" },
+        "basicSalary": { "type": "number" },
+        "houseRentAllowance": { "type": "number" },
+        "medicalAllowance": { "type": "number" },
+        "otherAllowance": { "type": "number" },
+        "fuelAllowance": { "type": "number" },
+        "mobileAllowance": { "type": "number" },
+        "salesIncentive": { "type": "number" },
+        "recoveryIncentive": { "type": "number" },
+        "bonusAmount": { "type": "number" },
+        "advanceDeduction": { "type": "number" },
+        "taxDeduction": { "type": "number" },
+        "absentDeduction": { "type": "number" },
+        "otherDeduction": { "type": "number" },
+        "grossEarnings": { "type": "number" },
+        "totalDeductions": { "type": "number" },
+        "netPayable": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "Cheque"] },
+        "paymentRef": { "type": "string", "maxLength": 80 },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["draft", "approved", "paid", "cancelled"] },
+        "cashBookEntryId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "slipNumber", "monthKey", "payDate", "repId", "repCode", "repName", "designation", "department", "areas", "companies", "basicSalary", "houseRentAllowance", "medicalAllowance", "otherAllowance", "fuelAllowance", "mobileAllowance", "salesIncentive", "recoveryIncentive", "bonusAmount", "advanceDeduction", "taxDeduction", "absentDeduction", "otherDeduction", "grossEarnings", "totalDeductions", "netPayable", "paymentMethod", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CCVDocument": {
+      "title": "CCVDocument",
+      "description": "Consolidated Challan Voucher grouping unassigned invoices for warehouse picking and salesman handover.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "ccvNumber": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "year": { "type": "integer" },
+        "sequence": { "type": "integer" },
+        "ccvDate": { "type": "string", "maxLength": 20 },
+        "area": { "type": "string", "maxLength": 120 },
+        "salesmanName": { "type": "string", "maxLength": 100 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Draft", "Generated", "Sent to Warehouse", "Received", "Picking", "Ready", "Handed Over", "Cancelled"] },
+        "isLocked": { "type": "boolean" },
+        "invoices": { "type": "array" },
+        "invoiceCount": { "type": "integer" },
+        "totalAmount": { "type": "number" },
+        "totalUnits": { "type": "number" },
+        "totalBonus": { "type": "number" },
+        "handover": { "type": "object" },
+        "sentToWarehouseAt": { "type": "string", "maxLength": 40 },
+        "deliveredToWarehouseAt": { "type": "string", "maxLength": 40 },
+        "seenByWarehouseAt": { "type": "string", "maxLength": 40 },
+        "receivedAt": { "type": "string", "maxLength": 40 },
+        "pickingStartedAt": { "type": "string", "maxLength": 40 },
+        "readyAt": { "type": "string", "maxLength": 40 },
+        "cancelledAt": { "type": "string", "maxLength": 40 },
+        "cancelledBy": { "type": "string", "maxLength": 128 },
+        "cancellationReason": { "type": "string", "maxLength": 500 },
+        "reopenedAt": { "type": "string", "maxLength": 40 },
+        "reopenedBy": { "type": "string", "maxLength": 128 },
+        "reopenReason": { "type": "string", "maxLength": 500 },
+        "auditTrail": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ccvNumber", "year", "sequence", "ccvDate", "area", "salesmanName", "status", "isLocked", "invoices", "invoiceCount", "totalAmount", "totalUnits", "totalBonus", "auditTrail", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CCVInvoiceLock": {
+      "title": "CCVInvoiceLock",
+      "description": "Strict 1-invoice = 1-active-CCV database uniqueness lock record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "invoiceKey": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "source": { "type": "string", "enum": ["manual_invoice", "distribution"] },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "ccvId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ccvNumber": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "ccvStatus": { "type": "string", "enum": ["Draft", "Generated", "Sent to Warehouse", "Received", "Picking", "Ready", "Handed Over"] },
+        "lockedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lockedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "invoiceKey", "invoiceNo", "source", "ccvId", "ccvNumber", "ccvStatus", "lockedByUid", "lockedAt", "createdAt", "updatedAt"]
+    },
+    "CCVCounter": {
+      "title": "CCVCounter",
+      "description": "Yearly atomic sequence counter for concurrency-safe CCV-YYYY-00001 numbering.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "year": { "type": "integer" },
+        "lastSequence": { "type": "integer" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "year", "lastSequence", "updatedBy", "updatedAt"]
+    },
+    "CCVNotification": {
+      "title": "CCVNotification",
+      "description": "Warehouse notification log tracking sent, delivered, and seen timestamps for generated CCVs.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "ccvId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ccvNumber": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "area": { "type": "string", "maxLength": 120 },
+        "salesmanName": { "type": "string", "maxLength": 100 },
+        "invoiceCount": { "type": "integer" },
+        "totalAmount": { "type": "number" },
+        "message": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["sent", "delivered", "seen"] },
+        "sentAt": { "type": "string", "maxLength": 40 },
+        "deliveredAt": { "type": "string", "maxLength": 40 },
+        "seenAt": { "type": "string", "maxLength": 40 },
+        "seenByUid": { "type": "string", "maxLength": 128 },
+        "seenByName": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ccvId", "ccvNumber", "area", "salesmanName", "invoiceCount", "totalAmount", "message", "status", "sentAt", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Active staff directory profiles and RBAC role assignments."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateContact" },
+      "description": "Isolated PII contact info restricted to owner and admin."
+    },
+    "/roleInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoleInvite" },
+      "description": "Pre-assigned staff role invitations created by admins."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Sales & Accounts Receivable customers."
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Procurement & Accounts Payable vendors."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Inventory catalog items and stock levels."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Sales invoices and order headers."
+    },
+    "/invoices/{invoiceId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/InvoiceItem" },
+      "description": "Line items for a sales invoice."
+    },
+    "/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Vendor purchase order headers."
+    },
+    "/purchaseOrders/{poId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrderItem" },
+      "description": "Line items for a purchase order."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Operational expense claims and approvals."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only security and business activity audit trail."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/OrgSettings" },
+      "description": "Organization ERP configuration."
+    },
+    "/distributionSales/{saleId}": {
+      "schema": { "$ref": "#/entities/DistributionSale" },
+      "description": "Distribution sales ledger imported from Excel, CSV, or PDF."
+    },
+    "/stockBatches/{stockId}": {
+      "schema": { "$ref": "#/entities/StockBatch" },
+      "description": "Batch-wise closing stock imported from Excel, CSV, or PDF."
+    },
+    "/itemRates/{prodCode}": {
+      "schema": { "$ref": "#/entities/ItemNetRate" },
+      "description": "MRP, TP (-15%), net cost rate, and supplier mapping per item code."
+    },
+    "/customerTargets/{custCode}": {
+      "schema": { "$ref": "#/entities/CustomerTarget" },
+      "description": "Customer investment and multi-company sales target commitments in PKR."
+    },
+    "/investments/{investmentId}": {
+      "schema": { "$ref": "#/entities/Investment" },
+      "description": "Doctor and Pharmacy investments attributed across pharmacies, areas, items, and companies."
+    },
+    "/cashBook/{entryId}": {
+      "schema": { "$ref": "#/entities/CashBookEntry" },
+      "description": "Cash Book ledger tracking Cash In, Cash Out, and automatic Doctor investment deductions."
+    },
+    "/salesReps/{repId}": {
+      "schema": { "$ref": "#/entities/SalesRep" },
+      "description": "Medical Sales Rep (MR) profiles, assigned items/areas/companies, home geofence, and 5 PM email schedule."
+    },
+    "/salesRepTargets/{targetId}": {
+      "schema": { "$ref": "#/entities/SalesRepTarget" },
+      "description": "Monthly item-wise and value-wise targets assigned to MRs."
+    },
+    "/bookerOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/BookerOrder" },
+      "description": "Field sales orders booked from mobile PWA by bookers and MRs."
+    },
+    "/attendanceLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceLog" },
+      "description": "Daily 9 AM fingerprint attendance records with Home vs Field status."
+    },
+    "/repLocations/{userId}": {
+      "schema": { "$ref": "#/entities/RepLocation" },
+      "description": "Latest live field GPS coordinates and Home vs Field status per user."
+    },
+    "/recoveryVouchers/{voucherId}": {
+      "schema": { "$ref": "#/entities/RecoveryVoucher" },
+      "description": "Single and combined multi-party cash/bank receipt vouchers linked to Cash Book."
+    },
+    "/partyLedgerNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/PartyLedgerNote" },
+      "description": "Party opening balances, sales returns, debit notes, credit notes, and ledger adjustments."
+    },
+    "/salarySlips/{slipId}": {
+      "schema": { "$ref": "#/entities/MRSalarySlip" },
+      "description": "Monthly Medical Representative salary slips and payout statuses."
+    },
+    "/ccvs/{ccvId}": {
+      "schema": { "$ref": "#/entities/CCVDocument" },
+      "description": "Consolidated Challan Vouchers (CCV / Summary / DC)."
+    },
+    "/ccvInvoiceLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/CCVInvoiceLock" },
+      "description": "Unique database-level invoice locks enforcing One Invoice = One Active CCV."
+    },
+    "/ccvCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/CCVCounter" },
+      "description": "Concurrency-safe yearly sequence counters for CCV-YYYY-00001 numbering."
+    },
+    "/ccvNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/CCVNotification" },
+      "description": "Warehouse notifications with sent, delivered, and seen audit timestamps."
+    }
+  }
+}

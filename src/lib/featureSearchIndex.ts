@@ -1,0 +1,696 @@
+import {
+  ALL_MODULES_META,
+  CCVDocument,
+  Customer,
+  DistributionSale,
+  Invoice,
+  ModuleId,
+  Product,
+  SalesRep,
+  UserRole,
+} from '../types/erp';
+import { canAccessModule } from './rbac';
+
+export type SearchQuickActionId = 'new_invoice' | 'open_shortcuts' | 'open_updates';
+
+export type FeatureSearchCategory = 'Menus' | 'Quick Actions' | 'Reports' | 'Live Records';
+
+export interface FeatureSearchItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: FeatureSearchCategory;
+  moduleId?: ModuleId;
+  actionId?: SearchQuickActionId;
+  shortKey?: string;
+  keywords: string[];
+  badgeText?: string;
+}
+
+export interface ScoredSearchResult {
+  item: FeatureSearchItem;
+  score: number;
+}
+
+const MODULE_RICH_META: Record<
+  ModuleId,
+  { subtitle: string; keywords: string[]; categoryOverride?: FeatureSearchCategory }
+> = {
+  sales: {
+    subtitle: 'Create, issue, print & manage distribution sale invoices and parties',
+    keywords: [
+      'sale invoice',
+      'sales invoice',
+      'sale',
+      'invoice',
+      'invoices',
+      'billing',
+      'bill',
+      'tax invoice',
+      'wht',
+      'ccv',
+      'fake account',
+      'normal account',
+      'dual account',
+      'customer invoice',
+      'party billing',
+      'voucher',
+      'a1',
+    ],
+  },
+  party_ledger: {
+    subtitle: 'Complete party account history, debit/credit notes, returns & under-salesman view',
+    keywords: [
+      'party ledger',
+      'party balance ledger',
+      'ledger under salesman',
+      'khata',
+      'account statement',
+      'opening balance',
+      'debit note',
+      'credit note',
+      'sales return',
+      'adjustment',
+      'closing balance',
+      'r1',
+    ],
+  },
+  cash_receipt: {
+    subtitle: 'Single-party cash/bank receipt voucher with invoice allocation & partial payment',
+    keywords: [
+      'cash receipt',
+      'single receipt',
+      'receive cash',
+      'payment receipt',
+      'recovery receipt',
+      'wasooli',
+      'partial payment',
+      'invoice allocation',
+      'r2',
+    ],
+  },
+  cash_summary_multi: {
+    subtitle: 'Multi-party recovery collection -> ONE combined voucher & ONE Cash Book debit',
+    keywords: [
+      'cash summary multiple',
+      'cash summary',
+      'multi party collection',
+      'combined voucher',
+      'consolidated receipt',
+      'salesman collection',
+      'multiple parties',
+      'r3',
+    ],
+  },
+  recovery_reports: {
+    subtitle: 'Party Wise Balance, Invoice Wise (ALL/UNPAID/PAID), Overdue & 10 Analytics Reports',
+    keywords: [
+      'recovery reports',
+      'party wise balance',
+      'invoice wise balance',
+      'all unpaid paid',
+      'unpaid invoice',
+      'paid invoice',
+      'overdue report',
+      'party wise summary under salesman',
+      'daily salesman recovery',
+      'monthly salesman recovery',
+      'area wise collection',
+      'city wise collection',
+      'collection vs sales',
+      'outstanding',
+      'r4',
+    ],
+    categoryOverride: 'Reports',
+  },
+  salary_slips: {
+    subtitle: 'Printable & WhatsApp-ready MR Salary Slips, allowances, incentives & deductions',
+    keywords: [
+      'mr salary slip',
+      'salary slip',
+      'payroll',
+      'tankhwa',
+      'medical rep salary',
+      'fuel allowance',
+      'mobile allowance',
+      'incentive',
+      'deduction',
+      'advance salary',
+      'r5',
+    ],
+  },
+  ccv_new: {
+    subtitle: 'Group unassigned invoices into one Consolidated Challan Voucher (CCV / Summary / DC)',
+    keywords: ['new ccv', 'create ccv', 'challan', 'dc', 'delivery challan', 'invoice summary', 'c1'],
+  },
+  ccv_list: {
+    subtitle: 'All CCV vouchers, print company-wise stock summary, edit, cancel or reopen',
+    keywords: ['ccv list', 'challan list', 'dc list', 'summary list', 'c2'],
+  },
+  ccv_pending: {
+    subtitle: 'CCVs generated or ready at warehouse awaiting handover to salesman or receiver',
+    keywords: ['pending handover', 'ccv pending', 'warehouse ready', 'c3'],
+  },
+  ccv_handed_over: {
+    subtitle: 'Completed CCV handovers with receiver name, mobile, signature/OTP & lock history',
+    keywords: ['handed over', 'ccv handed over', 'receiver', 'completed ccv', 'c4'],
+  },
+  ccv_reports: {
+    subtitle: 'CCV-wise, Salesman-wise, Area-wise, Date-wise, Pending, Receiver & Unassigned Reports',
+    keywords: ['ccv reports', 'dc reports', 'summary reports', 'receiver wise', 'c5'],
+    categoryOverride: 'Reports',
+  },
+  ccv_unassigned: {
+    subtitle: 'Eligible invoices not yet assigned to any active CCV',
+    keywords: ['unassigned invoices', 'pending ccv invoices', 'eligible invoices', 'c6'],
+  },
+  ccv_warehouse: {
+    subtitle: 'Warehouse notifications queue, picking status (Received / Picking / Ready) & handover',
+    keywords: ['warehouse queue', 'warehouse notifications', 'picking', 'stock picking', 'c7'],
+  },
+  distribution: {
+    subtitle: 'Excel distribution upload, Lisko/Steries/Uniheb company filter & multi-angle reports',
+    keywords: [
+      'distribution report',
+      'excel upload',
+      'import excel',
+      'lisko',
+      'steries',
+      'uniheb',
+      'whatsapp pdf',
+      'company sales',
+      'multi angle',
+      'a4',
+    ],
+    categoryOverride: 'Reports',
+  },
+  ssr: {
+    subtitle: 'Sales & Stock Statement with Today Sales column and printable/WhatsApp export',
+    keywords: ['ssr', 'ssr report', 'sales and stock', 'today sales', 'stock statement', 'a5'],
+    categoryOverride: 'Reports',
+  },
+  sales_drops: {
+    subtitle: 'Track unit & value drops or growth across parties, items, and companies',
+    keywords: ['sales drop', 'up focus', 'drop focus', 'falling sales', 'growth', 'a6'],
+    categoryOverride: 'Reports',
+  },
+  targets: {
+    subtitle: 'Monthly & custom-period PKR sales targets per customer/pharmacy',
+    keywords: ['customer target', 'party target', 'pkr target', 'target achievement', 'a7'],
+    categoryOverride: 'Reports',
+  },
+  mr_targets: {
+    subtitle: 'Assign item groups to Medical Reps, track targets & 5 PM daily closing reports',
+    keywords: [
+      'mr targets',
+      'rep targets',
+      'medical rep target',
+      '5 pm report',
+      'assigned groups',
+      'salesman target',
+      'a8',
+    ],
+    categoryOverride: 'Reports',
+  },
+  mr_sales: {
+    subtitle: 'Area-wise, Party-wise, Company & Custom Date range MR Sales breakdown',
+    keywords: ['mr sales', 'area sales', 'party sales', 'custom date sales', 'salesman report', 'a9'],
+    categoryOverride: 'Reports',
+  },
+  investments: {
+    subtitle: 'Doctor & Pharmacy percentage investment tracking and payouts',
+    keywords: ['investments', 'doctor investment', 'pharmacy investment', 'percentage', 'commission', 'v1'],
+  },
+  cashbook: {
+    subtitle: 'Daily Cash Book In/Out ledger, cash/bank entries & PDF statement',
+    keywords: ['cash book', 'cashbook', 'roznamcha', 'cash in', 'cash out', 'bank book', 'a2'],
+  },
+  profit: {
+    subtitle: 'Profit & Loss calculator including Bonus Net Cost, Doctor % & net margin',
+    keywords: ['profit and loss', 'profit', 'loss', 'p&l', 'munafa', 'bonus net cost', 'margin', 'l1'],
+    categoryOverride: 'Reports',
+  },
+  items: {
+    subtitle: 'Manage Master Item List, Companies, Item Groups, MRP, TP, Cost & Net Rates',
+    keywords: [
+      'item list',
+      'items',
+      'products',
+      'item groups',
+      'add company',
+      'mrp',
+      'tp rate',
+      'cost price',
+      'net rate',
+      'item rate',
+      'i1',
+    ],
+  },
+  booker: {
+    subtitle: 'Mobile field order booking, rep targets & 9 AM / 5 PM biometric CP Hazri',
+    keywords: ['mobile booker', 'booker', 'field order', 'order booking', 'hazri', 'attendance', 'cp', 'a3'],
+  },
+  tracking: {
+    subtitle: 'Live GPS map, device telemetry & field attendance sheet',
+    keywords: ['tracking', 'live map', 'gps', 'location', 'attendance sheet', 'field map', 't1'],
+  },
+  inventory: {
+    subtitle: 'Warehouse stock, SKU batches, stock levels & valuation',
+    keywords: ['inventory', 'stock', 'warehouse', 'sku', 'batch', 'expiry', 'i2'],
+  },
+  procurement: {
+    subtitle: 'Vendor directory & purchase orders management',
+    keywords: ['procurement', 'purchase', 'purchase order', 'vendor', 'supplier', 'po', 'p1'],
+  },
+  finance: {
+    subtitle: 'Operating expenses & financial transactions',
+    keywords: ['finance', 'expenses', 'kharcha', 'expense entry', 'e1'],
+  },
+  team: {
+    subtitle: 'Manage staff users, roles, module access & Medical Reps / Salesmen directory',
+    keywords: [
+      'team',
+      'access control',
+      'users',
+      'staff',
+      'roles',
+      'permissions',
+      'add salesman',
+      'sales rep',
+      'medical rep',
+      'u1',
+    ],
+  },
+  audit: {
+    subtitle: 'Security audit trail & historical action logs across all modules',
+    keywords: ['audit', 'audit trail', 'activity log', 'history', 'u2'],
+  },
+  backup: {
+    subtitle: '30-minute auto-backup, manual JSON/Excel backup, restore & offline server sync',
+    keywords: [
+      'backup',
+      'restore',
+      'recovery',
+      'offline cache',
+      'export json',
+      'export excel',
+      'auto backup',
+      'b1',
+    ],
+  },
+  settings: {
+    subtitle: 'Organization profile, currency, tax, companies, item groups & WhatsApp preferences',
+    keywords: ['settings', 'organization', 'company profile', 'currency', 'tax rate', 'preferences', 's1'],
+  },
+  dashboard: {
+    subtitle: 'Executive KPI summary, sales trends, receivables & quick financial snapshot',
+    keywords: ['dashboard', 'overview', 'home', 'executive', 'summary', 'kpi', 'd1'],
+    categoryOverride: 'Reports',
+  },
+};
+
+const QUICK_FEATURE_ACTIONS: Array<{
+  id: string;
+  title: string;
+  subtitle: string;
+  category: FeatureSearchCategory;
+  moduleId?: ModuleId;
+  actionId?: SearchQuickActionId;
+  keywords: string[];
+}> = [
+  {
+    id: 'action:new_invoice',
+    title: 'Create New Sale Invoice',
+    subtitle: 'Jump straight to Sales & open the New Distribution TP Invoice form (Salesman required)',
+    category: 'Quick Actions',
+    moduleId: 'sales',
+    actionId: 'new_invoice',
+    keywords: [
+      'new sale invoice',
+      'create sale invoice',
+      'create invoice',
+      'new invoice',
+      'make bill',
+      'sale invoice',
+      'add invoice',
+    ],
+  },
+  {
+    id: 'action:invoice_balance_report',
+    title: 'Invoice Wise Balance Report (ALL / UNPAID / PAID)',
+    subtitle: 'Track paid vs unpaid invoices (Rs. 1 balance = UNPAID), due dates & overdue days',
+    category: 'Reports',
+    moduleId: 'recovery_reports',
+    keywords: ['invoice wise balance', 'unpaid invoices', 'paid invoices', 'overdue invoices', 'invoice balance'],
+  },
+  {
+    id: 'action:party_wise_balance',
+    title: 'Party Wise Balance Report',
+    subtitle: 'Multi-select Area, City, Region, Party & Salesman outstanding balances',
+    category: 'Reports',
+    moduleId: 'recovery_reports',
+    keywords: ['party wise balance', 'party outstanding', 'area wise balance', 'city wise balance'],
+  },
+  {
+    id: 'action:party_summary_salesman',
+    title: 'Party Wise Balance Summary Under Salesman',
+    subtitle: 'Total sales, received, outstanding & overdue grouped by Salesman, Area or City',
+    category: 'Reports',
+    moduleId: 'recovery_reports',
+    keywords: ['party wise balance summary under salesman', 'salesman summary', 'salesman outstanding'],
+  },
+  {
+    id: 'action:party_ledger_salesman',
+    title: 'Party Balance Ledger Under Salesman',
+    subtitle: 'View only invoices & balances owned by a selected Salesman',
+    category: 'Menus',
+    moduleId: 'party_ledger',
+    keywords: ['party balance ledger under salesman', 'salesman ledger', 'gul taj ledger'],
+  },
+  {
+    id: 'action:open_shortcuts',
+    title: 'Menu Short Keys Manager',
+    subtitle: 'View or customize short keys (A1, R1–R5, F for Search Engine)',
+    category: 'Quick Actions',
+    actionId: 'open_shortcuts',
+    keywords: ['short keys', 'shortcuts', 'hotkeys', 'keyboard', 'a1', 'key bindings'],
+  },
+  {
+    id: 'action:open_updates',
+    title: 'Software Updates & Version History',
+    subtitle: 'Check for updates, view release notes, build info & pre-update backups',
+    category: 'Quick Actions',
+    actionId: 'open_updates',
+    keywords: ['software update', 'check updates', 'version', 'release notes', 'build', 'rev'],
+  },
+];
+
+function scoreTextMatch(
+  query: string,
+  tokens: string[],
+  title: string,
+  subtitle: string,
+  keywords: string[],
+  shortKey?: string
+): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 1;
+
+  const tLow = title.toLowerCase();
+  const sLow = subtitle.toLowerCase();
+  const kLow = keywords.map((k) => k.toLowerCase());
+  const skLow = (shortKey || '').toLowerCase();
+
+  if (skLow && skLow === q) return 1400;
+  if (tLow === q) return 1300;
+  if (kLow.some((k) => k === q)) return 1200;
+  if (tLow.startsWith(q)) return 1050;
+  if (kLow.some((k) => k.startsWith(q))) return 950;
+  if (tLow.includes(q)) return 860;
+  if (kLow.some((k) => k.includes(q))) return 780;
+  if (sLow.includes(q)) return 640;
+
+  // Multi-word / partial token matching ("sale invoice" -> matches "Sales & Invoices" + keywords)
+  const hay = `${tLow} ${sLow} ${kLow.join(' ')} ${skLow}`;
+  let matchedTokens = 0;
+  let score = 0;
+  for (const tok of tokens) {
+    if (hay.includes(tok)) {
+      matchedTokens += 1;
+      if (tLow.includes(tok)) score += 160;
+      else if (kLow.some((k) => k.includes(tok))) score += 120;
+      else score += 70;
+    }
+  }
+  if (tokens.length > 0 && matchedTokens === tokens.length) {
+    return 480 + score;
+  }
+  if (matchedTokens > 0 && tokens.length > 1) {
+    return matchedTokens * 80;
+  }
+  return 0;
+}
+
+export function buildFeatureSearchResults(params: {
+  query: string;
+  role: UserRole;
+  customModules?: ModuleId[];
+  shortcutMap: Record<ModuleId, string>;
+  customers?: Customer[];
+  invoices?: Invoice[];
+  salesReps?: SalesRep[];
+  products?: Product[];
+  distributionSales?: DistributionSale[];
+  ccvs?: CCVDocument[];
+  maxResults?: number;
+}): ScoredSearchResult[] {
+  const {
+    query,
+    role,
+    customModules,
+    shortcutMap,
+    customers = [],
+    invoices = [],
+    salesReps = [],
+    products = [],
+    distributionSales = [],
+    ccvs = [],
+    maxResults = 24,
+  } = params;
+
+  const q = query.trim().toLowerCase();
+  const tokens = q.split(/\s+/).filter(Boolean);
+
+  const staticCandidates: FeatureSearchItem[] = [];
+
+  for (const mod of ALL_MODULES_META) {
+    if (!canAccessModule(role, mod.id, customModules)) continue;
+    const rich = MODULE_RICH_META[mod.id];
+    const shortKey = shortcutMap[mod.id];
+    staticCandidates.push({
+      id: `mod:${mod.id}`,
+      title: mod.label,
+      subtitle: rich?.subtitle || mod.category,
+      category: rich?.categoryOverride || 'Menus',
+      moduleId: mod.id,
+      shortKey,
+      keywords: [mod.id, mod.label, mod.category, ...(rich?.keywords || [])],
+      badgeText: shortKey,
+    });
+  }
+
+  for (const act of QUICK_FEATURE_ACTIONS) {
+    if (act.moduleId && !canAccessModule(role, act.moduleId, customModules)) continue;
+    staticCandidates.push({
+      id: act.id,
+      title: act.title,
+      subtitle: act.subtitle,
+      category: act.category,
+      moduleId: act.moduleId,
+      actionId: act.actionId,
+      shortKey: act.moduleId ? shortcutMap[act.moduleId] : undefined,
+      keywords: act.keywords,
+    });
+  }
+
+  const scored: ScoredSearchResult[] = [];
+
+  if (!q) {
+    // Popular quick-jump defaults when opening search engine
+    const priorityOrder: string[] = [
+      'mod:sales',
+      'action:new_invoice',
+      'mod:party_ledger',
+      'mod:cash_receipt',
+      'mod:cash_summary_multi',
+      'mod:recovery_reports',
+      'mod:salary_slips',
+      'mod:distribution',
+      'mod:items',
+      'mod:cashbook',
+      'mod:mr_targets',
+      'mod:backup',
+    ];
+    const byId = new Map(staticCandidates.map((c) => [c.id, c]));
+    for (const id of priorityOrder) {
+      const hit = byId.get(id);
+      if (hit) scored.push({ item: hit, score: 1000 });
+    }
+    for (const c of staticCandidates) {
+      if (!priorityOrder.includes(c.id)) scored.push({ item: c, score: 500 });
+    }
+    return scored.slice(0, maxResults);
+  }
+
+  for (const item of staticCandidates) {
+    const score = scoreTextMatch(q, tokens, item.title, item.subtitle, item.keywords, item.shortKey);
+    if (score > 0) {
+      scored.push({ item, score: score + 250 }); // Bias menus/features above individual rows
+    }
+  }
+
+  // Live ERP Data Record Search when query >= 2 chars ("search engine mai sub kuch search")
+  if (q.length >= 2) {
+    const canSeeSales = canAccessModule(role, 'sales', customModules);
+    const canSeeLedger = canAccessModule(role, 'party_ledger', customModules);
+    const canSeeRecovery = canAccessModule(role, 'recovery_reports', customModules);
+    const canSeeItems = canAccessModule(role, 'items', customModules);
+    const canSeeTeam = canAccessModule(role, 'team', customModules);
+    const canSeeMrTargets = canAccessModule(role, 'mr_targets', customModules);
+
+    // 1. Invoices
+    if (canSeeSales || canSeeRecovery) {
+      const targetMod: ModuleId = canSeeSales ? 'sales' : 'recovery_reports';
+      let count = 0;
+      for (const inv of invoices) {
+        if (count >= 5) break;
+        const hay = `${inv.invoiceNumber} ${inv.customerName} ${inv.settlementPartyName || ''} ${inv.salesmanName || ''}`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          count += 1;
+          scored.push({
+            item: {
+              id: `rec:inv:${inv.id}`,
+              title: `Invoice #${inv.invoiceNumber} — ${inv.settlementPartyName || inv.customerName}`,
+              subtitle: `Salesman: ${inv.salesmanName || 'Unassigned'} · ${inv.issueDate} · ${inv.status.toUpperCase()}`,
+              category: 'Live Records',
+              moduleId: targetMod,
+              keywords: [inv.invoiceNumber, inv.customerName],
+              badgeText: `PKR ${Math.round(inv.totalAmount).toLocaleString('en-US')}`,
+            },
+            score: inv.invoiceNumber.toLowerCase() === q ? 920 : 280,
+          });
+        }
+      }
+    }
+
+    // 2. Customers / Parties
+    if (canSeeLedger || canSeeSales) {
+      const targetMod: ModuleId = canSeeLedger ? 'party_ledger' : 'sales';
+      const seenParty = new Set<string>();
+      let count = 0;
+      for (const c of customers) {
+        if (count >= 5) break;
+        const hay = `${c.custCode || ''} ${c.company} ${c.name} ${c.settlementPartyName || ''} ${c.address || ''}`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          seenParty.add((c.custCode || c.company).toLowerCase());
+          count += 1;
+          scored.push({
+            item: {
+              id: `rec:cust:${c.id}`,
+              title: `Party: ${c.custCode ? `${c.custCode}-` : ''}${c.company}`,
+              subtitle:
+                c.accountOn === 'fake' && c.settlementPartyName
+                  ? `Dual Account -> Settlement: ${c.settlementPartyName} · Open in Party Ledger`
+                  : `${c.address || c.custType || 'Customer'} · Open in ${canSeeLedger ? 'Party Ledger' : 'Sales'}`,
+              category: 'Live Records',
+              moduleId: targetMod,
+              keywords: [c.company, c.custCode || ''],
+              badgeText: c.accountOn === 'fake' ? 'Dual' : 'Party',
+            },
+            score: 260,
+          });
+        }
+      }
+      if (count < 5 && distributionSales.length > 0) {
+        for (const s of distributionSales) {
+          if (count >= 5) break;
+          const key = (s.custCode || s.custName || '').trim().toLowerCase();
+          if (!key || seenParty.has(key)) continue;
+          const hay = `${s.custCode} ${s.custName} ${s.custAdd1 || ''} ${s.custAdd2 || ''}`.toLowerCase();
+          if (tokens.every((t) => hay.includes(t))) {
+            seenParty.add(key);
+            count += 1;
+            scored.push({
+              item: {
+                id: `rec:distcust:${key}`,
+                title: `Party: ${s.custCode ? `${s.custCode}-` : ''}${s.custName}`,
+                subtitle: `${[s.custAdd1, s.custAdd2].filter(Boolean).join(', ') || 'Distribution Party'} · Open in Party Ledger`,
+                category: 'Live Records',
+                moduleId: targetMod,
+                keywords: [s.custName, s.custCode],
+                badgeText: 'Party',
+              },
+              score: 230,
+            });
+          }
+        }
+      }
+    }
+
+    // 3. Salesmen / Medical Reps
+    if (canSeeLedger || canSeeMrTargets || canSeeTeam) {
+      const targetMod: ModuleId = canSeeLedger ? 'party_ledger' : canSeeMrTargets ? 'mr_targets' : 'team';
+      let count = 0;
+      for (const r of salesReps) {
+        if (count >= 4) break;
+        const companiesLabel = (r.companies || []).join(', ');
+        const areasLabel = (r.areas || []).join(', ');
+        const hay = `${r.repCode} ${r.repName} ${companiesLabel} ${areasLabel}`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          count += 1;
+          scored.push({
+            item: {
+              id: `rec:rep:${r.id}`,
+              title: `Salesman / MR: ${r.repName} (${r.repCode})`,
+              subtitle: `${companiesLabel || 'All Companies'} · ${areasLabel || 'Field'} · Open Salesman Ledger & Targets`,
+              category: 'Live Records',
+              moduleId: targetMod,
+              keywords: [r.repName, r.repCode],
+              badgeText: r.status === 'active' ? 'MR' : 'Inactive',
+            },
+            score: 270,
+          });
+        }
+      }
+    }
+
+    // 4. Items / Products
+    if (canSeeItems) {
+      let count = 0;
+      for (const p of products) {
+        if (count >= 5) break;
+        const hay = `${p.sku} ${p.name} ${p.category || ''}`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          count += 1;
+          scored.push({
+            item: {
+              id: `rec:prod:${p.id}`,
+              title: `Item: ${p.name} (${p.sku})`,
+              subtitle: `${p.category || 'Catalog'} · TP: Rs. ${p.unitPrice} · MRP: Rs. ${p.mrp || 0}`,
+              category: 'Live Records',
+              moduleId: 'items',
+              keywords: [p.name, p.sku],
+              badgeText: p.category || 'Item',
+            },
+            score: 240,
+          });
+        }
+      }
+    }
+    // 5. CCV Vouchers
+    if (canAccessModule(role, 'ccv_list', customModules) && ccvs.length > 0) {
+      let count = 0;
+      for (const ccv of ccvs) {
+        if (count >= 4) break;
+        const hay = `${ccv.ccvNumber} ${ccv.area} ${ccv.salesmanName} ${ccv.handover?.receiverName || ''} ${ccv.status}`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          count += 1;
+          scored.push({
+            item: {
+              id: `rec:ccv:${ccv.id}`,
+              title: `${ccv.ccvNumber} — ${ccv.area || 'All Areas'} (${ccv.salesmanName || 'Unassigned'})`,
+              subtitle: `${ccv.invoiceCount} inv · ${ccv.status}${ccv.handover?.receiverName ? ` · Receiver: ${ccv.handover.receiverName}` : ''}`,
+              category: 'Live Records',
+              moduleId: 'ccv_list',
+              keywords: [ccv.ccvNumber, ccv.area, ccv.salesmanName],
+              badgeText: ccv.status,
+            },
+            score: ccv.ccvNumber.toLowerCase() === q ? 940 : 285,
+          });
+        }
+      }
+    }
+  }
+
+  return scored.sort((a, b) => b.score - a.score).slice(0, maxResults);
+}

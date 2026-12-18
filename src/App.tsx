@@ -1,0 +1,2400 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownToLine,
+  BellRing,
+  CheckCircle2,
+  Clock,
+  Fingerprint,
+  KeyRound,
+  Keyboard,
+  Lock,
+  Menu,
+  RefreshCw,
+  Search,
+  ShieldOff,
+  LogOut,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { WhatsAppShareProvider } from './context/WhatsAppShareContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoginScreen } from './components/LoginScreen';
+import { Sidebar } from './components/Sidebar';
+import { MRScreenshotGuard } from './components/MRScreenshotGuard';
+import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
+import { UpdateCenterModal } from './components/UpdateCenterModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { FeatureSearchModal } from './components/FeatureSearchModal';
+import {
+  FEATURE_SEARCH_SHORTCUT,
+  getEffectiveShortcutMap,
+  normalizeShortcutCode,
+} from './lib/shortcuts';
+import { SearchQuickActionId } from './lib/featureSearchIndex';
+import { useOnlineStatus } from './lib/usePWAInstall';
+import { updateManager, useUpdateManager } from './lib/updateManager';
+import {
+  APP_BUILD_DATE,
+  APP_BUILD_NUMBER,
+  resolveBrandIdentity,
+} from './lib/version';
+import { DashboardView } from './components/modules/DashboardView';
+import { DistributionReportsView } from './components/modules/DistributionReportsView';
+import { SSRReportView } from './components/modules/SSRReportView';
+import { SalesDropsFocusView } from './components/modules/SalesDropsFocusView';
+import { TargetsView } from './components/modules/TargetsView';
+import { MRTargetsView } from './components/modules/MRTargetsView';
+import { MRSalesView } from './components/modules/MRSalesView';
+import { InvestmentsView } from './components/modules/InvestmentsView';
+import { CashBookView } from './components/modules/CashBookView';
+import { ProfitView } from './components/modules/ProfitView';
+import { ItemListView } from './components/modules/ItemListView';
+import { SalesView } from './components/modules/SalesView';
+import { MobileBookerView } from './components/modules/MobileBookerView';
+import { FieldTrackingView } from './components/modules/FieldTrackingView';
+import { InventoryView } from './components/modules/InventoryView';
+import { ProcurementView } from './components/modules/ProcurementView';
+import { FinanceView } from './components/modules/FinanceView';
+import { TeamAccessView } from './components/modules/TeamAccessView';
+import { AuditTrailView, OrgSettingsView } from './components/modules/AuditSettingsView';
+import { BackupCenterView } from './components/modules/BackupCenterView';
+import { PartyLedgerView } from './components/modules/PartyLedgerView';
+import { CashReceiptSingleView } from './components/modules/CashReceiptSingleView';
+import { CashSummaryMultipleView } from './components/modules/CashSummaryMultipleView';
+import { RecoveryReportsView } from './components/modules/RecoveryReportsView';
+import { MRSalarySlipView } from './components/modules/MRSalarySlipView';
+import { CCVModuleView } from './components/modules/CCVModuleView';
+import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
+import {
+  ALL_MODULES_META,
+  AttendanceLog,
+  BookerOrder,
+  CashBookEntry,
+  CCVDocument,
+  CCVInvoiceLock,
+  CCVNotification,
+  Customer,
+  CustomerTarget,
+  DistributionSale,
+  Expense,
+  Investment,
+  Invoice,
+  InvoiceItem,
+  ItemNetRate,
+  ModuleId,
+  MRSalarySlip,
+  OrgSettings,
+  PartyLedgerNote,
+  Product,
+  PurchaseOrder,
+  RecoveryVoucher,
+  RepLocationPing,
+  SalesRep,
+  SalesRepTarget,
+  StockBatch,
+  Vendor,
+  getEffectiveCompanies,
+} from './types/erp';
+import {
+  ActorContext,
+  DEFAULT_SETTINGS,
+  fetchAttendanceLogsForActor,
+  fetchBookerOrders,
+  fetchCashBookEntries,
+  fetchCustomers,
+  fetchCustomerTargets,
+  fetchDistributionSales,
+  fetchExpenses,
+  fetchInvestments,
+  fetchInvoices,
+  fetchItemNetRates,
+  fetchOrgSettings,
+  fetchPartyLedgerNotes,
+  fetchProducts,
+  fetchPurchaseOrders,
+  fetchRecoveryVouchers,
+  fetchRepLocationsForActor,
+  fetchSalarySlips,
+  fetchSalesReps,
+  fetchSalesRepTargets,
+  fetchStockBatches,
+  fetchVendors,
+  flushOfflineOutbox,
+  flushServerPendingMutationsToFirestore,
+  getLocalDateKey,
+  getScheduledAreaForDate,
+  loadAttachedDistributionDataset,
+  recordEveningCpAttendance,
+  recordFingerprintAttendance,
+  saveItemGroupsConfig,
+  savePrincipalCompanies,
+  seedStarterErpData,
+} from './lib/erpService';
+import {
+  fetchCCVs,
+  fetchCCVInvoiceLocks,
+  fetchCCVNotifications,
+} from './lib/ccvService';
+import {
+  fetchWorkspaceFromServer,
+  saveBackupToServer,
+  syncErpWorkspaceToServer,
+} from './lib/serverAuthClient';
+import {
+  BACKUP_INTERVAL_MS,
+  BackupPreferences,
+  ErpBackupBundle,
+  ErpBackupDataset,
+  buildBackupBundle,
+  downloadBackupJson,
+  getBackupPreferences,
+  listBackupSnapshots,
+  saveBackupPreferences,
+  saveBackupSnapshotToVault,
+} from './lib/backupService';
+import {
+  OFFLINE_QUEUE_EVENT,
+  applyOutboxOverlayToDataset,
+  getOfflineQueue,
+  isLikelyOfflineError,
+  loadOfflineDatasetCache,
+  saveOfflineDatasetCache,
+} from './lib/offlineQueue';
+import {
+  hasSentFivePmNotifToday,
+  hasSentNineAmNotifToday,
+  isFivePmReminderDue,
+  isNineAmReminderDue,
+  markFivePmNotifSentToday,
+  markNineAmNotifSentToday,
+  playReminderChime,
+  sendAttendanceNotification,
+} from './lib/attendanceReminder';
+import { captureCurrentPosition, verifyDeviceFingerprint } from './lib/biometricAttendance';
+import { readDeviceTelemetry } from './lib/deviceTelemetry';
+import { canAccessModule, rbac, ROLE_META } from './lib/rbac';
+
+const MODULE_TITLES: Record<ModuleId, string> = {
+  dashboard: 'Executive Overview',
+  distribution: 'Distribution & Multi-Angle Reports',
+  ssr: 'SSR Report (Sales & Stock + Today Sales)',
+  sales_drops: 'Sales Drop & Up Focus (Units & Value)',
+  targets: 'Customer Targets (Multi-Company PKR)',
+  mr_targets: 'MR & Rep Targets · Daily 5:00 PM Report',
+  mr_sales: 'Area, Party & Custom Date Sales',
+  investments: 'Doctor & Pharmacy Investments (%)',
+  cashbook: 'Cash Book Ledger',
+  party_ledger: 'Party Balance Ledger & Under Salesman',
+  cash_receipt: 'Cash Receipt — Single Party',
+  cash_summary_multi: 'CASH SUMMARY MULTIPLE',
+  recovery_reports: 'Recovery, Balance & Collection Reports',
+  salary_slips: 'MR Salary Slip & Payroll',
+  profit: 'Profit & Loss (Bonus Net Cost & Dr %)',
+  items: 'Item List (Code, Name, Comp, MRP, TP, Cost, %)',
+  sales: 'Sales & Distribution Invoices (Admin Only)',
+  booker: 'My Targets & 9 AM / 5 PM CP Hazri',
+  tracking: 'Live Field Map, Telemetry & Attendance Sheet',
+  inventory: 'Inventory & Stock',
+  procurement: 'Procurement & Vendors',
+  finance: 'Finance & Expenses',
+  team: 'Team & Access Control',
+  audit: 'Audit Trail',
+  backup: '30-Minute Auto-Backup & Local Server',
+  settings: 'Organization Settings',
+  ccv_new: 'New CCV (Consolidated Challan Voucher)',
+  ccv_list: 'CCV List & Audit History',
+  ccv_pending: 'CCV Pending Handover',
+  ccv_handed_over: 'CCV Handed Over (Locked)',
+  ccv_reports: 'CCV Dispatch & Stock Reports',
+  ccv_unassigned: 'Unassigned Eligible Invoices',
+  ccv_warehouse: 'Warehouse Picking & Notification Queue',
+};
+
+function ErpWorkspace() {
+  const {
+    authReady,
+    authMode,
+    isOfflineSession,
+    offlineAdminEmail,
+    offlineGoogleAccounts,
+    staffSession,
+    firebaseUser,
+    profile,
+    effectiveRole,
+    simulatedRole,
+    signInWithGoogle,
+    verifyPendingStaffOnline,
+    configureOfflineAdminPin,
+    clearOfflineAdminPin,
+    logout,
+  } = useAuth();
+  const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [loadingData, setLoadingData] = useState(true);
+  const [seeding, setSeeding] = useState(false);
+  const [loadingDistribution, setLoadingDistribution] = useState(false);
+  const [settings, setSettings] = useState<OrgSettings>(DEFAULT_SETTINGS);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [distributionSales, setDistributionSales] = useState<DistributionSale[]>([]);
+  const [stockBatches, setStockBatches] = useState<StockBatch[]>([]);
+  const [itemRates, setItemRates] = useState<ItemNetRate[]>([]);
+  const [customerTargets, setCustomerTargets] = useState<CustomerTarget[]>([]);
+  const [investments, setInvestments] = useState<Investment[]>([]);
+  const [cashBookEntries, setCashBookEntries] = useState<CashBookEntry[]>([]);
+  const [salesReps, setSalesReps] = useState<SalesRep[]>([]);
+  const [salesRepTargets, setSalesRepTargets] = useState<SalesRepTarget[]>([]);
+  const [bookerOrders, setBookerOrders] = useState<BookerOrder[]>([]);
+  const [attendanceLogs, setAttendanceLogs] = useState<AttendanceLog[]>([]);
+  const [repLocations, setRepLocations] = useState<RepLocationPing[]>([]);
+  const [recoveryVouchers, setRecoveryVouchers] = useState<RecoveryVoucher[]>([]);
+  const [partyLedgerNotes, setPartyLedgerNotes] = useState<PartyLedgerNote[]>([]);
+  const [salarySlips, setSalarySlips] = useState<MRSalarySlip[]>([]);
+  const [ccvs, setCcvs] = useState<CCVDocument[]>([]);
+  const [ccvInvoiceLocks, setCcvInvoiceLocks] = useState<CCVInvoiceLock[]>([]);
+  const [ccvNotifications, setCcvNotifications] = useState<CCVNotification[]>([]);
+  const [invoiceItemsById, setInvoiceItemsById] = useState<Record<string, InvoiceItem[]>>({});
+  const alertedCcvNotifIdsRef = useRef<Set<string>>(new Set());
+
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [backupPrefs, setBackupPrefs] = useState<BackupPreferences>(() => getBackupPreferences());
+  const [nextAutoBackupAt, setNextAutoBackupAt] = useState<number | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('alharram_last_sync_at_v1');
+    } catch {
+      return null;
+    }
+  });
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [featureSearchOpen, setFeatureSearchOpen] = useState(false);
+  const [newInvoiceTrigger, setNewInvoiceTrigger] = useState(0);
+  const [shortcutRevision, setShortcutRevision] = useState(0);
+  const [keyChordBuffer, setKeyChordBuffer] = useState('');
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+  const keyChordTimerRef = useRef<number | null>(null);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
+  const [syncingOutbox, setSyncingOutbox] = useState(false);
+  const [syncStatusError, setSyncStatusError] = useState<string | null>(null);
+  const syncInFlightRef = useRef(false);
+  const lastForegroundSyncRef = useRef(0);
+  const [offlinePinModalOpen, setOfflinePinModalOpen] = useState(false);
+  const [offlinePinInput, setOfflinePinInput] = useState('');
+  const [offlinePinConfirm, setOfflinePinConfirm] = useState('');
+  const [offlinePinBusy, setOfflinePinBusy] = useState(false);
+  const [offlinePinFeedback, setOfflinePinFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [staffReconnectPwd, setStaffReconnectPwd] = useState('');
+  const [staffReconnectBusy, setStaffReconnectBusy] = useState(false);
+  const [staffReconnectErr, setStaffReconnectErr] = useState<string | null>(null);
+  const isOnline = useOnlineStatus();
+  const updateState = useUpdateManager();
+
+  const activeGoogleEmail = (firebaseUser?.email || offlineAdminEmail || '').trim().toLowerCase();
+  const currentGoogleOfflineMeta = useMemo(
+    () => offlineGoogleAccounts.find((a) => a.email.toLowerCase() === activeGoogleEmail) || null,
+    [offlineGoogleAccounts, activeGoogleEmail]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const refreshQueue = () => {
+      getOfflineQueue().then((q) => {
+        if (active) setPendingOutboxCount(q.length);
+      });
+    };
+    refreshQueue();
+    window.addEventListener(OFFLINE_QUEUE_EVENT, refreshQueue);
+    window.addEventListener('online', refreshQueue);
+    return () => {
+      active = false;
+      window.removeEventListener(OFFLINE_QUEUE_EVENT, refreshQueue);
+      window.removeEventListener('online', refreshQueue);
+    };
+  }, []);
+
+  const recordSyncTimestamp = useCallback((iso?: string | null) => {
+    const val = iso || new Date().toISOString();
+    setLastSyncedAt(val);
+    try {
+      localStorage.setItem('alharram_last_sync_at_v1', val);
+    } catch {
+      // ignore storage quota
+    }
+  }, []);
+
+  const actor: ActorContext = {
+    uid: profile?.uid || firebaseUser?.uid || '',
+    displayName: profile?.displayName || 'Staff Member',
+    role: profile?.role || 'employee',
+  };
+
+  const customModules = profile?.role !== 'admin' ? profile?.allowedModules : undefined;
+  const brand = useMemo(() => resolveBrandIdentity(settings), [settings]);
+  const erpName = brand.softwareName;
+  const companyDisplayName = brand.companyName;
+
+  useEffect(() => {
+    document.title = brand.headerTitle;
+  }, [brand.headerTitle]);
+
+  useEffect(() => {
+    const onQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  const applyDatasetState = useCallback(
+    (ds: ErpBackupDataset) => {
+      const restrictedMR = effectiveRole === 'employee';
+      setSettings({
+        ...DEFAULT_SETTINGS,
+        ...(ds.settings || {}),
+        principalCompanies: ds.settings?.principalCompanies || DEFAULT_SETTINGS.principalCompanies,
+      });
+      setCustomers(ds.customers || []);
+      setVendors(restrictedMR ? [] : ds.vendors || []);
+      setProducts(restrictedMR ? [] : ds.products || []);
+      setInvoices(restrictedMR ? [] : ds.invoices || []);
+      setPurchaseOrders(restrictedMR ? [] : ds.purchaseOrders || []);
+      setExpenses(restrictedMR ? [] : ds.expenses || []);
+      setDistributionSales(ds.distributionSales || []);
+      setStockBatches(restrictedMR ? [] : ds.stockBatches || []);
+      setCustomerTargets(restrictedMR ? [] : ds.customerTargets || []);
+      setItemRates(restrictedMR ? [] : ds.itemRates || []);
+      setInvestments(restrictedMR ? [] : ds.investments || []);
+      setCashBookEntries(restrictedMR ? [] : ds.cashBookEntries || []);
+      setSalesReps(ds.salesReps || []);
+      setSalesRepTargets(ds.salesRepTargets || []);
+      setBookerOrders(ds.bookerOrders || []);
+      setAttendanceLogs(ds.attendanceLogs || []);
+      setRepLocations(ds.repLocations || []);
+      setRecoveryVouchers(restrictedMR ? [] : ds.recoveryVouchers || []);
+      setPartyLedgerNotes(restrictedMR ? [] : ds.partyLedgerNotes || []);
+      setSalarySlips(restrictedMR ? [] : ds.salarySlips || []);
+      setCcvs(restrictedMR ? [] : ds.ccvs || []);
+      setCcvInvoiceLocks(restrictedMR ? [] : ds.ccvInvoiceLocks || []);
+      setCcvNotifications(restrictedMR ? [] : ds.ccvNotifications || []);
+    },
+    [effectiveRole]
+  );
+
+  const loadWorkspaceData = useCallback(async () => {
+    if (!authReady || !profile || profile.status !== 'active') return;
+    setLoadingData(true);
+    const currentActor: ActorContext = {
+      uid: profile.uid,
+      displayName: profile.displayName,
+      role: profile.role,
+    };
+
+    if (
+      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      authMode === 'offline_admin' ||
+      (authMode === 'staff' && isOfflineSession)
+    ) {
+      const [cached, queue] = await Promise.all([
+        loadOfflineDatasetCache(profile.uid),
+        getOfflineQueue(),
+      ]);
+      const baseDataset = cached?.dataset || latestBackupDatasetRef.current;
+      if (baseDataset) {
+        const patched = applyOutboxOverlayToDataset(
+          baseDataset,
+          queue,
+          profile.uid,
+          profile.displayName || 'Offline Staff'
+        );
+        applyDatasetState(patched);
+      }
+      setLoadingData(false);
+      return;
+    }
+
+    if (authMode === 'staff') {
+      try {
+        const res = await fetchWorkspaceFromServer<ErpBackupDataset>();
+        const ws = res.dataset;
+        const normalized: ErpBackupDataset = {
+          settings: ws.settings || DEFAULT_SETTINGS,
+          customers: ws.customers || [],
+          vendors: ws.vendors || [],
+          products: ws.products || [],
+          invoices: profile.role === 'admin' ? ws.invoices || [] : [],
+          purchaseOrders: ws.purchaseOrders || [],
+          expenses: ws.expenses || [],
+          distributionSales: ws.distributionSales || [],
+          stockBatches: ws.stockBatches || [],
+          itemRates: ws.itemRates || [],
+          customerTargets: ws.customerTargets || [],
+          investments: ws.investments || [],
+          cashBookEntries: ws.cashBookEntries || [],
+          salesReps: ws.salesReps || [],
+          salesRepTargets: ws.salesRepTargets || [],
+          bookerOrders: ws.bookerOrders || [],
+          attendanceLogs: ws.attendanceLogs || [],
+          repLocations: ws.repLocations || [],
+          recoveryVouchers: ws.recoveryVouchers || [],
+          partyLedgerNotes: ws.partyLedgerNotes || [],
+          salarySlips: ws.salarySlips || [],
+          ccvs: ws.ccvs || [],
+          ccvInvoiceLocks: ws.ccvInvoiceLocks || [],
+          ccvNotifications: ws.ccvNotifications || [],
+        };
+        const remainingQueue = await getOfflineQueue();
+        const patched =
+          remainingQueue.length > 0
+            ? applyOutboxOverlayToDataset(
+                normalized,
+                remainingQueue,
+                profile.uid,
+                profile.displayName || 'Staff Member'
+              )
+            : normalized;
+        applyDatasetState(patched);
+        recordSyncTimestamp(res.lastSyncedAt || new Date().toISOString());
+        void saveOfflineDatasetCache(profile.uid, patched);
+      } catch (error) {
+        if (isLikelyOfflineError(error)) {
+          const [cached, queue] = await Promise.all([
+            loadOfflineDatasetCache(profile.uid),
+            getOfflineQueue(),
+          ]);
+          const baseDataset = cached?.dataset || latestBackupDatasetRef.current;
+          if (baseDataset) {
+            const patched = applyOutboxOverlayToDataset(
+              baseDataset,
+              queue,
+              profile.uid,
+              profile.displayName || 'Offline Staff'
+            );
+            applyDatasetState(patched);
+          }
+        }
+      } finally {
+        setLoadingData(false);
+      }
+      return;
+    }
+
+    if (!firebaseUser) {
+      setLoadingData(false);
+      return;
+    }
+
+    try {
+      if (profile.role === 'admin') {
+        await flushServerPendingMutationsToFirestore().catch(() => 0);
+      }
+      const canReadRates = rbac.canViewProfit(profile.role);
+      const isAdminUser = profile.role === 'admin';
+      const isRestrictedMR = profile.role === 'employee';
+      const [
+        cfg,
+        custList,
+        vendList,
+        prodList,
+        invList,
+        poList,
+        expList,
+        distSalesList,
+        batchList,
+        targetList,
+        rateList,
+        investmentList,
+        cashList,
+        repList,
+        repTargetList,
+        orderList,
+        attList,
+        locList,
+        recVoucherList,
+        ledgerNoteList,
+        salarySlipList,
+        ccvList,
+        ccvLockList,
+        ccvNotifList,
+      ] = await Promise.all([
+        fetchOrgSettings(),
+        fetchCustomers(),
+        isRestrictedMR ? Promise.resolve([] as Vendor[]) : fetchVendors(),
+        isRestrictedMR ? Promise.resolve([] as Product[]) : fetchProducts(),
+        isAdminUser ? fetchInvoices() : Promise.resolve([] as Invoice[]),
+        isRestrictedMR ? Promise.resolve([] as PurchaseOrder[]) : fetchPurchaseOrders(),
+        isRestrictedMR ? Promise.resolve([] as Expense[]) : fetchExpenses(currentActor),
+        fetchDistributionSales(),
+        isRestrictedMR ? Promise.resolve([] as StockBatch[]) : fetchStockBatches(),
+        isRestrictedMR ? Promise.resolve([] as CustomerTarget[]) : fetchCustomerTargets(),
+        canReadRates ? fetchItemNetRates() : Promise.resolve([] as ItemNetRate[]),
+        isRestrictedMR ? Promise.resolve([] as Investment[]) : fetchInvestments(),
+        isRestrictedMR ? Promise.resolve([] as CashBookEntry[]) : fetchCashBookEntries(),
+        fetchSalesReps(),
+        fetchSalesRepTargets(),
+        fetchBookerOrders(),
+        fetchAttendanceLogsForActor(currentActor),
+        fetchRepLocationsForActor(currentActor),
+        isRestrictedMR ? Promise.resolve([] as RecoveryVoucher[]) : fetchRecoveryVouchers(),
+        isRestrictedMR ? Promise.resolve([] as PartyLedgerNote[]) : fetchPartyLedgerNotes(),
+        isRestrictedMR ? Promise.resolve([] as MRSalarySlip[]) : fetchSalarySlips(),
+        isRestrictedMR ? Promise.resolve([] as CCVDocument[]) : fetchCCVs(),
+        isRestrictedMR ? Promise.resolve([] as CCVInvoiceLock[]) : fetchCCVInvoiceLocks(),
+        isRestrictedMR ? Promise.resolve([] as CCVNotification[]) : fetchCCVNotifications(),
+      ]);
+      const fullDataset: ErpBackupDataset = {
+        settings: cfg,
+        customers: custList,
+        vendors: vendList,
+        products: prodList,
+        invoices: invList,
+        purchaseOrders: poList,
+        expenses: expList,
+        distributionSales: distSalesList,
+        stockBatches: batchList,
+        itemRates: rateList,
+        customerTargets: targetList,
+        investments: investmentList,
+        cashBookEntries: cashList,
+        salesReps: repList,
+        salesRepTargets: repTargetList,
+        bookerOrders: orderList,
+        attendanceLogs: attList,
+        repLocations: locList,
+        recoveryVouchers: recVoucherList,
+        partyLedgerNotes: ledgerNoteList,
+        salarySlips: salarySlipList,
+        ccvs: ccvList,
+        ccvInvoiceLocks: ccvLockList,
+        ccvNotifications: ccvNotifList,
+      };
+      const remainingQueue = await getOfflineQueue();
+      const syncedDataset =
+        remainingQueue.length > 0
+          ? applyOutboxOverlayToDataset(
+              fullDataset,
+              remainingQueue,
+              profile.uid,
+              profile.displayName || 'Staff Member'
+            )
+          : fullDataset;
+      applyDatasetState(syncedDataset);
+      recordSyncTimestamp(new Date().toISOString());
+      void saveOfflineDatasetCache(profile.uid, syncedDataset);
+      if (profile.role === 'admin' || profile.role === 'manager') {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          void syncErpWorkspaceToServer(syncedDataset).catch(() => false);
+        }
+      }
+    } catch (error) {
+      if (isLikelyOfflineError(error)) {
+        const [cached, queue] = await Promise.all([
+          loadOfflineDatasetCache(profile.uid),
+          getOfflineQueue(),
+        ]);
+        const baseDataset = cached?.dataset || latestBackupDatasetRef.current;
+        if (baseDataset) {
+          const patched = applyOutboxOverlayToDataset(
+            baseDataset,
+            queue,
+            profile.uid,
+            profile.displayName || 'Offline Staff'
+          );
+          applyDatasetState(patched);
+        }
+      } else {
+        throw error;
+      }
+    } finally {
+      setLoadingData(false);
+    }
+  }, [authReady, authMode, isOfflineSession, firebaseUser, profile, applyDatasetState, recordSyncTimestamp]);
+
+  // Hydrate offline dataset cache immediately on startup for zero-delay offline UX
+  useEffect(() => {
+    if (!authReady || !profile || profile.status !== 'active') return;
+    Promise.all([loadOfflineDatasetCache(profile.uid), getOfflineQueue()]).then(
+      ([cached, queue]) => {
+        if (cached?.dataset) {
+          applyDatasetState(
+            applyOutboxOverlayToDataset(
+              cached.dataset,
+              queue,
+              profile.uid,
+              profile.displayName || 'Offline Staff'
+            )
+          );
+        }
+      }
+    );
+  }, [authReady, profile, applyDatasetState]);
+
+  useEffect(() => {
+    if (authReady && profile?.status === 'active') {
+      loadWorkspaceData();
+    }
+  }, [authReady, profile?.status, profile?.uid, authMode, isOfflineSession, loadWorkspaceData]);
+
+  const handleSyncOfflineQueue = useCallback(
+    async (options?: { interactive?: boolean }) => {
+      if (!authReady || !profile || profile.status !== 'active') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (options?.interactive) {
+          setSyncStatusError('Offline — queued entries will sync automatically once internet returns.');
+        }
+        return;
+      }
+      if (isOfflineSession) {
+        if (options?.interactive) {
+          if (authMode === 'offline_admin') {
+            await signInWithGoogle();
+          } else {
+            setSyncStatusError('Enter staff password in the banner above to sync queued entries.');
+          }
+        }
+        return;
+      }
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      setSyncingOutbox(true);
+      setSyncStatusError(null);
+      try {
+        const currentActor: ActorContext = {
+          uid: profile.uid,
+          displayName: profile.displayName,
+          role: profile.role,
+        };
+        const res = await flushOfflineOutbox(currentActor, salesReps, products);
+        if (profile.role === 'admin') {
+          await flushServerPendingMutationsToFirestore().catch(() => 0);
+        }
+        if (res.lastError) {
+          setSyncStatusError(res.lastError);
+        }
+        if (res.syncedCount > 0 || options?.interactive) {
+          await loadWorkspaceData();
+          recordSyncTimestamp(new Date().toISOString());
+        }
+      } catch (err) {
+        setSyncStatusError(
+          err instanceof Error ? err.message : 'Unable to complete cloud sync right now.'
+        );
+      } finally {
+        syncInFlightRef.current = false;
+        setSyncingOutbox(false);
+      }
+    },
+    [
+      authReady,
+      profile,
+      isOfflineSession,
+      authMode,
+      signInWithGoogle,
+      salesReps,
+      products,
+      loadWorkspaceData,
+      recordSyncTimestamp,
+    ]
+  );
+
+  const effectiveCompanies = useMemo(
+    () =>
+      getEffectiveCompanies(
+        settings.principalCompanies,
+        distributionSales,
+        stockBatches,
+        itemRates
+      ),
+    [settings.principalCompanies, distributionSales, stockBatches, itemRates]
+  );
+
+  const handleAddCompany = useCallback(
+    async (newCompName: string) => {
+      if (!profile) return;
+      const clean = newCompName.trim().toUpperCase().slice(0, 40);
+      if (!clean) return;
+      const nextList = Array.from(new Set([...effectiveCompanies, clean]));
+      const currentActor: ActorContext = {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        role: profile.role,
+      };
+      const savedList = await savePrincipalCompanies(currentActor, nextList);
+      setSettings((prev) => ({ ...prev, principalCompanies: savedList }));
+      if (latestBackupDatasetRef.current) {
+        const updatedDs: ErpBackupDataset = {
+          ...latestBackupDatasetRef.current,
+          settings: { ...latestBackupDatasetRef.current.settings, principalCompanies: savedList },
+        };
+        latestBackupDatasetRef.current = updatedDs;
+        void saveOfflineDatasetCache(profile.uid, updatedDs);
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine && authMode !== null) {
+        await loadWorkspaceData();
+      }
+    },
+    [profile, effectiveCompanies, authMode, loadWorkspaceData]
+  );
+
+  const handleSaveItemGroupsConfig = useCallback(
+    async (input: {
+      itemGroups?: string[];
+      itemGroupMappings?: string[];
+      shortcutBindings?: string[];
+    }) => {
+      if (!profile) return;
+      const currentActor: ActorContext = {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        role: profile.role,
+      };
+      const saved = await saveItemGroupsConfig(currentActor, input);
+      setSettings((prev) => ({
+        ...prev,
+        ...(saved.itemGroups !== undefined ? { itemGroups: saved.itemGroups } : {}),
+        ...(saved.itemGroupMappings !== undefined
+          ? { itemGroupMappings: saved.itemGroupMappings }
+          : {}),
+        ...(saved.shortcutBindings !== undefined
+          ? { shortcutBindings: saved.shortcutBindings }
+          : {}),
+      }));
+      if (latestBackupDatasetRef.current) {
+        const updatedDs: ErpBackupDataset = {
+          ...latestBackupDatasetRef.current,
+          settings: {
+            ...latestBackupDatasetRef.current.settings,
+            ...(saved.itemGroups !== undefined ? { itemGroups: saved.itemGroups } : {}),
+            ...(saved.itemGroupMappings !== undefined
+              ? { itemGroupMappings: saved.itemGroupMappings }
+              : {}),
+            ...(saved.shortcutBindings !== undefined
+              ? { shortcutBindings: saved.shortcutBindings }
+              : {}),
+          },
+        };
+        latestBackupDatasetRef.current = updatedDs;
+        void saveOfflineDatasetCache(profile.uid, updatedDs);
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine && authMode !== null) {
+        await loadWorkspaceData();
+      }
+    },
+    [profile, authMode, loadWorkspaceData]
+  );
+
+  const shortcutMap = useMemo(
+    () => getEffectiveShortcutMap(settings),
+    [settings, shortcutRevision]
+  );
+
+  // Global keyboard shortcut chord listener (e.g. A + 1 -> Sales & Invoices)
+  useEffect(() => {
+    if (!authReady || !profile || profile.status !== 'active') return;
+
+    const clearChordLater = () => {
+      if (keyChordTimerRef.current) window.clearTimeout(keyChordTimerRef.current);
+      keyChordTimerRef.current = window.setTimeout(() => {
+        setKeyChordBuffer('');
+      }, 1400);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setKeyChordBuffer('');
+        setFeatureSearchOpen((prev) => !prev);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setKeyChordBuffer('');
+        if (featureSearchOpen) setFeatureSearchOpen(false);
+        if (shortcutsModalOpen) setShortcutsModalOpen(false);
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setKeyChordBuffer('');
+        setFeatureSearchOpen(false);
+        setShortcutsModalOpen((prev) => !prev);
+        return;
+      }
+
+      if (featureSearchOpen || shortcutsModalOpen || updateModalOpen) return;
+
+      // Dedicated short key F (or /) opens Global Feature Search Engine immediately
+      if ((e.key.toLowerCase() === 'f' || e.key === '/') && !keyChordBuffer) {
+        e.preventDefault();
+        setKeyChordBuffer('');
+        if (keyChordTimerRef.current) window.clearTimeout(keyChordTimerRef.current);
+        setFeatureSearchOpen(true);
+        return;
+      }
+
+      const ch = normalizeShortcutCode(e.key);
+      if (!ch || ch.length !== 1) return;
+
+      setKeyChordBuffer((prev) => {
+        const nextBuffer = (prev + ch).slice(0, 4);
+        const accessible = ALL_MODULES_META.filter((m) =>
+          canAccessModule(effectiveRole, m.id, customModules)
+        );
+        const exactMatch = accessible.find((m) => shortcutMap[m.id] === nextBuffer);
+        const hasLongerPrefix = accessible.some(
+          (m) => shortcutMap[m.id].length > nextBuffer.length && shortcutMap[m.id].startsWith(nextBuffer)
+        );
+
+        if (exactMatch && !hasLongerPrefix) {
+          e.preventDefault();
+          setActiveModule(exactMatch.id);
+          setShortcutToast(`${nextBuffer} -> ${exactMatch.label}`);
+          window.setTimeout(() => setShortcutToast(null), 1800);
+          if (keyChordTimerRef.current) window.clearTimeout(keyChordTimerRef.current);
+          return '';
+        }
+
+        const anyPrefixMatches = accessible.some((m) => shortcutMap[m.id].startsWith(nextBuffer));
+        if (anyPrefixMatches) {
+          clearChordLater();
+          return nextBuffer;
+        }
+
+        // If the single character itself starts a new chord, start fresh with it
+        const singleMatchesPrefix = accessible.some((m) => shortcutMap[m.id].startsWith(ch));
+        if (singleMatchesPrefix) {
+          clearChordLater();
+          return ch;
+        }
+        return '';
+      });
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (keyChordTimerRef.current) window.clearTimeout(keyChordTimerRef.current);
+    };
+  }, [
+    authReady,
+    profile,
+    effectiveRole,
+    customModules,
+    shortcutMap,
+    keyChordBuffer,
+    featureSearchOpen,
+    shortcutsModalOpen,
+    updateModalOpen,
+  ]);
+
+  const handleCacheOfflineNow = useCallback(async (): Promise<number> => {
+    if (!profile || !latestBackupDatasetRef.current) return 0;
+    const ds = latestBackupDatasetRef.current;
+    const bundle = buildBackupBundle(ds, profile.displayName || 'Offline Cache', 'manual');
+    await Promise.all([
+      saveOfflineDatasetCache(profile.uid, ds),
+      saveBackupSnapshotToVault(bundle),
+    ]);
+    return bundle.totalRecords;
+  }, [profile]);
+
+  const handleLoadOfflineBundle = useCallback(
+    async (bundle: ErpBackupBundle) => {
+      if (!profile) return;
+      applyDatasetState(bundle.data);
+      await saveOfflineDatasetCache(profile.uid, bundle.data);
+    },
+    [profile, applyDatasetState]
+  );
+
+  const handleRestoreCheckpoint = useCallback(
+    async (snapshotId: string) => {
+      const snapshots = await listBackupSnapshots();
+      const target = snapshots.find((s) => s.id === snapshotId);
+      if (!target) {
+        throw new Error('Checkpoint snapshot not found in IndexedDB vault.');
+      }
+      await handleLoadOfflineBundle(target.bundle);
+    },
+    [handleLoadOfflineBundle]
+  );
+
+  // Auto-flush offline outbox when internet returns and refresh multi-device updates when returning to foreground
+  useEffect(() => {
+    const onOnline = () => {
+      setSyncStatusError(null);
+      void handleSyncOfflineQueue();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      const now = Date.now();
+      if (now - lastForegroundSyncRef.current < 45_000) return;
+      lastForegroundSyncRef.current = now;
+      void handleSyncOfflineQueue();
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      void handleSyncOfflineQueue();
+    }
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [handleSyncOfflineQueue]);
+
+  const ownMatchedRep = useMemo(() => {
+    if (!profile) return null;
+    if (staffSession?.repId) {
+      const byId = salesReps.find((r) => r.id === staffSession.repId);
+      if (byId) return byId;
+    }
+    const userEmailLower = (firebaseUser?.email || '').trim().toLowerCase();
+    const userNameLower = (profile.displayName || '').trim().toLowerCase();
+    return (
+      salesReps.find(
+        (r) =>
+          (userEmailLower && r.email.trim().toLowerCase() === userEmailLower) ||
+          (userNameLower && r.repName.trim().toLowerCase() === userNameLower)
+      ) || null
+    );
+  }, [profile, staffSession?.repId, firebaseUser?.email, salesReps]);
+
+  const [cpClockTick, setCpClockTick] = useState(0);
+  const [quickCpBusy, setQuickCpBusy] = useState(false);
+
+  const ownTodayStatus = useMemo(() => {
+    if (!profile) return { todayKey: '', todayLog: null, scheduledAreaToday: '', nineAmDue: false, fivePmDue: false };
+    const now = new Date();
+    const todayKey = getLocalDateKey(now);
+    const todayLog =
+      attendanceLogs.find(
+        (l) =>
+          (l.uid === profile.uid || (ownMatchedRep && l.repId === ownMatchedRep.id)) &&
+          l.dateKey === todayKey
+      ) || null;
+    const scheduledAreaToday = getScheduledAreaForDate(ownMatchedRep, todayKey);
+    return {
+      todayKey,
+      todayLog,
+      scheduledAreaToday,
+      nineAmDue: isNineAmReminderDue({ now, todayLog, scheduledAreaToday }),
+      fivePmDue: isFivePmReminderDue({ now, todayLog, scheduledAreaToday }),
+    };
+  }, [profile, attendanceLogs, ownMatchedRep, cpClockTick]);
+
+  // Daily 9:00 AM Hazri & 5:00 PM CP Automatic Reminders for ALL active staff (Admin, Yasir, Managers & MRs)
+  useEffect(() => {
+    if (!authReady || !profile || profile.status !== 'active') return;
+
+    const checkCpAlerts = () => {
+      setCpClockTick((t) => t + 1);
+      const now = new Date();
+      const todayKey = getLocalDateKey(now);
+      const todayLog =
+        attendanceLogs.find(
+          (l) =>
+            (l.uid === profile.uid || (ownMatchedRep && l.repId === ownMatchedRep.id)) &&
+            l.dateKey === todayKey
+        ) || null;
+      const scheduledAreaToday = getScheduledAreaForDate(ownMatchedRep, todayKey);
+      const areaHint = scheduledAreaToday ? ` · Route: ${scheduledAreaToday}` : '';
+
+      if (
+        isNineAmReminderDue({ now, todayLog, scheduledAreaToday }) &&
+        !hasSentNineAmNotifToday(profile.uid, todayKey)
+      ) {
+        markNineAmNotifSentToday(profile.uid, todayKey);
+        playReminderChime();
+        void sendAttendanceNotification({
+          title: '9:00 AM Fingerprint Hazri Lazmi Alert',
+          body: `Assalam-o-Alaikum ${ownMatchedRep?.repName || profile.displayName}, please mark your 9:00 AM mobile hazri now.${areaHint}`,
+          tag: `atlas-9am-${todayKey}`,
+        });
+      }
+
+      if (
+        isFivePmReminderDue({ now, todayLog, scheduledAreaToday }) &&
+        !hasSentFivePmNotifToday(profile.uid, todayKey)
+      ) {
+        markFivePmNotifSentToday(profile.uid, todayKey);
+        playReminderChime();
+        void sendAttendanceNotification({
+          title: '5:00 PM Mandatory CP Alert',
+          body: `Assalam-o-Alaikum ${ownMatchedRep?.repName || profile.displayName}, sham 5:00 PM ki CP (closing check-in) lazmi lagwayein.${areaHint}`,
+          tag: `atlas-5pm-${todayKey}`,
+        });
+      }
+    };
+
+    checkCpAlerts();
+    const timer = setInterval(checkCpAlerts, 60000);
+    return () => clearInterval(timer);
+  }, [authReady, profile, ownMatchedRep, attendanceLogs]);
+
+  // Keep latest dataset ref so 15-minute auto-backup interval reads fresh state without resetting timer
+  const latestBackupDatasetRef = useRef<ErpBackupDataset | null>(null);
+  useEffect(() => {
+    latestBackupDatasetRef.current = {
+      settings,
+      customers,
+      vendors,
+      products,
+      invoices,
+      purchaseOrders,
+      expenses,
+      distributionSales,
+      stockBatches,
+      itemRates,
+      customerTargets,
+      investments,
+      cashBookEntries,
+      salesReps,
+      salesRepTargets,
+      bookerOrders,
+      attendanceLogs,
+      repLocations,
+      recoveryVouchers,
+      partyLedgerNotes,
+      salarySlips,
+      ccvs,
+      ccvInvoiceLocks,
+      ccvNotifications,
+    };
+  }, [
+    settings,
+    customers,
+    vendors,
+    products,
+    invoices,
+    purchaseOrders,
+    expenses,
+    distributionSales,
+    stockBatches,
+    itemRates,
+    customerTargets,
+    investments,
+    cashBookEntries,
+    salesReps,
+    salesRepTargets,
+    bookerOrders,
+    attendanceLogs,
+    repLocations,
+    recoveryVouchers,
+    partyLedgerNotes,
+    salarySlips,
+    ccvs,
+    ccvInvoiceLocks,
+    ccvNotifications,
+  ]);
+
+  // Trigger browser alert & chime once per newly arrived unseen warehouse CCV notification
+  useEffect(() => {
+    if (!authReady || !profile || profile.status !== 'active' || effectiveRole === 'employee') return;
+    if (!canAccessModule(effectiveRole, 'ccv_warehouse', customModules)) return;
+    const unseen = ccvNotifications.filter((n) => n.status !== 'seen');
+    for (const notif of unseen) {
+      if (alertedCcvNotifIdsRef.current.has(notif.id)) continue;
+      alertedCcvNotifIdsRef.current.add(notif.id);
+      playReminderChime();
+      void sendAttendanceNotification({
+        title: `Warehouse Alert: ${notif.ccvNumber}`,
+        body: notif.message,
+        tag: `ccv-wh-${notif.id}`,
+      });
+    }
+  }, [authReady, profile, effectiveRole, customModules, ccvNotifications]);
+
+  const handleUpdateBackupPrefs = useCallback((next: BackupPreferences) => {
+    setBackupPrefs(next);
+    saveBackupPreferences(next);
+  }, []);
+
+  // Register automatic pre-update database backup handler (IndexedDB vault + local server disk)
+  useEffect(() => {
+    updateManager.registerPreUpdateBackupHandler(async () => {
+      const ds = latestBackupDatasetRef.current;
+      if (!ds) return { snapshotId: null, totalRecords: 0 };
+      const bundle = buildBackupBundle(
+        ds,
+        profile?.displayName || 'Pre-Update Auto-Backup',
+        'pre_update'
+      );
+      const saved = await saveBackupSnapshotToVault(bundle);
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        await saveBackupToServer(bundle).catch(() => null);
+      }
+      if (profile?.uid) {
+        await saveOfflineDatasetCache(profile.uid, ds).catch(() => {});
+      }
+      return {
+        snapshotId: saved?.id || null,
+        totalRecords: bundle.totalRecords,
+      };
+    });
+    return () => {
+      updateManager.registerPreUpdateBackupHandler(null);
+    };
+  }, [profile?.displayName, profile?.uid]);
+
+  // 30-Minute Automatic Backup Scheduler (Saved to Local Server Disk + Offline Vault)
+  useEffect(() => {
+    if (
+      !authReady ||
+      !profile ||
+      profile.status !== 'active' ||
+      !rbac.canManageBackup(effectiveRole) ||
+      !backupPrefs.autoVault15m
+    ) {
+      setNextAutoBackupAt(null);
+      return;
+    }
+
+    setNextAutoBackupAt(Date.now() + BACKUP_INTERVAL_MS);
+
+    const timer = setInterval(async () => {
+      const ds = latestBackupDatasetRef.current;
+      if (!ds) return;
+      const bundle = buildBackupBundle(ds, profile.displayName || 'Auto Backup (30m)', 'auto_30m');
+      await saveBackupSnapshotToVault(bundle);
+      await saveBackupToServer(bundle).catch(() => null);
+      if (backupPrefs.autoDownload15m) {
+        downloadBackupJson(bundle);
+      }
+      const nextPrefs: BackupPreferences = {
+        ...backupPrefs,
+        lastBackupAt: bundle.createdAt,
+      };
+      setBackupPrefs(nextPrefs);
+      saveBackupPreferences(nextPrefs);
+      setNextAutoBackupAt(Date.now() + BACKUP_INTERVAL_MS);
+    }, BACKUP_INTERVAL_MS);
+
+    return () => clearInterval(timer);
+  }, [
+    authReady,
+    profile?.status,
+    profile?.displayName,
+    effectiveRole,
+    backupPrefs.autoVault15m,
+    backupPrefs.autoDownload15m,
+  ]);
+
+  useEffect(() => {
+    if (!canAccessModule(effectiveRole, activeModule, customModules)) {
+      const firstAllowed =
+        ALL_MODULES_META.find((m) => canAccessModule(effectiveRole, m.id, customModules))?.id || 'booker';
+      setActiveModule(firstAllowed);
+    }
+  }, [effectiveRole, activeModule, customModules]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-sm font-medium text-slate-600">Initializing secure session...</div>
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return <LoginScreen />;
+  }
+
+  if (profile.status === 'suspended') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center">
+          <ShieldOff className="w-8 h-8 text-red-600 mx-auto mb-4" />
+          <h1 className="text-lg font-bold text-slate-900 mb-2">Account Access Suspended</h1>
+          <p className="text-sm text-slate-600 mb-6">
+            Your {erpName} account has been suspended by an Administrator. Contact your organization admin to restore workspace permissions.
+          </p>
+          <button
+            type="button"
+            onClick={logout}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-sm font-medium rounded-lg hover:bg-slate-800"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const handleSeedStarterData = async () => {
+    setSeeding(true);
+    try {
+      await seedStarterErpData(actor);
+      await loadWorkspaceData();
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleLoadDistributionSample = async () => {
+    setLoadingDistribution(true);
+    try {
+      await loadAttachedDistributionDataset(actor);
+      await loadWorkspaceData();
+    } finally {
+      setLoadingDistribution(false);
+    }
+  };
+
+  return (
+    <WhatsAppShareProvider
+      companyName={companyDisplayName}
+      customers={customers}
+      salesReps={salesReps}
+      distributionSales={distributionSales}
+    >
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      <Sidebar
+        activeModule={activeModule}
+        onSelectModule={setActiveModule}
+        companyName={companyDisplayName}
+        erpName={erpName}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+        shortcutMap={shortcutMap}
+        onOpenShortcuts={() => setShortcutsModalOpen(true)}
+        ccvLabel={settings.ccvLabel || 'CCV'}
+        unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
+        isOnline={isOnline}
+        pendingOutboxCount={pendingOutboxCount}
+        syncingOutbox={syncingOutbox}
+        lastSyncedAt={lastSyncedAt}
+        onSyncNow={() => handleSyncOfflineQueue({ interactive: true })}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Enterprise Desktop ERP Header */}
+        <header className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30 print:hidden">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 max-w-full">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+              className="lg:hidden p-1.5 -ml-1 text-slate-600 hover:text-slate-900 rounded-lg shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <h1 className="font-display text-xs sm:text-base font-bold tracking-tight text-slate-900 truncate">
+                  {brand.headerTitle}
+                </h1>
+                <span className="hidden sm:inline text-slate-300">|</span>
+                <span className="hidden sm:inline text-xs font-semibold text-slate-700 truncate">
+                  {companyDisplayName}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px] text-slate-500 mt-0.5">
+                <span className="font-mono text-slate-600">
+                  Build #{APP_BUILD_NUMBER} · {APP_BUILD_DATE}
+                </span>
+                <span className="text-slate-300">·</span>
+                <span className="text-slate-700 font-medium truncate">
+                  {MODULE_TITLES[activeModule]}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="w-full sm:w-auto flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600 whitespace-nowrap">
+              <span
+                className={`inline-flex items-center gap-1.5 font-semibold ${
+                  isOnline ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {isOnline ? <Wifi className="w-3.5 h-3.5 shrink-0" /> : <WifiOff className="w-3.5 h-3.5 shrink-0" />}
+                <span>{isOnline ? 'Online' : 'Offline Mode'}</span>
+              </span>
+              {pendingOutboxCount > 0 && (
+                <>
+                  <span className="text-slate-300">|</span>
+                  <span className="font-mono tabular-nums font-semibold text-amber-700">
+                    {pendingOutboxCount} queued
+                  </span>
+                </>
+              )}
+              <span className="hidden xl:inline text-slate-300">|</span>
+              <span className="hidden xl:inline">
+                Sync:{' '}
+                <strong className="font-mono tabular-nums text-slate-900">
+                  {syncingOutbox
+                    ? 'Syncing...'
+                    : lastSyncedAt
+                    ? new Date(lastSyncedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : 'Not synced'}
+                </strong>
+              </span>
+              <span className="hidden xl:inline text-slate-300">|</span>
+              <span className="hidden xl:inline">
+                Role: <strong className="text-slate-900">{ROLE_META[effectiveRole].label}</strong>
+                {simulatedRole ? ' (Preview)' : ''}
+              </span>
+              <span className="hidden xl:inline text-slate-300">|</span>
+              <span className="hidden xl:inline font-mono">{settings.currency}</span>
+            </div>
+
+            {isOnline && (
+              <button
+                type="button"
+                onClick={() => void handleSyncOfflineQueue({ interactive: true })}
+                disabled={syncingOutbox}
+                title="Flush queued offline records and pull latest cloud updates"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${syncingOutbox ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingOutbox
+                    ? 'Syncing...'
+                    : pendingOutboxCount > 0
+                    ? `Sync Now (${pendingOutboxCount})`
+                    : 'Sync Now'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                updateState.updateAvailable
+                  ? updateState.status === 'waiting_unsaved'
+                    ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                    : 'bg-blue-700 text-white border-blue-700 hover:bg-blue-800'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+              title="Check for updates, view version history, and manage pre-update backups"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updateState.status === 'checking' ? 'animate-spin' : ''}`} />
+              <span>
+                {updateState.updateAvailable
+                  ? updateState.status === 'waiting_unsaved'
+                    ? 'Update Queued'
+                    : 'Update Ready'
+                  : updateState.currentRevision}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFeatureSearchOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0"
+              title="Feature Search Engine (Press F anytime to search any menu, report, invoice, or party)"
+            >
+              <Search className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Search Features</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-slate-700 text-slate-100 rounded">
+                {FEATURE_SEARCH_SHORTCUT}
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+              title="Keyboard Short Keys (Press ? anytime, F for Search Engine, or type A1 for Invoices)"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Keys</span>
+              {keyChordBuffer ? (
+                <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-amber-100 text-amber-900 rounded">
+                  {keyChordBuffer}...
+                </kbd>
+              ) : (
+                <kbd className="px-1 py-0.5 text-[10px] font-mono bg-slate-100 text-slate-600 rounded">
+                  A1
+                </kbd>
+              )}
+            </button>
+
+            {authMode === 'google' && profile.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOfflinePinInput('');
+                  setOfflinePinConfirm('');
+                  setOfflinePinFeedback(null);
+                  setOfflinePinModalOpen(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  currentGoogleOfflineMeta?.hasPin
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
+                title="Set or update your Offline Admin PIN so you can sign in without internet"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{currentGoogleOfflineMeta?.hasPin ? 'Offline PIN On' : 'Set Offline PIN'}</span>
+              </button>
+            )}
+
+            <PWAInstallButton erpName={erpName} onCacheOfflineNow={handleCacheOfflineNow} />
+            {effectiveRole === 'employee' ? (
+              <button
+                type="button"
+                onClick={() => setActiveModule(activeModule === 'booker' ? 'mr_sales' : 'booker')}
+                className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {activeModule === 'booker' ? 'Area & Party Sales' : 'My Targets & CP'}
+              </button>
+            ) : (
+              canAccessModule(effectiveRole, 'booker', customModules) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveModule(
+                      activeModule === 'booker' && canAccessModule(effectiveRole, 'investments', customModules)
+                        ? 'investments'
+                        : 'booker'
+                    )
+                  }
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {activeModule === 'booker' && canAccessModule(effectiveRole, 'investments', customModules)
+                    ? 'Investments & Doctors'
+                    : 'Mobile Hazri & Booker'}
+                </button>
+              )
+            )}
+          </div>
+        </header>
+
+        {/* Online Reconnect Verification Banner when signed in via Offline PIN or Offline Reload */}
+        {isOnline && isOfflineSession && (
+          <div className="bg-blue-50 border-b border-blue-200 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
+            <div className="flex items-center gap-2 font-medium min-w-0">
+              <Wifi className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>
+                {authMode === 'offline_admin'
+                  ? `Internet wapis aa gaya hai (${activeGoogleEmail}). Offline entries (${pendingOutboxCount} pending) cloud par sync karne ke liye Google session verify karein.`
+                  : `Internet wapis aa gaya hai (${staffSession?.username || profile.displayName}). Pending entries (${pendingOutboxCount}) sync karne ke liye apna password dubara verify karein.`}
+              </span>
+            </div>
+            {authMode === 'offline_admin' ? (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded-md whitespace-nowrap shrink-0"
+              >
+                Verify Google &amp; Sync
+              </button>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!staffReconnectPwd) return;
+                  setStaffReconnectBusy(true);
+                  setStaffReconnectErr(null);
+                  try {
+                    await verifyPendingStaffOnline(staffReconnectPwd);
+                    setStaffReconnectPwd('');
+                  } catch (err) {
+                    setStaffReconnectErr(err instanceof Error ? err.message : 'Verification failed.');
+                  } finally {
+                    setStaffReconnectBusy(false);
+                  }
+                }}
+                className="flex flex-wrap items-center gap-2 shrink-0"
+              >
+                <input
+                  type="password"
+                  required
+                  value={staffReconnectPwd}
+                  onChange={(e) => setStaffReconnectPwd(e.target.value)}
+                  placeholder="Staff password"
+                  className="px-2.5 py-1 text-xs border border-blue-300 rounded-md bg-white text-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={staffReconnectBusy}
+                  className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold rounded-md whitespace-nowrap"
+                >
+                  {staffReconnectBusy ? 'Syncing...' : 'Reconnect & Sync'}
+                </button>
+                {staffReconnectErr && (
+                  <span className="text-[11px] font-semibold text-red-700">{staffReconnectErr}</span>
+                )}
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Non-disruptive Software Update Notification Banner */}
+        {updateState.updateAvailable && (
+          <div
+            className={`border-b px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs ${
+              updateState.status === 'waiting_unsaved'
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-blue-50 border-blue-200 text-blue-950'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium min-w-0">
+              <ArrowDownToLine className="w-4 h-4 shrink-0" />
+              <span className="truncate">{updateState.statusMessage}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(true)}
+                className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 rounded-md"
+              >
+                Release Notes
+              </button>
+              {updateState.unsavedScopes.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => void updateManager.applyUpdateSafely(false)}
+                  className="px-3 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded-md"
+                >
+                  Backup &amp; Apply Update
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Sticky Global Mandatory 9 AM / 5 PM CP Banner for Every Staff Member (Admin, Yasir, Managers & MRs) */}
+        {(ownTodayStatus.nineAmDue || ownTodayStatus.fivePmDue) && (
+          <div className="bg-amber-50 border-b border-amber-300 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-amber-950 font-medium">
+              <BellRing className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                {ownTodayStatus.fivePmDue
+                  ? `5:00 PM Mandatory CP Pending (${profile.displayName}) — Closing check-in lazmi lagwayein.`
+                  : `9:00 AM Fingerprint Hazri Pending (${profile.displayName}) — Aaj ki mobile hazri abhi tak nahi lagi.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {ownTodayStatus.nineAmDue && (
+                <button
+                  type="button"
+                  disabled={quickCpBusy}
+                  onClick={async () => {
+                    setQuickCpBusy(true);
+                    try {
+                      const bio = await verifyDeviceFingerprint(actor.uid, firebaseUser?.email || '', actor.displayName);
+                      if (!bio.verified) return;
+                      const [gps, tel] = await Promise.all([captureCurrentPosition(), readDeviceTelemetry()]);
+                      await recordFingerprintAttendance(actor, {
+                        rep: ownMatchedRep,
+                        authMethod: bio.authMethod,
+                        credentialId: bio.credentialId,
+                        lat: gps.lat,
+                        lng: gps.lng,
+                        accuracyMeters: gps.accuracyMeters,
+                        notes: bio.note,
+                        batteryPct: tel.batteryPct,
+                        batteryCharging: tel.batteryCharging,
+                        networkType: tel.networkType,
+                        downlinkMbps: tel.downlinkMbps,
+                        isOnline: tel.isOnline,
+                      });
+                      await loadWorkspaceData();
+                    } catch {
+                      setActiveModule('booker');
+                    } finally {
+                      setQuickCpBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg disabled:opacity-50"
+                >
+                  <Fingerprint className="w-3.5 h-3.5" />
+                  <span>Mark 9 AM Hazri</span>
+                </button>
+              )}
+              {ownTodayStatus.fivePmDue && (
+                <button
+                  type="button"
+                  disabled={quickCpBusy}
+                  onClick={async () => {
+                    setQuickCpBusy(true);
+                    try {
+                      const [gps, tel] = await Promise.all([
+                        captureCurrentPosition().catch(() => ({ lat: undefined, lng: undefined, accuracyMeters: undefined })),
+                        readDeviceTelemetry(),
+                      ]);
+                      await recordEveningCpAttendance(actor, {
+                        rep: ownMatchedRep,
+                        lat: gps.lat,
+                        lng: gps.lng,
+                        accuracyMeters: gps.accuracyMeters,
+                        batteryPct: tel.batteryPct,
+                        batteryCharging: tel.batteryCharging,
+                        networkType: tel.networkType,
+                        downlinkMbps: tel.downlinkMbps,
+                        isOnline: tel.isOnline,
+                      });
+                      await loadWorkspaceData();
+                    } catch {
+                      setActiveModule('booker');
+                    } finally {
+                      setQuickCpBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Mark 5 PM CP</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveModule('booker')}
+                className="px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg"
+              >
+                Open Screen
+              </button>
+            </div>
+          </div>
+        )}
+
+        {quotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-300 px-6 py-2.5 text-xs text-amber-950 font-medium">
+            Google Maps Demo Key Quota Exceeded: You have exceeded the daily free tier quota for Google Maps. Visit the{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-900"
+            >
+              maps developer site
+            </a>{' '}
+            to learn how to switch to a Google Cloud API key.
+          </div>
+        )}
+
+        <MRScreenshotGuard
+          active={effectiveRole === 'employee'}
+          userLabel={profile.displayName}
+          brandName={erpName}
+        >
+        <main className="flex-1 p-6 max-w-[1280px] w-full mx-auto">
+          {activeModule === 'dashboard' && (
+            <DashboardView
+              role={effectiveRole}
+              erpName={erpName}
+              currency={settings.currency}
+              loading={loadingData}
+              seeding={seeding}
+              loadingDistribution={loadingDistribution}
+              customers={customers}
+              vendors={vendors}
+              products={products}
+              invoices={invoices}
+              purchaseOrders={purchaseOrders}
+              expenses={expenses}
+              distributionSales={distributionSales}
+              stockBatches={stockBatches}
+              customerTargets={customerTargets}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              investments={investments}
+              cashBookEntries={cashBookEntries}
+              onNavigate={setActiveModule}
+              onSeedData={handleSeedStarterData}
+              onLoadDistributionSample={handleLoadDistributionSample}
+              onRefresh={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'distribution' && (
+            <DistributionReportsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              customers={customers}
+              sales={distributionSales}
+              stockBatches={stockBatches}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              customerTargets={customerTargets}
+              salesReps={salesReps}
+              onReload={loadWorkspaceData}
+              onAddCompany={rbac.canEditNetRates(effectiveRole) ? handleAddCompany : undefined}
+            />
+          )}
+
+          {activeModule === 'ssr' && (
+            <SSRReportView
+              role={effectiveRole}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={effectiveRole === 'admin' ? invoices : []}
+              stockBatches={stockBatches}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              salesReps={salesReps}
+            />
+          )}
+
+          {activeModule === 'sales_drops' && (
+            <SalesDropsFocusView
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              customers={customers}
+              sales={distributionSales}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              salesReps={salesReps}
+            />
+          )}
+
+          {activeModule === 'targets' && (
+            <TargetsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              customers={customers}
+              sales={distributionSales}
+              customerTargets={customerTargets}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'mr_targets' && (
+            <MRTargetsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              sales={distributionSales}
+              products={products}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              salesReps={salesReps}
+              salesRepTargets={salesRepTargets}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'investments' && (
+            <InvestmentsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              customers={customers}
+              sales={distributionSales}
+              investments={investments}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'cashbook' && (
+            <CashBookView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              customers={customers}
+              distributionSales={distributionSales}
+              entries={cashBookEntries}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'party_ledger' && canAccessModule(effectiveRole, 'party_ledger', customModules) && (
+            <PartyLedgerView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              recoveryVouchers={recoveryVouchers}
+              partyLedgerNotes={partyLedgerNotes}
+              cashBookEntries={cashBookEntries}
+              salesReps={salesReps}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'cash_receipt' && canAccessModule(effectiveRole, 'cash_receipt', customModules) && (
+            <CashReceiptSingleView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              recoveryVouchers={recoveryVouchers}
+              cashBookEntries={cashBookEntries}
+              salesReps={salesReps}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'cash_summary_multi' && canAccessModule(effectiveRole, 'cash_summary_multi', customModules) && (
+            <CashSummaryMultipleView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              recoveryVouchers={recoveryVouchers}
+              cashBookEntries={cashBookEntries}
+              salesReps={salesReps}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'recovery_reports' && canAccessModule(effectiveRole, 'recovery_reports', customModules) && (
+            <RecoveryReportsView
+              companyName={settings.companyName}
+              currency={settings.currency}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              recoveryVouchers={recoveryVouchers}
+              partyLedgerNotes={partyLedgerNotes}
+              cashBookEntries={cashBookEntries}
+              salesReps={salesReps}
+            />
+          )}
+
+          {activeModule === 'salary_slips' && canAccessModule(effectiveRole, 'salary_slips', customModules) && (
+            <MRSalarySlipView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              salesReps={salesReps}
+              distributionSales={distributionSales}
+              recoveryVouchers={recoveryVouchers}
+              salarySlips={salarySlips}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {(activeModule === 'ccv_new' ||
+            activeModule === 'ccv_list' ||
+            activeModule === 'ccv_pending' ||
+            activeModule === 'ccv_handed_over' ||
+            activeModule === 'ccv_reports' ||
+            activeModule === 'ccv_unassigned') &&
+            canAccessModule(effectiveRole, activeModule, customModules) && (
+              <CCVModuleView
+                activeModule={activeModule}
+                role={effectiveRole}
+                actor={actor}
+                ccvPermissions={profile.ccvPermissions}
+                ccvLabel={settings.ccvLabel || 'CCV'}
+                companyName={companyDisplayName}
+                currency={settings.currency}
+                companies={effectiveCompanies}
+                customers={customers}
+                distributionSales={distributionSales}
+                invoices={effectiveRole === 'admin' ? invoices : []}
+                invoiceItemsById={invoiceItemsById}
+                onLoadedInvoiceItems={(nextMap) =>
+                  setInvoiceItemsById((prev) => ({ ...prev, ...nextMap }))
+                }
+                itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+                products={products}
+                salesReps={salesReps}
+                ccvs={ccvs}
+                ccvInvoiceLocks={ccvInvoiceLocks}
+                onNavigate={setActiveModule}
+                onReload={loadWorkspaceData}
+              />
+            )}
+
+          {activeModule === 'ccv_warehouse' && canAccessModule(effectiveRole, 'ccv_warehouse', customModules) && (
+            <WarehouseQueueView
+              role={effectiveRole}
+              actor={actor}
+              ccvPermissions={profile.ccvPermissions}
+              ccvLabel={settings.ccvLabel || 'CCV'}
+              companyName={companyDisplayName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              salesReps={salesReps}
+              ccvs={ccvs}
+              notifications={ccvNotifications}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'profit' && (
+            <ProfitView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              customers={customers}
+              sales={distributionSales}
+              stockBatches={stockBatches}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              investments={investments}
+              salesReps={salesReps}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'items' && (
+            <ItemListView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              sales={distributionSales}
+              stockBatches={stockBatches}
+              products={products}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              onReload={loadWorkspaceData}
+              onAddCompany={rbac.canEditNetRates(effectiveRole) ? handleAddCompany : undefined}
+              onSaveItemGroups={
+                rbac.canEditNetRates(effectiveRole)
+                  ? (input) => handleSaveItemGroupsConfig(input)
+                  : undefined
+              }
+            />
+          )}
+
+          {activeModule === 'sales' && effectiveRole === 'admin' && (
+            <SalesView
+              role={effectiveRole}
+              actor={actor}
+              settings={settings}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              products={products}
+              salesReps={salesReps}
+              newInvoiceTrigger={newInvoiceTrigger}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'mr_sales' && canAccessModule(effectiveRole, 'mr_sales', customModules) && (
+            <MRSalesView
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              settings={settings}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              customers={customers}
+              role={effectiveRole}
+              sales={distributionSales}
+              salesReps={salesReps}
+              matchedRep={ownMatchedRep}
+            />
+          )}
+
+          {activeModule === 'booker' && (
+            <MobileBookerView
+              role={effectiveRole}
+              actor={actor}
+              userEmail={firebaseUser?.email || ''}
+              staffRepId={staffSession?.repId}
+              settings={settings}
+              customers={customers}
+              products={effectiveRole === 'employee' ? [] : products}
+              distributionSales={distributionSales}
+              itemRates={effectiveRole === 'employee' ? [] : itemRates}
+              salesReps={salesReps}
+              salesRepTargets={salesRepTargets}
+              bookerOrders={bookerOrders}
+              attendanceLogs={attendanceLogs}
+              repLocations={repLocations}
+              onReload={loadWorkspaceData}
+              onOpenMrSales={() => setActiveModule('mr_sales')}
+            />
+          )}
+
+          {activeModule === 'tracking' && canAccessModule(effectiveRole, 'tracking', customModules) && (
+            <FieldTrackingView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              salesReps={salesReps}
+              repLocations={repLocations}
+              attendanceLogs={attendanceLogs}
+              distributionSales={distributionSales}
+              bookerOrders={bookerOrders}
+              quotaExceeded={quotaExceeded}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'inventory' && (
+            <InventoryView
+              role={effectiveRole}
+              actor={actor}
+              currency={settings.currency}
+              products={products}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'procurement' && (
+            <ProcurementView
+              role={effectiveRole}
+              actor={actor}
+              settings={settings}
+              customers={customers}
+              distributionSales={distributionSales}
+              vendors={vendors}
+              purchaseOrders={purchaseOrders}
+              products={products}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'finance' && (
+            <FinanceView
+              role={effectiveRole}
+              actor={actor}
+              currency={settings.currency}
+              customers={customers}
+              distributionSales={distributionSales}
+              expenses={expenses}
+              invoices={invoices}
+              purchaseOrders={purchaseOrders}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'team' && canAccessModule(effectiveRole, 'team') && (
+            <TeamAccessView
+              actor={actor}
+              currentUid={profile.uid}
+              salesReps={salesReps}
+              onWorkspaceReset={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'audit' && canAccessModule(effectiveRole, 'audit') && (
+            <AuditTrailView />
+          )}
+
+          {activeModule === 'backup' && canAccessModule(effectiveRole, 'backup', customModules) && (
+            <BackupCenterView
+              role={effectiveRole}
+              actorName={actor.displayName}
+              dataset={{
+                settings,
+                customers,
+                vendors,
+                products,
+                invoices,
+                purchaseOrders,
+                expenses,
+                distributionSales,
+                stockBatches,
+                itemRates,
+                customerTargets,
+                investments,
+                cashBookEntries,
+                salesReps,
+                salesRepTargets,
+                bookerOrders,
+                attendanceLogs,
+                repLocations,
+                recoveryVouchers,
+                partyLedgerNotes,
+                salarySlips,
+                ccvs,
+                ccvInvoiceLocks,
+                ccvNotifications,
+              }}
+              preferences={backupPrefs}
+              nextAutoBackupAt={nextAutoBackupAt}
+              lastSyncedAt={lastSyncedAt}
+              onSyncNow={handleSyncOfflineQueue}
+              onUpdatePreferences={handleUpdateBackupPrefs}
+              onManualVaultSaved={(snapshotTimeIso) => {
+                const next = { ...backupPrefs, lastBackupAt: snapshotTimeIso };
+                setBackupPrefs(next);
+                saveBackupPreferences(next);
+              }}
+              onLoadOfflineBundle={handleLoadOfflineBundle}
+            />
+          )}
+
+          {activeModule === 'settings' && canAccessModule(effectiveRole, 'settings') && (
+            <OrgSettingsView
+              actor={actor}
+              settings={settings}
+              onSaved={loadWorkspaceData}
+              onOpenShortcuts={() => setShortcutsModalOpen(true)}
+              onCacheOfflineNow={handleCacheOfflineNow}
+            />
+          )}
+        </main>
+        </MRScreenshotGuard>
+        {shortcutToast && (
+          <div className="fixed bottom-16 right-6 z-40 px-3.5 py-2 bg-slate-900 text-white text-xs font-mono rounded-lg shadow-lg border border-slate-700">
+            Short Key: {shortcutToast}
+          </div>
+        )}
+        <OfflineIndicator
+          onSyncNow={() => handleSyncOfflineQueue({ interactive: true })}
+          syncing={syncingOutbox}
+          syncError={syncStatusError}
+        />
+        <FeatureSearchModal
+          open={featureSearchOpen}
+          onClose={() => setFeatureSearchOpen(false)}
+          role={effectiveRole}
+          customModules={customModules}
+          shortcutMap={shortcutMap}
+          customers={customers}
+          invoices={invoices}
+          salesReps={salesReps}
+          products={products}
+          distributionSales={distributionSales}
+          ccvs={ccvs}
+          onSelectModule={(mod) => setActiveModule(mod)}
+          onTriggerAction={(actionId: SearchQuickActionId) => {
+            if (actionId === 'new_invoice') {
+              setActiveModule('sales');
+              setNewInvoiceTrigger((n) => n + 1);
+            } else if (actionId === 'open_shortcuts') {
+              setShortcutsModalOpen(true);
+            } else if (actionId === 'open_updates') {
+              setUpdateModalOpen(true);
+            }
+          }}
+        />
+        <ShortcutsModal
+          open={shortcutsModalOpen}
+          onClose={() => setShortcutsModalOpen(false)}
+          role={effectiveRole}
+          customModules={customModules}
+          currentMap={shortcutMap}
+          onSaveGlobal={
+            rbac.canEditNetRates(effectiveRole)
+              ? (bindings) => handleSaveItemGroupsConfig({ shortcutBindings: bindings })
+              : undefined
+          }
+          onLocalChanged={() => setShortcutRevision((v) => v + 1)}
+          onJumpToModule={(mod) => setActiveModule(mod)}
+        />
+        <UpdateCenterModal
+          open={updateModalOpen}
+          onClose={() => setUpdateModalOpen(false)}
+          updateState={updateState}
+          softwareName={erpName}
+          companyName={companyDisplayName}
+          onRestoreCheckpoint={handleRestoreCheckpoint}
+          onOpenBackupCenter={
+            canAccessModule(effectiveRole, 'backup', customModules)
+              ? () => setActiveModule('backup')
+              : undefined
+          }
+        />
+
+        {offlinePinModalOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 shadow-xl">
+              <div className="flex items-start justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">Offline Admin Login PIN</h2>
+                    <p className="text-xs text-slate-500 truncate">{activeGoogleEmail}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOfflinePinModalOpen(false)}
+                  aria-label="Close modal"
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded-md"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed mb-4">
+                Jab internet band ho tab bhi aap is PIN / password se Admin dashboard khol kar invoices, cash receipts aur party entries offline save kar sakte hain. Ye PIN sirf isi device me encrypted format me mehfooz rehta hai.
+              </p>
+
+              {currentGoogleOfflineMeta?.hasPin && (
+                <div className="mb-4 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>Offline Admin PIN is active on this device.</span>
+                </div>
+              )}
+
+              {offlinePinFeedback && (
+                <div
+                  className={`mb-4 p-2.5 rounded-lg border text-xs ${
+                    offlinePinFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {offlinePinFeedback.text}
+                </div>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setOfflinePinFeedback(null);
+                  if (offlinePinInput.trim().length < 4) {
+                    setOfflinePinFeedback({
+                      type: 'err',
+                      text: 'PIN kam az kam 4 characters ya digits ka hona chahiye.',
+                    });
+                    return;
+                  }
+                  if (offlinePinInput.trim() !== offlinePinConfirm.trim()) {
+                    setOfflinePinFeedback({
+                      type: 'err',
+                      text: 'Dono PIN fields match nahi kar rahin.',
+                    });
+                    return;
+                  }
+                  setOfflinePinBusy(true);
+                  try {
+                    await configureOfflineAdminPin(offlinePinInput);
+                    setOfflinePinInput('');
+                    setOfflinePinConfirm('');
+                    setOfflinePinFeedback({
+                      type: 'ok',
+                      text: 'Offline Admin PIN save ho gaya. Ab bina internet bhi Admin login khul sakega.',
+                    });
+                  } catch (err) {
+                    setOfflinePinFeedback({
+                      type: 'err',
+                      text: err instanceof Error ? err.message : 'Failed to save Offline PIN.',
+                    });
+                  } finally {
+                    setOfflinePinBusy(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div>
+                  <label htmlFor="set-offline-pin" className="block text-xs font-medium text-slate-700 mb-1">
+                    {currentGoogleOfflineMeta?.hasPin ? 'New Offline PIN / Password' : 'Create Offline PIN / Password'}
+                  </label>
+                  <input
+                    id="set-offline-pin"
+                    type="password"
+                    required
+                    minLength={4}
+                    value={offlinePinInput}
+                    onChange={(e) => setOfflinePinInput(e.target.value)}
+                    placeholder="Minimum 4 digits or characters"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="confirm-offline-pin" className="block text-xs font-medium text-slate-700 mb-1">
+                    Confirm PIN / Password
+                  </label>
+                  <input
+                    id="confirm-offline-pin"
+                    type="password"
+                    required
+                    minLength={4}
+                    value={offlinePinConfirm}
+                    onChange={(e) => setOfflinePinConfirm(e.target.value)}
+                    placeholder="Re-enter PIN"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  {currentGoogleOfflineMeta?.hasPin ? (
+                    <button
+                      type="button"
+                      disabled={offlinePinBusy}
+                      onClick={async () => {
+                        setOfflinePinBusy(true);
+                        try {
+                          await clearOfflineAdminPin();
+                          setOfflinePinFeedback({
+                            type: 'ok',
+                            text: 'Offline PIN removed from this device.',
+                          });
+                        } finally {
+                          setOfflinePinBusy(false);
+                        }
+                      }}
+                      className="px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-lg"
+                    >
+                      Disable PIN
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOfflinePinModalOpen(false)}
+                      className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={offlinePinBusy}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg"
+                    >
+                      {offlinePinBusy ? 'Saving...' : 'Save Offline PIN'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+    </WhatsAppShareProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <ErpWorkspace />
+      </AuthProvider>
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,358 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  aggregateCcvReportGroup,
+  assertNoDuplicateLockedInvoices,
+  buildCcvInvoicePool,
+  buildConsolidatedStockSummary,
+  filterEligibleCcvInvoices,
+  formatCcvNumber,
+  makeCcvLockDocId,
+  validateCcvTransition,
+} from './ccvEngine';
+import { CCVDocument, CCVInvoiceLock, CCVInvoiceRef, DistributionSale, ORG_ID } from '../types/erp';
+
+function makeDistSale(overrides: Partial<DistributionSale>): DistributionSale {
+  return {
+    id: 'sale_1',
+    orgId: ORG_ID,
+    company: 'LISKO',
+    custCode: 'C001',
+    custName: 'Al-Shifa Pharmacy',
+    custAdd1: 'Kohat',
+    custAdd2: 'Main Bazar',
+    custType: 'Retailer',
+    prodCode: 'P001',
+    prodName: 'Zincovit Syrup',
+    price: 100,
+    invoiceNo: '1001',
+    date: '2026-04-10',
+    isoDate: '2026-04-10',
+    monthKey: '2026-04',
+    batch: 'B1',
+    tradePrice: 85,
+    unit: 10,
+    bonus: 1,
+    discount: 0,
+    netValue: 850,
+    bookerCode: 'MR01',
+    bookerName: 'Ali',
+    createdBy: 'u1',
+    ...overrides,
+  };
+}
+
+test('formatCcvNumber generates CCV-YYYY-00001 format safely', () => {
+  assert.equal(formatCcvNumber(2026, 1), 'CCV-2026-00001');
+  assert.equal(formatCcvNumber(2026, 42), 'CCV-2026-00042');
+  assert.equal(formatCcvNumber(2026, 12345), 'CCV-2026-12345');
+});
+
+test('makeCcvLockDocId produces deterministic Firestore-safe IDs', () => {
+  const id1 = makeCcvLockDocId('dist:INV-1001__C001');
+  const id2 = makeCcvLockDocId('dist:inv-1001__c001');
+  assert.equal(id1, id2);
+  assert.match(id1, /^[a-zA-Z0-9_-]{1,120}$/);
+});
+
+test('Duplicate invoice rule: active CCV excludes invoice from eligible list & rejects duplicate lock', () => {
+  const sales: DistributionSale[] = [
+    makeDistSale({ id: 's1', invoiceNo: '1001', prodName: 'Zestril', unit: 5, netValue: 500 }),
+    makeDistSale({ id: 's2', invoiceNo: '1002', prodName: 'Augmentin', unit: 8, netValue: 800 }),
+  ];
+
+  const poolBefore = buildCcvInvoicePool({ distributionSales: sales });
+  assert.equal(poolBefore.eligibleInvoices.length, 2);
+
+  const lock1001: CCVInvoiceLock = {
+    id: poolBefore.eligibleInvoices[0].lockId,
+    orgId: ORG_ID,
+    invoiceKey: poolBefore.eligibleInvoices.find((i) => i.invoiceNo === '1001')!.invoiceKey,
+    invoiceNo: '1001',
+    source: 'distribution',
+    ccvId: 'ccv_1',
+    ccvNumber: 'CCV-2026-00001',
+    ccvStatus: 'Generated',
+    lockedByUid: 'u1',
+    lockedAt: '2026-04-10T10:00:00Z',
+  };
+
+  const poolAfter = buildCcvInvoicePool({
+    distributionSales: sales,
+    activeLocks: [lock1001],
+  });
+
+  assert.equal(poolAfter.eligibleInvoices.length, 1);
+  assert.equal(poolAfter.eligibleInvoices[0].invoiceNo, '1002');
+
+  const inv1001Ref = poolBefore.allInvoices.find((i) => i.invoiceNo === '1001')!;
+  assert.throws(
+    () => assertNoDuplicateLockedInvoices([inv1001Ref], [lock1001], []),
+    /already locked in active CCV CCV-2026-00001/
+  );
+});
+
+test('Two users saving at the same time with overlapping invoice fails deterministically', () => {
+  const invRef: CCVInvoiceRef = {
+    invoiceKey: 'dist:1005__C009',
+    lockId: makeCcvLockDocId('dist:1005__C009'),
+    source: 'distribution',
+    invoiceNo: '1005',
+    invoiceDate: '2026-04-10',
+    custCode: 'C009',
+    custName: 'City Medicos',
+    area: 'Kohat',
+    salesmanName: 'Ali',
+    amount: 1200,
+    items: [{ prodCode: 'P1', prodName: 'Calpol', company: 'LISKO', qty: 12, bonus: 0, amount: 1200 }],
+  };
+
+  const simulatedLockTable: CCVInvoiceLock[] = [];
+
+  // User A claims invoice 1005 first
+  assertNoDuplicateLockedInvoices([invRef], simulatedLockTable, []);
+  simulatedLockTable.push({
+    id: invRef.lockId,
+    orgId: ORG_ID,
+    invoiceKey: invRef.invoiceKey,
+    invoiceNo: invRef.invoiceNo,
+    source: 'distribution',
+    ccvId: 'ccv_user_a',
+    ccvNumber: 'CCV-2026-00001',
+    ccvStatus: 'Generated',
+    lockedByUid: 'user_a',
+    lockedAt: '2026-04-10T10:00:00Z',
+  });
+
+  // User B concurrently attempts to save CCV with invoice 1005
+  assert.throws(
+    () => assertNoDuplicateLockedInvoices([invRef], simulatedLockTable, []),
+    /CCV-2026-00001/
+  );
+});
+
+test('Cancel releases invoice lock so invoice becomes unassigned and assignable to a new CCV', () => {
+  const sales = [makeDistSale({ id: 's1', invoiceNo: '2001', custCode: 'C1', custName: 'Khyber Med' })];
+  const initialPool = buildCcvInvoicePool({ distributionSales: sales });
+  const inv2001 = initialPool.eligibleInvoices[0];
+
+  const cancelledCcv: CCVDocument = {
+    id: 'ccv_old',
+    orgId: ORG_ID,
+    ccvNumber: 'CCV-2026-00001',
+    year: 2026,
+    sequence: 1,
+    ccvDate: '2026-04-10',
+    area: 'Kohat',
+    salesmanName: 'Ali',
+    status: 'Cancelled',
+    isLocked: false,
+    invoices: [inv2001],
+    invoiceCount: 1,
+    totalAmount: inv2001.amount,
+    totalUnits: 10,
+    totalBonus: 1,
+    auditTrail: [],
+    createdBy: 'u1',
+    createdByName: 'Admin',
+  };
+
+  // Locks are deleted upon cancellation
+  const poolAfterCancel = buildCcvInvoicePool({
+    distributionSales: sales,
+    activeLocks: [],
+    ccvs: [cancelledCcv],
+  });
+
+  assert.equal(poolAfterCancel.eligibleInvoices.length, 1);
+  assert.equal(poolAfterCancel.eligibleInvoices[0].invoiceNo, '2001');
+  assert.doesNotThrow(() => assertNoDuplicateLockedInvoices([inv2001], [], [cancelledCcv]));
+});
+
+test('Handover locks CCV against edits/cancel; Reopen requires ccv_reopen permission and mandatory reason', () => {
+  const handedOverCcv: Pick<CCVDocument, 'ccvNumber' | 'status' | 'isLocked'> = {
+    ccvNumber: 'CCV-2026-00005',
+    status: 'Handed Over',
+    isLocked: true,
+  };
+
+  assert.throws(
+    () =>
+      validateCcvTransition({
+        ccv: handedOverCcv,
+        operation: 'edit',
+        actorRole: 'admin',
+      }),
+    /Handed Over and locked/
+  );
+
+  // Manager without ccv_reopen cannot reopen
+  assert.throws(
+    () =>
+      validateCcvTransition({
+        ccv: handedOverCcv,
+        operation: 'reopen',
+        actorRole: 'manager',
+        ccvPermissions: ['ccv_create', 'ccv_edit', 'ccv_handover'],
+        reason: 'Wrong item packed',
+      }),
+    /Permission denied/
+  );
+
+  // Admin without reason cannot reopen
+  assert.throws(
+    () =>
+      validateCcvTransition({
+        ccv: handedOverCcv,
+        operation: 'reopen',
+        actorRole: 'admin',
+        reason: '  ',
+      }),
+    /mandatory reason/
+  );
+
+  // Admin (or authorized manager) with mandatory reason succeeds
+  assert.doesNotThrow(() =>
+    validateCcvTransition({
+      ccv: handedOverCcv,
+      operation: 'reopen',
+      actorRole: 'admin',
+      reason: '1 carton returned damaged by salesman',
+    })
+  );
+});
+
+test('Consolidated Stock Summary groups items separately by COMPANY (LISKO then STERIES) sorted A-Z inside each company', () => {
+  const sales: DistributionSale[] = [
+    makeDistSale({
+      id: '1',
+      invoiceNo: '101',
+      company: 'STERIES',
+      prodCode: 'ST-2',
+      prodName: 'Zeclear Drops',
+      unit: 5,
+      bonus: 1,
+      netValue: 500,
+    }),
+    makeDistSale({
+      id: '2',
+      invoiceNo: '101',
+      company: 'LISKO',
+      prodCode: 'LK-2',
+      prodName: 'Liskoclav 625',
+      unit: 10,
+      bonus: 0,
+      netValue: 1000,
+    }),
+    makeDistSale({
+      id: '3',
+      invoiceNo: '102',
+      company: 'LISKO',
+      prodCode: 'LK-1',
+      prodName: 'Amoxil 250',
+      unit: 12,
+      bonus: 2,
+      netValue: 1200,
+    }),
+    makeDistSale({
+      id: '4',
+      invoiceNo: '102',
+      company: 'LISKO',
+      prodCode: 'LK-2',
+      prodName: 'Liskoclav 625',
+      unit: 4,
+      bonus: 1,
+      netValue: 400,
+    }),
+    makeDistSale({
+      id: '5',
+      invoiceNo: '102',
+      company: 'STERIES',
+      prodCode: 'ST-1',
+      prodName: 'Acepan Syrup',
+      unit: 6,
+      bonus: 0,
+      netValue: 600,
+    }),
+  ];
+
+  const pool = buildCcvInvoicePool({ distributionSales: sales });
+  const summary = buildConsolidatedStockSummary(pool.eligibleInvoices, ['LISKO', 'STERIES']);
+
+  assert.equal(summary.companies.length, 2);
+  // First company heading: LISKO
+  assert.equal(summary.companies[0].company, 'LISKO');
+  assert.deepEqual(
+    summary.companies[0].items.map((i) => i.prodName),
+    ['Amoxil 250', 'Liskoclav 625']
+  );
+  // Liskoclav aggregated across invoice 101 (10+0) and 102 (4+1)
+  assert.equal(summary.companies[0].items[1].totalQty, 14);
+  assert.equal(summary.companies[0].items[1].totalBonus, 1);
+  assert.equal(summary.companies[0].items[1].breakup.length, 2);
+
+  // Second company heading: STERIES
+  assert.equal(summary.companies[1].company, 'STERIES');
+  assert.deepEqual(
+    summary.companies[1].items.map((i) => i.prodName),
+    ['Acepan Syrup', 'Zeclear Drops']
+  );
+
+  // Bottom invoice list & grand total
+  assert.equal(summary.invoiceList.length, 2);
+  assert.equal(summary.grandTotalAmount, 3700);
+});
+
+test('Combinable filters + Receiver-wise report aggregation work accurately', () => {
+  const sales: DistributionSale[] = [
+    makeDistSale({ id: '1', invoiceNo: '501', custAdd1: 'Kohat', bookerName: 'Ali', isoDate: '2026-04-05' }),
+    makeDistSale({ id: '2', invoiceNo: '502', custAdd1: 'Hangu', bookerName: 'Bilal', isoDate: '2026-04-06' }),
+    makeDistSale({ id: '3', invoiceNo: '503', custAdd1: 'Kohat', bookerName: 'Ali', isoDate: '2026-04-09' }),
+  ];
+  const pool = buildCcvInvoicePool({ distributionSales: sales });
+  const filtered = filterEligibleCcvInvoices(pool.eligibleInvoices, {
+    salesman: 'Ali',
+    area: 'Kohat',
+    dateFrom: '2026-04-06',
+    dateTo: '2026-04-10',
+    invoiceRangeFrom: '502',
+    invoiceRangeTo: '510',
+  });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].invoiceNo, '503');
+
+  const ccvs: CCVDocument[] = [
+    {
+      id: 'c1',
+      orgId: ORG_ID,
+      ccvNumber: 'CCV-2026-00001',
+      year: 2026,
+      sequence: 1,
+      ccvDate: '2026-04-08',
+      area: 'Kohat',
+      salesmanName: 'Ali',
+      status: 'Handed Over',
+      isLocked: true,
+      invoices: [],
+      invoiceCount: 2,
+      totalAmount: 15000,
+      totalUnits: 100,
+      totalBonus: 5,
+      handover: {
+        receiverName: 'Ali (Salesman)',
+        receiverType: 'salesman',
+        handoverAt: '2026-04-08T15:00:00Z',
+        handedOverByUid: 'u1',
+        handedOverByName: 'Warehouse Keeper',
+      },
+      auditTrail: [],
+      createdBy: 'u1',
+      createdByName: 'Admin',
+    },
+  ];
+
+  const receiverRows = aggregateCcvReportGroup(ccvs, 'receiver');
+  assert.equal(receiverRows.length, 1);
+  assert.equal(receiverRows[0].groupKey, 'Ali (Salesman)');
+  assert.equal(receiverRows[0].totalAmount, 15000);
+});

@@ -1,0 +1,1381 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import {
+  APP_BUILD_DATE,
+  APP_BUILD_NUMBER,
+  APP_REVISION_LABEL,
+  APP_SOFTWARE_NAME,
+  APP_VERSION,
+  VERSION_HISTORY,
+  resolveBrandIdentity,
+} from './src/lib/version.ts';
+import {
+  assertNoDuplicateLockedInvoices,
+  formatCcvNumber,
+  makeCcvLockDocId,
+  validateCcvTransition,
+} from './src/lib/ccvEngine.ts';
+import type {
+  CCVDocument,
+  CCVInvoiceLock,
+  CCVInvoiceRef,
+  CCVNotification,
+  CCVPermissionKey,
+} from './src/types/erp.ts';
+
+const PORT = Number(process.env.PORT) || 3000;
+const ROOT_DIR = process.cwd();
+const DATA_DIR = path.join(ROOT_DIR, '.data');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const STATE_FILE = path.join(DATA_DIR, 'erp-state.json');
+const APP_BUILD_ID = crypto.randomUUID();
+const APP_STARTED_AT = new Date().toISOString();
+
+const BOOTSTRAP_ADMINS = new Set<string>([
+  'paracha.910@gmail.com',
+  'alharramenterprises@gmail.com',
+]);
+
+// Ephemeral random signing secret if ERP_SESSION_SECRET is not provided in environment
+const SESSION_SECRET = process.env.ERP_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 1000 * 60 * 60 * 16; // 16 hours
+
+// Load Firebase projectId solely for verifyIdToken() (no IAM needed)
+let firebaseProjectId = '';
+try {
+  const cfgPath = path.join(ROOT_DIR, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    firebaseProjectId = rawCfg.projectId || '';
+  }
+} catch {
+  firebaseProjectId = '';
+}
+
+const adminApp =
+  firebaseProjectId
+    ? getApps().length > 0
+      ? getApp()
+      : initializeApp({ projectId: firebaseProjectId })
+    : null;
+
+export interface StoredStaffCredential {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'admin' | 'manager' | 'employee';
+  department: string;
+  jobTitle: string;
+  repId?: string;
+  allowedModules?: string[];
+  ccvPermissions?: string[];
+  status: 'active' | 'suspended';
+  passwordSalt: string;
+  passwordHash: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PendingMutation {
+  id: string;
+  collection: 'bookerOrders' | 'attendanceLogs' | 'repLocations' | 'itemRates' | 'investments' | 'salesReps' | 'salesRepTargets';
+  docId: string;
+  op: 'set' | 'update';
+  data: Record<string, unknown>;
+  actorUid: string;
+  actorName: string;
+  createdAt: string;
+}
+
+interface PersistedServerState {
+  credentials: StoredStaffCredential[];
+  workspace: {
+    settings?: Record<string, unknown>;
+    customers?: unknown[];
+    vendors?: unknown[];
+    products?: unknown[];
+    invoices?: unknown[];
+    purchaseOrders?: unknown[];
+    expenses?: unknown[];
+    distributionSales?: unknown[];
+    stockBatches?: unknown[];
+    itemRates?: unknown[];
+    customerTargets?: unknown[];
+    investments?: unknown[];
+    cashBookEntries?: unknown[];
+    salesReps?: unknown[];
+    salesRepTargets?: unknown[];
+    bookerOrders?: unknown[];
+    attendanceLogs?: unknown[];
+    repLocations?: unknown[];
+    recoveryVouchers?: unknown[];
+    partyLedgerNotes?: unknown[];
+    salarySlips?: unknown[];
+    ccvs?: CCVDocument[];
+    ccvInvoiceLocks?: CCVInvoiceLock[];
+    ccvCounters?: Record<string, number>;
+    ccvNotifications?: CCVNotification[];
+    lastSyncedAt?: string;
+    syncedBy?: string;
+  };
+  pendingMutations: PendingMutation[];
+}
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(BACKUP_DIR)) {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  }
+}
+
+function isSafeBackupFileName(name: string): boolean {
+  return /^[a-zA-Z0-9._-]+\.json$/.test(name) && !name.includes('..');
+}
+
+function loadState(): PersistedServerState {
+  ensureDataDir();
+  if (!fs.existsSync(STATE_FILE)) {
+    return {
+      credentials: [],
+      workspace: {},
+      pendingMutations: [],
+    };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) as Partial<PersistedServerState>;
+    return {
+      credentials: Array.isArray(parsed.credentials) ? parsed.credentials : [],
+      workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : {},
+      pendingMutations: Array.isArray(parsed.pendingMutations) ? parsed.pendingMutations : [],
+    };
+  } catch {
+    return {
+      credentials: [],
+      workspace: {},
+      pendingMutations: [],
+    };
+  }
+}
+
+function saveState(state: PersistedServerState): void {
+  ensureDataDir();
+  const tmpFile = `${STATE_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(state), 'utf8');
+  fs.renameSync(tmpFile, STATE_FILE);
+}
+
+function hashPassword(password: string, salt?: string): { salt: string; hash: string } {
+  const actualSalt = salt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, actualSalt, 64).toString('hex');
+  return { salt: actualSalt, hash: derived };
+}
+
+function verifyPassword(password: string, salt: string, storedHash: string): boolean {
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(storedHash, 'hex');
+  if (derivedBuf.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derivedBuf, storedBuf);
+}
+
+interface SessionPayload {
+  uid: string;
+  username: string;
+  displayName: string;
+  role: 'admin' | 'manager' | 'employee';
+  department: string;
+  jobTitle: string;
+  repId?: string;
+  allowedModules?: string[];
+  ccvPermissions?: string[];
+  exp: number;
+}
+
+function signSessionToken(payload: SessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySessionToken(token: string): SessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
+    if (!payload.exp || Date.now() > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+interface AuthenticatedCaller {
+  kind: 'firebase' | 'staff';
+  uid: string;
+  email?: string;
+  username?: string;
+  displayName: string;
+  role: 'admin' | 'manager' | 'employee';
+  department: string;
+  jobTitle: string;
+  repId?: string;
+  allowedModules?: string[];
+  ccvPermissions?: string[];
+}
+
+async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+
+  // 1. Check server-issued staff session token first
+  const staffPayload = verifySessionToken(token);
+  if (staffPayload) {
+    const state = loadState();
+    const cred = state.credentials.find((c) => c.id === staffPayload.uid);
+    if (!cred || cred.status !== 'active') return null;
+    return {
+      kind: 'staff',
+      uid: cred.id,
+      username: cred.username,
+      displayName: cred.displayName,
+      role: cred.role,
+      department: cred.department,
+      jobTitle: cred.jobTitle,
+      repId: cred.repId,
+      allowedModules: cred.allowedModules,
+      ccvPermissions: cred.ccvPermissions,
+    };
+  }
+
+  // 2. Otherwise verify Firebase ID token (zero IAM needed)
+  if (adminApp) {
+    try {
+      const decoded = await getAuth(adminApp).verifyIdToken(token);
+      if (!decoded.email_verified) return null;
+      const emailLower = (decoded.email || '').toLowerCase();
+      const role: 'admin' | 'manager' | 'employee' = BOOTSTRAP_ADMINS.has(emailLower) ? 'admin' : 'manager';
+      return {
+        kind: 'firebase',
+        uid: decoded.uid,
+        email: emailLower,
+        displayName: String(decoded.name || emailLower.split('@')[0] || 'Staff'),
+        role,
+        department: 'Executive',
+        jobTitle: role === 'admin' ? 'Administrator' : 'Staff',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+// Login brute-force throttle map: key -> timestamps[]
+const loginFailures = new Map<string, number[]>();
+const RATE_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_FAILURES = 10;
+
+function isLoginRateLimited(key: string): boolean {
+  const now = Date.now();
+  const list = (loginFailures.get(key) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  loginFailures.set(key, list);
+  return list.length >= MAX_LOGIN_FAILURES;
+}
+
+function recordLoginFailure(key: string): void {
+  const now = Date.now();
+  const list = (loginFailures.get(key) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  list.push(now);
+  loginFailures.set(key, list);
+}
+
+function clearLoginFailures(key: string): void {
+  loginFailures.delete(key);
+}
+
+function sanitizeCredential(c: StoredStaffCredential) {
+  return {
+    id: c.id,
+    username: c.username,
+    displayName: c.displayName,
+    role: c.role,
+    department: c.department,
+    jobTitle: c.jobTitle,
+    repId: c.repId || '',
+    allowedModules: Array.isArray(c.allowedModules) ? c.allowedModules : [],
+    ccvPermissions: Array.isArray(c.ccvPermissions) ? c.ccvPermissions : [],
+    status: c.status,
+    createdBy: c.createdBy,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  };
+}
+
+function upsertWorkspaceArrayItem(list: unknown[] | undefined, idKey: string, docId: string, item: Record<string, unknown>, op: 'set' | 'update'): unknown[] {
+  const arr = Array.isArray(list) ? [...list] : [];
+  const idx = arr.findIndex((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    return String((entry as Record<string, unknown>)[idKey] || '') === docId;
+  });
+  if (idx >= 0) {
+    const prev = arr[idx] as Record<string, unknown>;
+    arr[idx] = op === 'update' ? { ...prev, ...item, [idKey]: docId } : { ...item, [idKey]: docId };
+  } else {
+    arr.unshift({ ...item, [idKey]: docId });
+  }
+  return arr;
+}
+
+async function createServer() {
+  const app = express();
+  const httpServer = http.createServer(app);
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '50mb' }));
+
+  // Public app build/version check for automatic client updates without manual reinstall
+  app.get('/api/app-version', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      buildId: APP_BUILD_ID,
+      startedAt: APP_STARTED_AT,
+      softwareName: APP_SOFTWARE_NAME,
+      version: APP_VERSION,
+      revision: APP_REVISION_LABEL,
+      buildNumber: APP_BUILD_NUMBER,
+      buildDate: APP_BUILD_DATE,
+      history: VERSION_HISTORY,
+    });
+  });
+
+  // Public branding endpoint (strictly non-sensitive display names only)
+  app.get('/api/branding', (_req: Request, res: Response) => {
+    const state = loadState();
+    const s = (state.workspace.settings || {}) as { erpName?: string; companyName?: string };
+    const brand = resolveBrandIdentity(s);
+    res.json({
+      erpName: brand.softwareName,
+      companyName: brand.companyName,
+      version: brand.version,
+      revision: brand.revision,
+      buildNumber: brand.buildNumber,
+      buildDate: brand.buildDate,
+    });
+  });
+
+  // Staff Username & Password Login
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const usernameRaw = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const rateKey = `${req.ip || 'unknown'}:${usernameRaw}`;
+
+    if (isLoginRateLimited(rateKey)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+
+    if (!usernameRaw || !password || usernameRaw.length > 64 || password.length > 128) {
+      recordLoginFailure(rateKey);
+      res.status(400).json({ error: 'Enter a valid username and password.' });
+      return;
+    }
+
+    const state = loadState();
+    const user = state.credentials.find((c) => c.username.toLowerCase() === usernameRaw);
+
+    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+      recordLoginFailure(rateKey);
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+
+    if (user.status !== 'active') {
+      res.status(403).json({ error: 'This account has been suspended by an Administrator.' });
+      return;
+    }
+
+    clearLoginFailures(rateKey);
+    const exp = Date.now() + SESSION_TTL_MS;
+    const payload: SessionPayload = {
+      uid: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+      department: user.department,
+      jobTitle: user.jobTitle,
+      repId: user.repId,
+      allowedModules: user.allowedModules,
+      ccvPermissions: user.ccvPermissions,
+      exp,
+    };
+    const token = signSessionToken(payload);
+
+    res.json({
+      token,
+      expiresAt: new Date(exp).toISOString(),
+      user: sanitizeCredential(user),
+    });
+  });
+
+  // Validate current staff session
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json({ user: caller });
+  });
+
+  // Admin: List staff username/password credentials (password hashes NEVER returned)
+  app.get('/api/auth/credentials', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({ credentials: state.credentials.map(sanitizeCredential) });
+  });
+
+  // Admin: Create or update staff username & password account
+  app.post('/api/auth/credentials', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 100) : '';
+    const roleRaw = req.body?.role;
+    const role: 'admin' | 'manager' | 'employee' =
+      roleRaw === 'admin' || roleRaw === 'manager' || roleRaw === 'employee' ? roleRaw : 'employee';
+    const department = typeof req.body?.department === 'string' ? req.body.department.trim().slice(0, 60) || 'Operations' : 'Operations';
+    const jobTitle = typeof req.body?.jobTitle === 'string' ? req.body.jobTitle.trim().slice(0, 80) || 'Field Staff' : 'Field Staff';
+    const repId = typeof req.body?.repId === 'string' ? req.body.repId.trim().slice(0, 128) : '';
+    const status: 'active' | 'suspended' = req.body?.status === 'suspended' ? 'suspended' : 'active';
+    const allowedModules = Array.isArray(req.body?.allowedModules)
+      ? (req.body.allowedModules as unknown[])
+          .filter((m): m is string => typeof m === 'string' && m !== 'sales' && m !== 'team' && m !== 'settings')
+          .slice(0, 40)
+      : undefined;
+    const validCcvPerms = new Set([
+      'ccv_create',
+      'ccv_edit',
+      'ccv_cancel',
+      'ccv_print',
+      'ccv_handover',
+      'ccv_reopen',
+      'ccv_warehouse',
+    ]);
+    const ccvPermissions = Array.isArray(req.body?.ccvPermissions)
+      ? (req.body.ccvPermissions as unknown[])
+          .filter((p): p is string => typeof p === 'string' && validCcvPerms.has(p))
+          .slice(0, 15)
+      : undefined;
+
+    if (!username || username.length < 3 || username.length > 40) {
+      res.status(400).json({ error: 'Username must be 3–40 letters, numbers, dots, underscores, or dashes.' });
+      return;
+    }
+    if (!displayName) {
+      res.status(400).json({ error: 'Display name is required.' });
+      return;
+    }
+
+    const state = loadState();
+    const duplicate = state.credentials.find(
+      (c) => c.username.toLowerCase() === username && c.id !== id
+    );
+    if (duplicate) {
+      res.status(409).json({ error: `Username "${username}" is already assigned.` });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (id) {
+      const idx = state.credentials.findIndex((c) => c.id === id);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Staff credential not found.' });
+        return;
+      }
+      const existing = state.credentials[idx];
+      let nextSalt = existing.passwordSalt;
+      let nextHash = existing.passwordHash;
+      if (password) {
+        if (password.length < 6) {
+          res.status(400).json({ error: 'Password must be at least 6 characters.' });
+          return;
+        }
+        const hashed = hashPassword(password);
+        nextSalt = hashed.salt;
+        nextHash = hashed.hash;
+      }
+      const updated: StoredStaffCredential = {
+        ...existing,
+        username,
+        displayName,
+        role,
+        department,
+        jobTitle,
+        repId: repId || undefined,
+        allowedModules: role === 'admin' ? undefined : allowedModules,
+        ccvPermissions: role === 'admin' ? undefined : ccvPermissions,
+        status,
+        passwordSalt: nextSalt,
+        passwordHash: nextHash,
+        updatedAt: nowIso,
+      };
+      state.credentials[idx] = updated;
+      saveState(state);
+      res.json({ credential: sanitizeCredential(updated) });
+      return;
+    }
+
+    if (!password || password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters for new accounts.' });
+      return;
+    }
+    const { salt, hash } = hashPassword(password);
+    const newId = `staff_${crypto.randomBytes(6).toString('hex')}`;
+    const created: StoredStaffCredential = {
+      id: newId,
+      username,
+      displayName,
+      role,
+      department,
+      jobTitle,
+      repId: repId || undefined,
+      allowedModules: role === 'admin' ? undefined : allowedModules,
+      ccvPermissions: role === 'admin' ? undefined : ccvPermissions,
+      status,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdBy: caller.uid,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.credentials.unshift(created);
+    saveState(state);
+    res.status(201).json({ credential: sanitizeCredential(created) });
+  });
+
+  // Admin: Delete a staff credential
+  app.delete('/api/auth/credentials/:id', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const targetId = req.params.id;
+    const state = loadState();
+    const before = state.credentials.length;
+    state.credentials = state.credentials.filter((c) => c.id !== targetId);
+    if (state.credentials.length === before) {
+      res.status(404).json({ error: 'Staff credential not found.' });
+      return;
+    }
+    saveState(state);
+    res.json({ deleted: true });
+  });
+
+  // Admin: Sync live Firestore ERP dataset mirror to server for username/password sessions
+  app.post('/api/erp/sync', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Authorized Admin or Manager required to sync workspace.' });
+      return;
+    }
+    const ds = req.body?.dataset;
+    if (!ds || typeof ds !== 'object') {
+      res.status(400).json({ error: 'Invalid dataset payload.' });
+      return;
+    }
+
+    const state = loadState();
+    state.workspace = {
+      settings: ds.settings,
+      customers: Array.isArray(ds.customers) ? ds.customers : [],
+      vendors: Array.isArray(ds.vendors) ? ds.vendors : [],
+      products: Array.isArray(ds.products) ? ds.products : [],
+      invoices: Array.isArray(ds.invoices) ? ds.invoices : [],
+      purchaseOrders: Array.isArray(ds.purchaseOrders) ? ds.purchaseOrders : [],
+      expenses: Array.isArray(ds.expenses) ? ds.expenses : [],
+      distributionSales: Array.isArray(ds.distributionSales) ? ds.distributionSales : [],
+      stockBatches: Array.isArray(ds.stockBatches) ? ds.stockBatches : [],
+      itemRates: Array.isArray(ds.itemRates) ? ds.itemRates : [],
+      customerTargets: Array.isArray(ds.customerTargets) ? ds.customerTargets : [],
+      investments: Array.isArray(ds.investments) ? ds.investments : [],
+      cashBookEntries: Array.isArray(ds.cashBookEntries) ? ds.cashBookEntries : [],
+      salesReps: Array.isArray(ds.salesReps) ? ds.salesReps : [],
+      salesRepTargets: Array.isArray(ds.salesRepTargets) ? ds.salesRepTargets : [],
+      bookerOrders: Array.isArray(ds.bookerOrders) ? ds.bookerOrders : [],
+      attendanceLogs: Array.isArray(ds.attendanceLogs) ? ds.attendanceLogs : [],
+      repLocations: Array.isArray(ds.repLocations) ? ds.repLocations : [],
+      recoveryVouchers: Array.isArray(ds.recoveryVouchers) ? ds.recoveryVouchers : [],
+      partyLedgerNotes: Array.isArray(ds.partyLedgerNotes) ? ds.partyLedgerNotes : [],
+      salarySlips: Array.isArray(ds.salarySlips) ? ds.salarySlips : [],
+      ccvs: Array.isArray(ds.ccvs) ? ds.ccvs : state.workspace.ccvs || [],
+      ccvInvoiceLocks: Array.isArray(ds.ccvInvoiceLocks) ? ds.ccvInvoiceLocks : state.workspace.ccvInvoiceLocks || [],
+      ccvCounters: state.workspace.ccvCounters || {},
+      ccvNotifications: Array.isArray(ds.ccvNotifications) ? ds.ccvNotifications : state.workspace.ccvNotifications || [],
+      lastSyncedAt: new Date().toISOString(),
+      syncedBy: caller.uid,
+    };
+    saveState(state);
+    res.json({ synced: true, pendingCount: state.pendingMutations.length });
+  });
+
+  // Manager/Admin: Non-sensitive staff roster (so Attendance Sheet includes Admin, Managers, Yasir, & MRs)
+  app.get('/api/erp/staff-roster', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const state = loadState();
+    const roster = state.credentials
+      .filter((c) => c.status === 'active')
+      .map((c) => ({
+        id: c.id,
+        displayName: c.displayName,
+        role: c.role,
+        department: c.department,
+        jobTitle: c.jobTitle,
+        repId: c.repId,
+      }));
+    res.json({ roster });
+  });
+
+  // Authenticated Staff (Manager / MR / Admin): Fetch server workspace snapshot strictly filtered by role
+  app.get('/api/erp/workspace', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const state = loadState();
+    const ws = state.workspace || {};
+    const canSeeRates = caller.role === 'admin' || caller.role === 'manager';
+    const isAdminUser = caller.role === 'admin';
+    const isMrEmployee = caller.role === 'employee';
+
+    res.json({
+      dataset: {
+        settings: ws.settings || null,
+        customers: ws.customers || [],
+        vendors: isMrEmployee ? [] : ws.vendors || [],
+        products: isMrEmployee ? [] : ws.products || [],
+        // Invoices strictly blocked for non-admin users
+        invoices: isAdminUser ? ws.invoices || [] : [],
+        purchaseOrders: isMrEmployee ? [] : ws.purchaseOrders || [],
+        expenses: canSeeRates ? ws.expenses || [] : [],
+        distributionSales: ws.distributionSales || [],
+        // Stock batches, Item cost rates, Targets, Investments & Cash Book strictly blocked for MRs
+        stockBatches: isMrEmployee ? [] : ws.stockBatches || [],
+        itemRates: canSeeRates ? ws.itemRates || [] : [],
+        customerTargets: isMrEmployee ? [] : ws.customerTargets || [],
+        investments: isMrEmployee ? [] : ws.investments || [],
+        cashBookEntries: isMrEmployee ? [] : ws.cashBookEntries || [],
+        salesReps: ws.salesReps || [],
+        salesRepTargets: ws.salesRepTargets || [],
+        bookerOrders: isMrEmployee
+          ? (ws.bookerOrders || []).filter(
+              (o: unknown) => (o as { bookerUid?: string }).bookerUid === caller.uid
+            )
+          : ws.bookerOrders || [],
+        attendanceLogs: canSeeRates
+          ? ws.attendanceLogs || []
+          : (ws.attendanceLogs || []).filter(
+              (l: unknown) =>
+                (l as { uid?: string; repId?: string }).uid === caller.uid ||
+                (caller.repId && (l as { repId?: string }).repId === caller.repId)
+            ),
+        repLocations: canSeeRates
+          ? ws.repLocations || []
+          : (ws.repLocations || []).filter((l: unknown) => (l as { uid?: string }).uid === caller.uid),
+        recoveryVouchers: isMrEmployee ? [] : ws.recoveryVouchers || [],
+        partyLedgerNotes: isMrEmployee ? [] : ws.partyLedgerNotes || [],
+        salarySlips: isMrEmployee ? [] : ws.salarySlips || [],
+        ccvs: isMrEmployee ? [] : ws.ccvs || [],
+        ccvInvoiceLocks: isMrEmployee ? [] : ws.ccvInvoiceLocks || [],
+        ccvNotifications: isMrEmployee ? [] : ws.ccvNotifications || [],
+      },
+      lastSyncedAt: ws.lastSyncedAt || null,
+    });
+  });
+
+  // Manager / Admin: Save 30-minute auto-backup or manual backup bundle onto local server disk (.data/backups/)
+  app.post('/api/erp/backup', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+
+    const bundle = req.body?.bundle as Record<string, unknown> | undefined;
+    if (!bundle || typeof bundle !== 'object' || !bundle.data) {
+      res.status(400).json({ error: 'Valid backup bundle payload required.' });
+      return;
+    }
+
+    ensureDataDir();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const triggerSlug = bundle.trigger === 'manual' ? 'manual' : 'auto30m';
+    const fileName = `erp-backup-${stamp}-${triggerSlug}.json`;
+    const filePath = path.join(BACKUP_DIR, fileName);
+    const jsonContent = JSON.stringify(bundle, null, 2);
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, jsonContent, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+
+    // Prune older backups beyond 48 latest files to keep local server tidy
+    try {
+      const files = fs
+        .readdirSync(BACKUP_DIR)
+        .filter((f) => isSafeBackupFileName(f))
+        .sort()
+        .reverse();
+      for (const oldFile of files.slice(48)) {
+        fs.unlinkSync(path.join(BACKUP_DIR, oldFile));
+      }
+    } catch {
+      // ignore prune issues
+    }
+
+    const stat = fs.statSync(filePath);
+    res.json({
+      saved: true,
+      backup: {
+        fileName,
+        createdAt: typeof bundle.createdAt === 'string' ? bundle.createdAt : new Date().toISOString(),
+        sizeBytes: stat.size,
+        totalRecords: Number(bundle.totalRecords || 0),
+        trigger: typeof bundle.trigger === 'string' ? bundle.trigger : 'auto_30m',
+        createdBy: typeof bundle.createdBy === 'string' ? bundle.createdBy : caller.displayName,
+      },
+    });
+  });
+
+  // Manager / Admin: List local server disk backups
+  app.get('/api/erp/backups', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    ensureDataDir();
+    const files = fs
+      .readdirSync(BACKUP_DIR)
+      .filter((f) => isSafeBackupFileName(f))
+      .sort()
+      .reverse()
+      .slice(0, 48);
+
+    const backups = files.map((fileName) => {
+      const fullPath = path.join(BACKUP_DIR, fileName);
+      const stat = fs.statSync(fullPath);
+      let createdAt = stat.mtime.toISOString();
+      let totalRecords = 0;
+      let trigger = fileName.includes('manual') ? 'manual' : 'auto_30m';
+      let createdBy = 'ERP Server';
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as Record<string, unknown>;
+        if (typeof parsed.createdAt === 'string') createdAt = parsed.createdAt;
+        if (typeof parsed.totalRecords === 'number') totalRecords = parsed.totalRecords;
+        if (typeof parsed.trigger === 'string') trigger = parsed.trigger;
+        if (typeof parsed.createdBy === 'string') createdBy = parsed.createdBy;
+      } catch {
+        // fallback to stat metadata
+      }
+      return {
+        fileName,
+        createdAt,
+        sizeBytes: stat.size,
+        totalRecords,
+        trigger,
+        createdBy,
+      };
+    });
+
+    res.json({ backups });
+  });
+
+  // Manager / Admin: Download specific local server backup file
+  app.get('/api/erp/backups/:file', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const safeName = path.basename(String(req.params.file || ''));
+    if (!isSafeBackupFileName(safeName)) {
+      res.status(400).json({ error: 'Invalid backup filename.' });
+      return;
+    }
+    const fullPath = path.join(BACKUP_DIR, safeName);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Backup file not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.sendFile(fullPath);
+  });
+
+  // Admin: Delete a local server backup file
+  app.delete('/api/erp/backups/:file', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const safeName = path.basename(String(req.params.file || ''));
+    if (!isSafeBackupFileName(safeName)) {
+      res.status(400).json({ error: 'Invalid backup filename.' });
+      return;
+    }
+    const fullPath = path.join(BACKUP_DIR, safeName);
+    if (fs.existsSync(fullPath)) {
+      fs.unlinkSync(fullPath);
+    }
+    res.json({ deleted: true });
+  });
+
+  // Staff Session Mutation Queue (persisted to server mirror & queued for Firestore flush by Admin)
+  app.post('/api/erp/mutate', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const collection = req.body?.collection as PendingMutation['collection'];
+    const docId = typeof req.body?.docId === 'string' ? req.body.docId.trim().slice(0, 128) : '';
+    const op: 'set' | 'update' = req.body?.op === 'update' ? 'update' : 'set';
+    const data = req.body?.data;
+
+    const employeeWritable = new Set(['bookerOrders', 'attendanceLogs', 'repLocations']);
+    const managerWritable = new Set([
+      'bookerOrders',
+      'attendanceLogs',
+      'repLocations',
+      'itemRates',
+      'investments',
+      'salesReps',
+      'salesRepTargets',
+    ]);
+
+    const allowedCols = caller.role === 'employee' ? employeeWritable : managerWritable;
+    if (!allowedCols.has(collection) || !docId || !data || typeof data !== 'object') {
+      res.status(403).json({ error: 'Operation not permitted for your role or invalid payload.' });
+      return;
+    }
+
+    const state = loadState();
+    const record: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+
+    // Apply immediately to workspace mirror so all connected staff see it
+    if (collection === 'bookerOrders') {
+      state.workspace.bookerOrders = upsertWorkspaceArrayItem(state.workspace.bookerOrders, 'id', docId, record, op);
+    } else if (collection === 'attendanceLogs') {
+      state.workspace.attendanceLogs = upsertWorkspaceArrayItem(state.workspace.attendanceLogs, 'id', docId, record, op);
+    } else if (collection === 'repLocations') {
+      state.workspace.repLocations = upsertWorkspaceArrayItem(state.workspace.repLocations, 'id', docId, record, op);
+    } else if (collection === 'itemRates') {
+      state.workspace.itemRates = upsertWorkspaceArrayItem(state.workspace.itemRates, 'id', docId, record, op);
+    } else if (collection === 'investments') {
+      state.workspace.investments = upsertWorkspaceArrayItem(state.workspace.investments, 'id', docId, record, op);
+    } else if (collection === 'salesReps') {
+      state.workspace.salesReps = upsertWorkspaceArrayItem(state.workspace.salesReps, 'id', docId, record, op);
+    } else if (collection === 'salesRepTargets') {
+      state.workspace.salesRepTargets = upsertWorkspaceArrayItem(state.workspace.salesRepTargets, 'id', docId, record, op);
+    }
+
+    const mutation: PendingMutation = {
+      id: `mut_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      collection,
+      docId,
+      op,
+      data: record,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+      createdAt: new Date().toISOString(),
+    };
+    state.pendingMutations.push(mutation);
+    saveState(state);
+
+    res.json({ ok: true, mutationId: mutation.id });
+  });
+
+  // Transactional CCV Actions for Staff Username/Password sessions (enforces 1-Invoice = 1-CCV & Handover locks)
+  app.post('/api/erp/ccv/action', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role === 'employee') {
+      res.status(403).json({ error: 'Manager or Administrator access required for CCV operations.' });
+      return;
+    }
+
+    const op = String(req.body?.op || '');
+    const state = loadState();
+    const ws = state.workspace;
+    ws.ccvs = Array.isArray(ws.ccvs) ? ws.ccvs : [];
+    ws.ccvInvoiceLocks = Array.isArray(ws.ccvInvoiceLocks) ? ws.ccvInvoiceLocks : [];
+    ws.ccvNotifications = Array.isArray(ws.ccvNotifications) ? ws.ccvNotifications : [];
+    ws.ccvCounters = ws.ccvCounters && typeof ws.ccvCounters === 'object' ? ws.ccvCounters : {};
+    const ccvPerms = caller.ccvPermissions as CCVPermissionKey[] | undefined;
+    const nowIso = new Date().toISOString();
+
+    try {
+      if (op === 'create') {
+        const hasCreatePerm =
+          caller.role === 'admin' ||
+          (Array.isArray(ccvPerms) && ccvPerms.length > 0 ? ccvPerms.includes('ccv_create') : true);
+        if (!hasCreatePerm) {
+          throw new Error('Permission denied: "ccv_create" permission is required.');
+        }
+        const input = (req.body?.input || {}) as {
+          ccvDate?: string;
+          area?: string;
+          salesmanName?: string;
+          remarks?: string;
+          status?: 'Draft' | 'Generated' | 'Sent to Warehouse';
+          invoices?: CCVInvoiceRef[];
+        };
+        const invoices = Array.isArray(input.invoices) ? input.invoices : [];
+        assertNoDuplicateLockedInvoices(invoices, ws.ccvInvoiceLocks, ws.ccvs);
+        const ccvDate = String(input.ccvDate || nowIso.slice(0, 10)).slice(0, 20);
+        const yearNum = Math.max(2000, Math.min(2100, Number(ccvDate.slice(0, 4)) || new Date().getFullYear()));
+        const maxSeqFromCcvs = ws.ccvs
+          .filter((c) => c.year === yearNum)
+          .reduce((mx, c) => Math.max(mx, Number(c.sequence) || 0), 0);
+        const prevSeq = Math.max(Number(ws.ccvCounters[String(yearNum)] || 0), maxSeqFromCcvs);
+        const nextSeq = prevSeq + 1;
+        ws.ccvCounters[String(yearNum)] = nextSeq;
+        const ccvNumber = formatCcvNumber(yearNum, nextSeq);
+        const ccvId = `ccv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        const status = input.status === 'Draft' || input.status === 'Sent to Warehouse' ? input.status : 'Generated';
+        const cleanInvoices = invoices.map((inv) => ({
+          ...inv,
+          lockId: inv.lockId || makeCcvLockDocId(inv.invoiceKey),
+        }));
+        const totalAmount = Number(cleanInvoices.reduce((s, i) => s + (Number(i.amount) || 0), 0).toFixed(2));
+        const totalUnits = cleanInvoices.reduce((s, i) => s + (i.items || []).reduce((ls, l) => ls + (Number(l.qty) || 0), 0), 0);
+        const totalBonus = cleanInvoices.reduce((s, i) => s + (i.items || []).reduce((ls, l) => ls + (Number(l.bonus) || 0), 0), 0);
+
+        const ccvDoc: CCVDocument = {
+          id: ccvId,
+          orgId: 'atlas-hq',
+          ccvNumber,
+          year: yearNum,
+          sequence: nextSeq,
+          ccvDate,
+          area: String(input.area || 'All Areas').slice(0, 120),
+          salesmanName: String(input.salesmanName || 'Unassigned').slice(0, 100),
+          remarks: input.remarks ? String(input.remarks).slice(0, 500) : undefined,
+          status,
+          isLocked: false,
+          invoices: cleanInvoices,
+          invoiceCount: cleanInvoices.length,
+          totalAmount,
+          totalUnits,
+          totalBonus,
+          sentToWarehouseAt: status !== 'Draft' ? nowIso : undefined,
+          deliveredToWarehouseAt: status !== 'Draft' ? nowIso : undefined,
+          auditTrail: [
+            {
+              id: `aud_${Date.now()}`,
+              action: status === 'Draft' ? 'create' : 'generate',
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              details: `${status} created with ${cleanInvoices.length} invoice(s).`,
+            },
+          ],
+          createdBy: caller.uid,
+          createdByName: caller.displayName,
+        };
+        ws.ccvs.unshift(ccvDoc);
+        for (const inv of cleanInvoices) {
+          ws.ccvInvoiceLocks.push({
+            id: inv.lockId,
+            orgId: 'atlas-hq',
+            invoiceKey: inv.invoiceKey,
+            invoiceNo: inv.invoiceNo,
+            source: inv.source,
+            invoiceId: inv.invoiceId,
+            ccvId,
+            ccvNumber,
+            ccvStatus: status,
+            lockedByUid: caller.uid,
+            lockedAt: nowIso,
+          });
+        }
+        let notification: CCVNotification | undefined;
+        if (status !== 'Draft') {
+          notification = {
+            id: `ccvn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            orgId: 'atlas-hq',
+            ccvId,
+            ccvNumber,
+            area: ccvDoc.area,
+            salesmanName: ccvDoc.salesmanName,
+            invoiceCount: ccvDoc.invoiceCount,
+            totalAmount: ccvDoc.totalAmount,
+            message: `${ccvNumber} has been created. Area: ${ccvDoc.area}, Salesman: ${ccvDoc.salesmanName}, Invoices: ${ccvDoc.invoiceCount}.`,
+            status: 'delivered',
+            sentAt: nowIso,
+            deliveredAt: nowIso,
+            createdBy: caller.uid,
+          };
+          ws.ccvNotifications.unshift(notification);
+        }
+        saveState(state);
+        res.json({ ccv: ccvDoc, notification });
+        return;
+      }
+
+      const ccvId = String(req.body?.ccvId || '');
+      const idx = ws.ccvs.findIndex((c) => c.id === ccvId);
+      if (op !== 'mark_seen' && idx < 0) {
+        res.status(404).json({ error: 'CCV not found.' });
+        return;
+      }
+
+      if (op === 'mark_seen') {
+        const notifId = String(req.body?.notificationId || '');
+        const nIdx = ws.ccvNotifications.findIndex((n) => n.id === notifId);
+        if (nIdx >= 0) {
+          ws.ccvNotifications[nIdx] = {
+            ...ws.ccvNotifications[nIdx],
+            status: 'seen',
+            deliveredAt: ws.ccvNotifications[nIdx].deliveredAt || nowIso,
+            seenAt: ws.ccvNotifications[nIdx].seenAt || nowIso,
+            seenByUid: caller.uid,
+            seenByName: caller.displayName,
+          };
+        }
+        if (idx >= 0 && !ws.ccvs[idx].seenByWarehouseAt) {
+          ws.ccvs[idx] = { ...ws.ccvs[idx], seenByWarehouseAt: nowIso, deliveredToWarehouseAt: ws.ccvs[idx].deliveredToWarehouseAt || nowIso };
+        }
+        saveState(state);
+        res.json({ notification: nIdx >= 0 ? ws.ccvNotifications[nIdx] : null });
+        return;
+      }
+
+      const current = ws.ccvs[idx];
+
+      if (op === 'edit') {
+        const input = (req.body?.input || {}) as {
+          ccvDate: string;
+          area: string;
+          salesmanName: string;
+          remarks?: string;
+          status: 'Draft' | 'Generated' | 'Sent to Warehouse';
+          invoices: CCVInvoiceRef[];
+        };
+        validateCcvTransition({ ccv: current, operation: 'edit', actorRole: caller.role, ccvPermissions: ccvPerms });
+        assertNoDuplicateLockedInvoices(input.invoices, ws.ccvInvoiceLocks, ws.ccvs, current.id);
+        const cleanInvoices = input.invoices.map((inv) => ({ ...inv, lockId: inv.lockId || makeCcvLockDocId(inv.invoiceKey) }));
+        ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.filter((l) => l.ccvId !== current.id);
+        for (const inv of cleanInvoices) {
+          ws.ccvInvoiceLocks.push({
+            id: inv.lockId,
+            orgId: 'atlas-hq',
+            invoiceKey: inv.invoiceKey,
+            invoiceNo: inv.invoiceNo,
+            source: inv.source,
+            invoiceId: inv.invoiceId,
+            ccvId: current.id,
+            ccvNumber: current.ccvNumber,
+            ccvStatus: input.status,
+            lockedByUid: caller.uid,
+            lockedAt: nowIso,
+          });
+        }
+        const totalAmount = Number(cleanInvoices.reduce((s, i) => s + (Number(i.amount) || 0), 0).toFixed(2));
+        const totalUnits = cleanInvoices.reduce((s, i) => s + (i.items || []).reduce((ls, l) => ls + (Number(l.qty) || 0), 0), 0);
+        const totalBonus = cleanInvoices.reduce((s, i) => s + (i.items || []).reduce((ls, l) => ls + (Number(l.bonus) || 0), 0), 0);
+        const updated: CCVDocument = {
+          ...current,
+          ccvDate: input.ccvDate || current.ccvDate,
+          area: input.area || current.area,
+          salesmanName: input.salesmanName || current.salesmanName,
+          remarks: input.remarks,
+          status: input.status,
+          invoices: cleanInvoices,
+          invoiceCount: cleanInvoices.length,
+          totalAmount,
+          totalUnits,
+          totalBonus,
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}`,
+              action: 'edit',
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              details: `Edited ${current.ccvNumber} (${cleanInvoices.length} inv).`,
+            },
+          ],
+        };
+        let notification: CCVNotification | undefined;
+        if (input.status !== 'Draft' && !current.sentToWarehouseAt) {
+          updated.sentToWarehouseAt = nowIso;
+          updated.deliveredToWarehouseAt = nowIso;
+          notification = {
+            id: `ccvn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            orgId: 'atlas-hq',
+            ccvId: updated.id,
+            ccvNumber: updated.ccvNumber,
+            area: updated.area,
+            salesmanName: updated.salesmanName,
+            invoiceCount: updated.invoiceCount,
+            totalAmount: updated.totalAmount,
+            message: `${updated.ccvNumber} has been created. Area: ${updated.area}, Salesman: ${updated.salesmanName}, Invoices: ${updated.invoiceCount}.`,
+            status: 'delivered',
+            sentAt: nowIso,
+            deliveredAt: nowIso,
+            createdBy: caller.uid,
+          };
+          ws.ccvNotifications.unshift(notification);
+        }
+        ws.ccvs[idx] = updated;
+        saveState(state);
+        res.json({ ccv: updated, notification });
+        return;
+      }
+
+      if (op === 'warehouse_status') {
+        const nextStatus = req.body?.nextStatus as 'Sent to Warehouse' | 'Received' | 'Picking' | 'Ready';
+        const opKey =
+          nextStatus === 'Received'
+            ? 'warehouse_received'
+            : nextStatus === 'Picking'
+              ? 'warehouse_picking'
+              : nextStatus === 'Ready'
+                ? 'warehouse_ready'
+                : 'send_warehouse';
+        validateCcvTransition({ ccv: current, operation: opKey, actorRole: caller.role, ccvPermissions: ccvPerms });
+        const updated: CCVDocument = {
+          ...current,
+          status: nextStatus,
+          receivedAt: nextStatus === 'Received' || nextStatus === 'Picking' || nextStatus === 'Ready' ? current.receivedAt || nowIso : current.receivedAt,
+          pickingStartedAt: nextStatus === 'Picking' || nextStatus === 'Ready' ? current.pickingStartedAt || nowIso : current.pickingStartedAt,
+          readyAt: nextStatus === 'Ready' ? nowIso : current.readyAt,
+          seenByWarehouseAt: current.seenByWarehouseAt || nowIso,
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}`,
+              action: opKey,
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              details: `Warehouse status updated to ${nextStatus}`,
+            },
+          ],
+        };
+        ws.ccvs[idx] = updated;
+        ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.map((l) => (l.ccvId === current.id ? { ...l, ccvStatus: nextStatus } : l));
+        saveState(state);
+        res.json({ ccv: updated });
+        return;
+      }
+
+      if (op === 'handover') {
+        validateCcvTransition({ ccv: current, operation: 'handover', actorRole: caller.role, ccvPermissions: ccvPerms });
+        const h = (req.body?.handover || {}) as {
+          receiverName: string;
+          receiverType: 'salesman' | 'staff' | 'custom';
+          receiverMobile?: string;
+          signatureDataUrl?: string;
+          otpCode?: string;
+          remarks?: string;
+        };
+        if (!h.receiverName?.trim()) throw new Error('Receiver name is required.');
+        const updated: CCVDocument = {
+          ...current,
+          status: 'Handed Over',
+          isLocked: true,
+          handover: {
+            receiverName: h.receiverName.trim(),
+            receiverType: h.receiverType || 'salesman',
+            receiverMobile: h.receiverMobile?.trim() || undefined,
+            signatureDataUrl: h.signatureDataUrl,
+            otpCode: h.otpCode?.trim() || undefined,
+            handoverAt: nowIso,
+            handedOverByUid: caller.uid,
+            handedOverByName: caller.displayName,
+            remarks: h.remarks?.trim() || undefined,
+          },
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}`,
+              action: 'handover',
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              details: `Handed Over to ${h.receiverName.trim()}; CCV locked.`,
+            },
+          ],
+        };
+        ws.ccvs[idx] = updated;
+        ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.map((l) => (l.ccvId === current.id ? { ...l, ccvStatus: 'Handed Over' } : l));
+        saveState(state);
+        res.json({ ccv: updated });
+        return;
+      }
+
+      if (op === 'cancel') {
+        const reason = String(req.body?.reason || '').trim();
+        validateCcvTransition({ ccv: current, operation: 'cancel', actorRole: caller.role, ccvPermissions: ccvPerms, reason });
+        const updated: CCVDocument = {
+          ...current,
+          status: 'Cancelled',
+          isLocked: false,
+          cancelledAt: nowIso,
+          cancelledBy: caller.uid,
+          cancellationReason: reason,
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}`,
+              action: 'cancel',
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              reason,
+              details: `Cancelled ${current.ccvNumber}; released locks.`,
+            },
+          ],
+        };
+        ws.ccvs[idx] = updated;
+        ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.filter((l) => l.ccvId !== current.id);
+        saveState(state);
+        res.json({ ccv: updated });
+        return;
+      }
+
+      if (op === 'reopen') {
+        const reason = String(req.body?.reason || '').trim();
+        validateCcvTransition({ ccv: current, operation: 'reopen', actorRole: caller.role, ccvPermissions: ccvPerms, reason });
+        const updated: CCVDocument = {
+          ...current,
+          status: 'Ready',
+          isLocked: false,
+          reopenedAt: nowIso,
+          reopenedBy: caller.uid,
+          reopenReason: reason,
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}`,
+              action: 'reopen',
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              reason,
+              details: `Reopened locked ${current.ccvNumber} back to Ready.`,
+            },
+          ],
+        };
+        ws.ccvs[idx] = updated;
+        ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.map((l) => (l.ccvId === current.id ? { ...l, ccvStatus: 'Ready' } : l));
+        saveState(state);
+        res.json({ ccv: updated });
+        return;
+      }
+
+      res.status(400).json({ error: 'Unknown CCV action.' });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'CCV action failed.' });
+    }
+  });
+
+  // Google Admin: Fetch pending staff mutations to push into Firestore
+  app.get('/api/erp/pending-mutations', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.kind !== 'firebase' || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Google Admin session required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({ mutations: state.pendingMutations });
+  });
+
+  // Google Admin: Acknowledge flushed mutations
+  app.post('/api/erp/ack-mutations', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.kind !== 'firebase' || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Google Admin session required.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.ids) ? new Set(req.body.ids.map(String)) : new Set<string>();
+    const state = loadState();
+    state.pendingMutations = state.pendingMutations.filter((m) => !ids.has(m.id));
+    saveState(state);
+    res.json({ remaining: state.pendingMutations.length });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : true,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(ROOT_DIR, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (req: Request, res: Response, next: NextFunction) => {
+      if (req.path.startsWith('/api/')) return next();
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`ERP server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start ERP server:', err);
+  process.exit(1);
+});

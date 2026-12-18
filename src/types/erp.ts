@@ -1,0 +1,1027 @@
+export type UserRole = 'admin' | 'manager' | 'employee';
+export type UserStatus = 'active' | 'suspended';
+export type CurrencyCode = 'USD' | 'PKR' | 'EUR' | 'GBP' | 'AED';
+export type AccountOnMode = 'normal' | 'fake';
+export type ModuleId =
+  | 'dashboard'
+  | 'distribution'
+  | 'ssr'
+  | 'sales_drops'
+  | 'targets'
+  | 'mr_targets'
+  | 'investments'
+  | 'cashbook'
+  | 'profit'
+  | 'items'
+  | 'sales'
+  | 'booker'
+  | 'mr_sales'
+  | 'tracking'
+  | 'inventory'
+  | 'procurement'
+  | 'finance'
+  | 'team'
+  | 'audit'
+  | 'backup'
+  | 'settings'
+  | 'party_ledger'
+  | 'cash_receipt'
+  | 'cash_summary_multi'
+  | 'recovery_reports'
+  | 'salary_slips'
+  | 'ccv_new'
+  | 'ccv_list'
+  | 'ccv_pending'
+  | 'ccv_handed_over'
+  | 'ccv_reports'
+  | 'ccv_unassigned'
+  | 'ccv_warehouse';
+
+export type CCVMenuLabel = 'CCV' | 'Summary' | 'DC';
+
+export type CCVPermissionKey =
+  | 'ccv_create'
+  | 'ccv_edit'
+  | 'ccv_cancel'
+  | 'ccv_print'
+  | 'ccv_handover'
+  | 'ccv_reopen'
+  | 'ccv_warehouse';
+
+export const ALL_CCV_PERMISSIONS_META: Array<{ key: CCVPermissionKey; label: string; description: string }> = [
+  { key: 'ccv_create', label: 'CCV Create', description: 'Create drafts, generate CCV numbers, and assign eligible invoices' },
+  { key: 'ccv_edit', label: 'CCV Edit', description: 'Modify Draft/Generated CCVs before handover lock' },
+  { key: 'ccv_cancel', label: 'CCV Cancel', description: 'Cancel active CCVs and release invoice locks' },
+  { key: 'ccv_print', label: 'CCV Print / PDF', description: 'Print and export Company-grouped Stock Summary & Invoice Lists' },
+  { key: 'ccv_handover', label: 'CCV Handover', description: 'Complete goods handover with receiver, mobile, OTP/signature' },
+  { key: 'ccv_reopen', label: 'CCV Reopen', description: 'Unlock Handed Over CCVs with mandatory audit reason' },
+  { key: 'ccv_warehouse', label: 'Warehouse Queue', description: 'Receive CCV notifications and update Received / Picking / Ready status' },
+];
+
+export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'Reports' | 'Operations' | 'Governance' }> = [
+  { id: 'dashboard', label: 'Executive Dashboard', category: 'Reports' },
+  { id: 'distribution', label: 'Distribution & Reports', category: 'Reports' },
+  { id: 'ssr', label: 'SSR Report (Sales & Stock)', category: 'Reports' },
+  { id: 'sales_drops', label: 'Sales Drop & Up Focus', category: 'Reports' },
+  { id: 'targets', label: 'Customer Targets', category: 'Reports' },
+  { id: 'mr_targets', label: 'MR & Rep Targets (5 PM)', category: 'Reports' },
+  { id: 'recovery_reports', label: 'Recovery & Balance Reports', category: 'Reports' },
+  { id: 'ccv_reports', label: 'CCV Reports', category: 'Reports' },
+  { id: 'party_ledger', label: 'Party Balance Ledger', category: 'Operations' },
+  { id: 'cash_receipt', label: 'Cash Receipt Single', category: 'Operations' },
+  { id: 'cash_summary_multi', label: 'Cash Summary Multiple', category: 'Operations' },
+  { id: 'salary_slips', label: 'MR Salary Slip', category: 'Operations' },
+  { id: 'ccv_new', label: 'New CCV', category: 'Operations' },
+  { id: 'ccv_list', label: 'CCV List', category: 'Operations' },
+  { id: 'ccv_pending', label: 'CCV Pending Handover', category: 'Operations' },
+  { id: 'ccv_handed_over', label: 'CCV Handed Over', category: 'Operations' },
+  { id: 'ccv_unassigned', label: 'Unassigned Invoices (CCV)', category: 'Operations' },
+  { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
+  { id: 'investments', label: 'Investments & Doctors', category: 'Operations' },
+  { id: 'cashbook', label: 'Cash Book Ledger', category: 'Operations' },
+  { id: 'profit', label: 'Profit & Loss (Bonus Net Cost)', category: 'Operations' },
+  { id: 'items', label: 'Item List (Code/TP/Cost/%)', category: 'Operations' },
+  { id: 'sales', label: 'Sales & Invoices (Admin Only)', category: 'Operations' },
+  { id: 'booker', label: 'MR Targets & 9 AM / 5 PM CP', category: 'Operations' },
+  { id: 'mr_sales', label: 'MR Sales (Area / Party / Date)', category: 'Operations' },
+  { id: 'tracking', label: 'Live Field Map & Attendance Sheet', category: 'Operations' },
+  { id: 'inventory', label: 'Inventory & SKU Catalog', category: 'Operations' },
+  { id: 'procurement', label: 'Procurement & Vendors', category: 'Operations' },
+  { id: 'finance', label: 'Finance & Expenses', category: 'Operations' },
+  { id: 'team', label: 'Team & Access Control', category: 'Governance' },
+  { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
+  { id: 'backup', label: 'Auto-Backup (30m) & Server Save', category: 'Governance' },
+  { id: 'settings', label: 'Organization Settings', category: 'Governance' },
+];
+
+export const ORG_ID = 'atlas-hq' as const;
+export const BOOTSTRAP_ADMIN_EMAIL = 'alharramenterprises@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS = [
+  'paracha.910@gmail.com',
+  'alharramenterprises@gmail.com',
+] as const;
+
+export function isBootstrapAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const lower = email.trim().toLowerCase();
+  return (BOOTSTRAP_ADMIN_EMAILS as readonly string[]).includes(lower);
+}
+
+export const PRINCIPAL_COMPANIES = ['LISKO', 'STERIES', 'UNIHEB'] as const;
+
+export function getEffectiveCompanies(
+  configured?: string[],
+  ...sources: Array<Array<{ company?: string }> | undefined>
+): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string) => {
+    const clean = (raw || '').trim().toUpperCase().slice(0, 40);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    ordered.push(clean);
+  };
+
+  if (Array.isArray(configured) && configured.length > 0) {
+    configured.forEach(add);
+  } else {
+    PRINCIPAL_COMPANIES.forEach(add);
+  }
+
+  sources.forEach((list) => {
+    list?.forEach((item) => add(item.company));
+  });
+
+  return ordered.length > 0 ? ordered : [...PRINCIPAL_COMPANIES];
+}
+
+export const FIELD_LIMITS = {
+  ID_REGEX: /^[a-zA-Z0-9_-]+$/,
+  SKU_REGEX: /^[A-Z0-9\-_]+$/,
+  MAX_ID_LEN: 128,
+  MAX_DISPLAY_NAME: 100,
+  MAX_DEPARTMENT: 60,
+  MAX_JOB_TITLE: 80,
+  MAX_EMAIL: 160,
+  MAX_PHONE: 40,
+  MAX_ADDRESS: 240,
+  MAX_COMPANY: 120,
+  MAX_PRODUCT_NAME: 140,
+  MAX_CATEGORY: 60,
+  MAX_UNIT: 24,
+  MAX_SKU: 40,
+  MAX_DOC_NUMBER: 32,
+  MAX_NOTES: 500,
+  MAX_SUMMARY: 240,
+} as const;
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  role: UserRole;
+  department: string;
+  jobTitle: string;
+  status: UserStatus;
+  allowedModules?: ModuleId[];
+  ccvPermissions?: CCVPermissionKey[];
+  avatarUrl?: string;
+  inviteId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserPrivateContact {
+  uid: string;
+  email: string;
+  phone?: string;
+  updatedAt?: unknown;
+}
+
+export interface RoleInvite {
+  id: string;
+  email: string;
+  assignedRole: UserRole;
+  department: string;
+  jobTitle: string;
+  allowedModules?: ModuleId[];
+  ccvPermissions?: CCVPermissionKey[];
+  status: 'pending' | 'accepted' | 'revoked';
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Customer {
+  id: string;
+  orgId: typeof ORG_ID;
+  custCode?: string;
+  name: string;
+  company: string;
+  email: string;
+  phone?: string;
+  address?: string;
+  ntn?: string;
+  custType?: string;
+  licenseNo?: string;
+  licenseExpiry?: string;
+  form9No?: string;
+  form9Expiry?: string;
+  creditLimit: number;
+  balance: number;
+  status: 'active' | 'inactive';
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Vendor {
+  id: string;
+  orgId: typeof ORG_ID;
+  name: string;
+  company: string;
+  email: string;
+  phone?: string;
+  category: string;
+  paymentTerms: string;
+  balance: number;
+  status: 'active' | 'inactive';
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Product {
+  id: string;
+  orgId: typeof ORG_ID;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  costPrice: number;
+  unitPrice: number;
+  mrp?: number;
+  stockQty: number;
+  reorderLevel: number;
+  warehouseLocation?: string;
+  status: 'active' | 'discontinued';
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'overdue' | 'void';
+
+export interface Invoice {
+  id: string;
+  orgId: typeof ORG_ID;
+  invoiceNumber: string;
+  ccv?: string;
+  customerId: string;
+  partyCode?: string;
+  customerName: string;
+  partyAddress?: string;
+  partyNtn?: string;
+  partyType?: string;
+  licenseNo?: string;
+  licenseExpiry?: string;
+  form9No?: string;
+  form9Expiry?: string;
+  bookerName?: string;
+  salesmanName?: string;
+  status: InvoiceStatus;
+  issueDate: string;
+  dueDate: string;
+  subtotal: number;
+  taxRate: number;
+  taxAmount: number;
+  whtRate?: number;
+  whtAmount?: number;
+  discountTotal?: number;
+  totalUnits?: number;
+  totalBonus?: number;
+  totalCartons?: number;
+  totalPackets?: number;
+  totalAmount: number;
+  amountInWords?: string;
+  itemCount: number;
+  notes?: string;
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  settlementPartyAddress?: string;
+  settlementPartyNtn?: string;
+  settlementPartyType?: string;
+  settlementLicenseNo?: string;
+  settlementLicenseExpiry?: string;
+  settlementForm9No?: string;
+  settlementForm9Expiry?: string;
+  createdBy: string;
+  approvedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface InvoiceItem {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  batchExp?: string;
+  quantity: number;
+  bonus?: number;
+  cartons?: number;
+  packets?: number;
+  mrp?: number;
+  unitPrice: number;
+  grossAmount?: number;
+  discountAmount?: number;
+  whtAmount?: number;
+  lineTotal: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type PurchaseOrderStatus = 'draft' | 'pending_approval' | 'approved' | 'received' | 'cancelled';
+
+export interface PurchaseOrder {
+  id: string;
+  orgId: typeof ORG_ID;
+  poNumber: string;
+  vendorId: string;
+  vendorName: string;
+  status: PurchaseOrderStatus;
+  orderDate: string;
+  expectedDate: string;
+  totalAmount: number;
+  itemCount: number;
+  notes?: string;
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  createdBy: string;
+  approvedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PurchaseOrderItem {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+  unitCost: number;
+  lineTotal: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ExpenseCategory =
+  | 'Operations'
+  | 'Payroll'
+  | 'Logistics'
+  | 'Utilities'
+  | 'Marketing'
+  | 'Software'
+  | 'Other';
+
+export type ExpenseStatus = 'pending' | 'approved' | 'rejected' | 'reimbursed';
+
+export interface Expense {
+  id: string;
+  orgId: typeof ORG_ID;
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  vendorName: string;
+  expenseDate: string;
+  status: ExpenseStatus;
+  notes?: string;
+  submittedBy: string;
+  submittedByName: string;
+  approvedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AuditLog {
+  id: string;
+  orgId: typeof ORG_ID;
+  actorUid: string;
+  actorName: string;
+  actorRole: UserRole;
+  action: string;
+  module: string;
+  targetId: string;
+  summary: string;
+  createdAt?: unknown;
+}
+
+export interface OrgSettings {
+  orgId: typeof ORG_ID;
+  erpName?: string;
+  companyName: string;
+  currency: CurrencyCode;
+  defaultTaxRate: number;
+  invoicePrefix: string;
+  poPrefix: string;
+  principalCompanies?: string[];
+  itemGroups?: string[];
+  itemGroupMappings?: string[];
+  shortcutBindings?: string[];
+  ccvLabel?: CCVMenuLabel;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export interface DistributionSale {
+  id: string;
+  orgId: typeof ORG_ID;
+  company?: string;
+  custCode: string;
+  custName: string;
+  custAdd1: string;
+  custAdd2: string;
+  custPhone?: string;
+  custLicense?: string;
+  custType: string;
+  prodCode: string;
+  prodName: string;
+  prodDesc?: string;
+  price: number;
+  invoiceNo: string;
+  date: string;
+  isoDate: string;
+  monthKey: string;
+  batch: string;
+  tradePrice: number;
+  unit: number;
+  bonus: number;
+  discount: number;
+  netValue: number;
+  flag?: string;
+  bookerCode: string;
+  bookerName: string;
+  importBatchId?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StockBatch {
+  id: string;
+  orgId: typeof ORG_ID;
+  company?: string;
+  prodCode: string;
+  prodName?: string;
+  batchCode: string;
+  batchPrice: number;
+  closingUnits: number;
+  closingBonus: number;
+  date: string;
+  supplier?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ItemNetRate {
+  id: string;
+  orgId: typeof ORG_ID;
+  company?: string;
+  itemGroup?: string;
+  prodCode: string;
+  prodName: string;
+  mrp?: number;
+  tpRate?: number;
+  netCostRate: number;
+  supplier?: string;
+  notes?: string;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export interface CustomerTarget {
+  id: string;
+  orgId: typeof ORG_ID;
+  custCode: string;
+  custName: string;
+  companies?: string[];
+  investedAmount: number;
+  targetAmount: number;
+  periodLabel: string;
+  notes?: string;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export type InvestmentReferenceType = 'Doctor' | 'Pharmacy';
+export type InvestmentStatus = 'active' | 'completed' | 'closed';
+
+export interface Investment {
+  id: string;
+  orgId: typeof ORG_ID;
+  referenceType: InvestmentReferenceType;
+  referenceName: string;
+  companies: string[];
+  investedAmount: number;
+  commissionPct?: number;
+  targetAmount: number;
+  investmentDate: string;
+  periodLabel: string;
+  selectedCustCodes: string[];
+  selectedAreas: string[];
+  allItems: boolean;
+  selectedProdCodes: string[];
+  deductedFromCashBook: boolean;
+  cashBookEntryId?: string;
+  notes?: string;
+  status: InvestmentStatus;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type CashBookCategory =
+  | 'Opening Balance'
+  | 'Customer Receipt'
+  | 'Doctor Investment'
+  | 'Supplier Payment'
+  | 'Operating Expense'
+  | 'Staff Advance'
+  | 'Other';
+
+export interface CashBookEntry {
+  id: string;
+  orgId: typeof ORG_ID;
+  entryDate: string;
+  type: 'in' | 'out';
+  category: CashBookCategory;
+  partyName: string;
+  company?: string;
+  amount: number;
+  linkedInvestmentId?: string;
+  linkedInvoiceId?: string;
+  accountOn?: AccountOnMode;
+  originalPartyId?: string;
+  originalPartyCode?: string;
+  originalPartyName?: string;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  notes?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type WeekDayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export type WeeklySchedule = Partial<Record<WeekDayKey, string>>;
+
+export interface SalesRep {
+  id: string;
+  orgId: typeof ORG_ID;
+  repCode: string;
+  repName: string;
+  email: string;
+  phone?: string;
+  companies: string[];
+  areas: string[];
+  weeklySchedule?: WeeklySchedule;
+  productGroupName?: string;
+  assignedGroups?: string[];
+  allItems: boolean;
+  selectedProdCodes: string[];
+  dailyEmailTime: string;
+  autoEmailEnabled: boolean;
+  lastEmailSentDate?: string;
+  homeLat?: number;
+  homeLng?: number;
+  homeRadiusMeters?: number;
+  homeLabel?: string;
+  status: 'active' | 'inactive';
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SalesRepItemTargetLine {
+  prodCode: string;
+  prodName: string;
+  company?: string;
+  itemGroup?: string;
+  targetPacks: number;
+  targetValuePkr: number;
+}
+
+export type RepTargetMode = 'item_wise' | 'value_wise' | 'both';
+
+export interface SalesRepTarget {
+  id: string;
+  orgId: typeof ORG_ID;
+  repId: string;
+  repName: string;
+  monthKey: string;
+  companies: string[];
+  areas: string[];
+  targetMode: RepTargetMode;
+  valueTargetPkr: number;
+  itemTargets: SalesRepItemTargetLine[];
+  notes?: string;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export interface BookerOrderLine {
+  prodCode: string;
+  prodName: string;
+  company?: string;
+  mrp: number;
+  tpRate: number;
+  qty: number;
+  bonus: number;
+  lineTotalTp: number;
+}
+
+export type BookerOrderStatus = 'submitted' | 'converted' | 'cancelled';
+
+export interface BookerOrder {
+  id: string;
+  orgId: typeof ORG_ID;
+  orderNumber: string;
+  bookerUid: string;
+  bookerName: string;
+  repId?: string;
+  custCode: string;
+  custName: string;
+  partyAddress?: string;
+  companies: string[];
+  orderDate: string;
+  items: BookerOrderLine[];
+  totalPacks: number;
+  totalBonus: number;
+  totalTpValue: number;
+  notes?: string;
+  status: BookerOrderStatus;
+  convertedInvoiceId?: string;
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AttendanceLog {
+  id: string;
+  orgId: typeof ORG_ID;
+  uid: string;
+  userRole?: UserRole;
+  repId?: string;
+  repName: string;
+  dateKey: string;
+  checkInTime: string;
+  windowStatus: 'on_time' | 'late' | 'absent' | 'off';
+  authMethod: 'webauthn_fingerprint' | 'gps_verified';
+  credentialId?: string;
+  lat?: number;
+  lng?: number;
+  distanceFromHomeMeters?: number;
+  locationStatus: 'field_work' | 'at_home' | 'unknown';
+  hazriStatus: 'hazir' | 'ghair_hazir' | 'off';
+  cp5pmTime?: string;
+  cp5pmLocationStatus?: 'field_work' | 'at_home' | 'unknown';
+  cp5pmLat?: number;
+  cp5pmLng?: number;
+  batteryPct?: number;
+  networkType?: string;
+  plannedArea?: string;
+  visitedArea?: string;
+  callsCount?: number;
+  productiveCalls?: number;
+  dailyOrderPacks?: number;
+  dailyOrderValuePkr?: number;
+  dailyWorkSummary?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RepLocationPing {
+  id: string;
+  orgId: typeof ORG_ID;
+  uid: string;
+  userRole?: UserRole;
+  repId?: string;
+  repName: string;
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  speedKmh?: number;
+  isAtHome: boolean;
+  distanceFromHomeMeters?: number;
+  workStatus: 'field_work' | 'at_home' | 'offline';
+  batteryPct?: number;
+  batteryCharging?: boolean;
+  networkType?: string;
+  downlinkMbps?: number;
+  isOnline?: boolean;
+  lastPingAt: string;
+  dateKey: string;
+  updatedAt?: unknown;
+}
+
+export type RecoveryAccountType = 'cash' | 'bank';
+
+export type RecoveryPaymentMethod =
+  | 'Cash'
+  | 'Cheque'
+  | 'Online Transfer'
+  | 'Bank Deposit'
+  | 'JazzCash / EasyPaisa';
+
+export type RecoveryVoucherStatus = 'posted' | 'cancelled';
+
+export interface RecoveryAllocation {
+  invoiceKey: string;
+  invoiceNo: string;
+  invoiceDate: string;
+  dueDate: string;
+  custCode: string;
+  custName: string;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName: string;
+  accountOn: AccountOnMode;
+  area: string;
+  city: string;
+  salesmanCode?: string;
+  salesmanName: string;
+  originalAmount: number;
+  previousReceived: number;
+  allocatedAmount: number;
+  advanceAmount?: number;
+  remainingAfter: number;
+}
+
+export interface RecoveryPartyBreakdown {
+  custCode: string;
+  custName: string;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName: string;
+  accountOn: AccountOnMode;
+  area: string;
+  city: string;
+  salesmanName: string;
+  amount: number;
+  invoiceCount: number;
+}
+
+export interface RecoveryVoucher {
+  id: string;
+  orgId: typeof ORG_ID;
+  voucherNo: string;
+  voucherType: 'single' | 'combined_multi';
+  voucherDate: string;
+  salesmanId?: string;
+  salesmanCode?: string;
+  salesmanName: string;
+  accountType: RecoveryAccountType;
+  accountName: string;
+  paymentMethod: RecoveryPaymentMethod;
+  referenceNo?: string;
+  remarks?: string;
+  allowAdvance: boolean;
+  totalAmount: number;
+  partyCount: number;
+  invoiceCount: number;
+  cashBookEntryId: string;
+  allocations: RecoveryAllocation[];
+  partyBreakdowns: RecoveryPartyBreakdown[];
+  status: RecoveryVoucherStatus;
+  idempotencyKey: string;
+  cancelledBy?: string;
+  cancelledByName?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  editedBy?: string;
+  editedAt?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type PartyLedgerNoteType =
+  | 'opening_balance'
+  | 'sales_return'
+  | 'debit_note'
+  | 'credit_note'
+  | 'adjustment';
+
+export interface PartyLedgerNote {
+  id: string;
+  orgId: typeof ORG_ID;
+  voucherNo: string;
+  noteDate: string;
+  noteType: PartyLedgerNoteType;
+  custCode: string;
+  custName: string;
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  salesmanName?: string;
+  area?: string;
+  city?: string;
+  amount: number;
+  direction: 'debit' | 'credit';
+  linkedInvoiceNo?: string;
+  remarks?: string;
+  status: 'posted' | 'cancelled';
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type MRSalarySlipStatus = 'draft' | 'approved' | 'paid' | 'cancelled';
+
+export interface MRSalarySlip {
+  id: string;
+  orgId: typeof ORG_ID;
+  slipNumber: string;
+  monthKey: string;
+  payDate: string;
+  repId: string;
+  repCode: string;
+  repName: string;
+  designation: string;
+  department: string;
+  areas: string[];
+  companies: string[];
+  basicSalary: number;
+  houseRentAllowance: number;
+  medicalAllowance: number;
+  otherAllowance: number;
+  fuelAllowance: number;
+  mobileAllowance: number;
+  salesIncentive: number;
+  recoveryIncentive: number;
+  bonusAmount: number;
+  advanceDeduction: number;
+  taxDeduction: number;
+  absentDeduction: number;
+  otherDeduction: number;
+  grossEarnings: number;
+  totalDeductions: number;
+  netPayable: number;
+  paymentMethod: 'Cash' | 'Bank Transfer' | 'Cheque';
+  paymentRef?: string;
+  bankName?: string;
+  status: MRSalarySlipStatus;
+  cashBookEntryId?: string;
+  notes?: string;
+  createdBy: string;
+  approvedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type CCVStatus =
+  | 'Draft'
+  | 'Generated'
+  | 'Sent to Warehouse'
+  | 'Received'
+  | 'Picking'
+  | 'Ready'
+  | 'Handed Over'
+  | 'Cancelled';
+
+export interface CCVInvoiceItemLine {
+  prodCode: string;
+  prodName: string;
+  company: string;
+  qty: number;
+  bonus: number;
+  amount: number;
+  batch?: string;
+}
+
+export interface CCVInvoiceRef {
+  invoiceKey: string;
+  lockId: string;
+  source: 'manual_invoice' | 'distribution';
+  invoiceId?: string;
+  invoiceNo: string;
+  invoiceDate: string;
+  custCode: string;
+  custName: string;
+  area: string;
+  salesmanName: string;
+  amount: number;
+  items: CCVInvoiceItemLine[];
+}
+
+export type CCVAuditAction =
+  | 'create'
+  | 'edit'
+  | 'generate'
+  | 'send_warehouse'
+  | 'warehouse_received'
+  | 'warehouse_picking'
+  | 'warehouse_ready'
+  | 'handover'
+  | 'cancel'
+  | 'reopen';
+
+export interface CCVAuditEntry {
+  id: string;
+  action: CCVAuditAction;
+  actorUid: string;
+  actorName: string;
+  actorRole: UserRole;
+  at: string;
+  reason?: string;
+  details: string;
+}
+
+export interface CCVHandoverInfo {
+  receiverName: string;
+  receiverType: 'salesman' | 'staff' | 'custom';
+  receiverMobile?: string;
+  signatureDataUrl?: string;
+  otpCode?: string;
+  handoverAt: string;
+  handedOverByUid: string;
+  handedOverByName: string;
+  remarks?: string;
+}
+
+export interface CCVDocument {
+  id: string;
+  orgId: typeof ORG_ID;
+  ccvNumber: string;
+  year: number;
+  sequence: number;
+  ccvDate: string;
+  area: string;
+  salesmanName: string;
+  remarks?: string;
+  status: CCVStatus;
+  isLocked: boolean;
+  invoices: CCVInvoiceRef[];
+  invoiceCount: number;
+  totalAmount: number;
+  totalUnits: number;
+  totalBonus: number;
+  handover?: CCVHandoverInfo;
+  sentToWarehouseAt?: string;
+  deliveredToWarehouseAt?: string;
+  seenByWarehouseAt?: string;
+  receivedAt?: string;
+  pickingStartedAt?: string;
+  readyAt?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancellationReason?: string;
+  reopenedAt?: string;
+  reopenedBy?: string;
+  reopenReason?: string;
+  auditTrail: CCVAuditEntry[];
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CCVInvoiceLock {
+  id: string;
+  orgId: typeof ORG_ID;
+  invoiceKey: string;
+  invoiceNo: string;
+  source: 'manual_invoice' | 'distribution';
+  invoiceId?: string;
+  ccvId: string;
+  ccvNumber: string;
+  ccvStatus: CCVStatus;
+  lockedByUid: string;
+  lockedAt: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CCVNotification {
+  id: string;
+  orgId: typeof ORG_ID;
+  ccvId: string;
+  ccvNumber: string;
+  area: string;
+  salesmanName: string;
+  invoiceCount: number;
+  totalAmount: number;
+  message: string;
+  status: 'sent' | 'delivered' | 'seen';
+  sentAt: string;
+  deliveredAt?: string;
+  seenAt?: string;
+  seenByUid?: string;
+  seenByName?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+

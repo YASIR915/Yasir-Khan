@@ -1,0 +1,71 @@
+import {createRoot} from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
+import App from './App.tsx';
+import './index.css';
+import { updateManager } from './lib/updateManager';
+
+// Two-Tier Google Maps Quota Handling (Demo GHP Key)
+declare global {
+  interface Window {
+    gm_authFailure?: () => void;
+  }
+}
+
+window.gm_authFailure = () => {
+  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+};
+
+const origConsoleError = console.error;
+console.error = (...args: unknown[]) => {
+  origConsoleError.apply(console, args);
+  const msg = args.map((a) => String(a)).join(' ');
+  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  }
+};
+
+// Clear one-shot recovery flag once the bundle boots cleanly
+try {
+  sessionStorage.removeItem('atlas_sw_recovered');
+} catch {
+  // ignore storage access issues
+}
+
+// Recover cleanly if a lazy/preloaded chunk is superseded after a new deployment
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  if (!updateManager.hasActiveUnsavedWork().dirty) {
+    void updateManager.applyUpdateSafely(false);
+  }
+});
+
+// Register PWA Service Worker with safe prompt-based update control (never interrupts data entry)
+if ('serviceWorker' in navigator) {
+  const updateSW = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      updateManager.notifySwNeedRefresh(updateSW);
+    },
+    onOfflineReady() {
+      updateManager.notifySwOfflineReady();
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      updateManager.setSwRegistration(registration);
+      window.setInterval(() => {
+        registration.update().catch(() => {});
+      }, 60 * 1000);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          registration.update().catch(() => {});
+        }
+      });
+    },
+  });
+}
+
+// Start non-destructive background version checks
+updateManager.startAutoChecks();
+
+createRoot(document.getElementById('root')!).render(<App />);
+
