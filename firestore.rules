@@ -293,12 +293,14 @@ service cloud.firestore {
 
     function isValidPurchaseOrderItem(data) {
       return data.keys().hasAll(['productId', 'sku', 'productName', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['productId', 'sku', 'productName', 'batchNo', 'expiryDate', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'sku', 'productName', 'batchNo', 'expiryDate', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
         && isValidId(data.productId)
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
         && (!('batchNo' in data) || (data.batchNo is string && data.batchNo.size() <= 40))
         && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
+        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
+        && (!('tp' in data) || (data.tp is number && data.tp >= 0))
         && data.quantity is number && data.quantity > 0
         && data.unitCost is number && data.unitCost >= 0
         && data.lineTotal is number && data.lineTotal >= 0
@@ -394,13 +396,15 @@ service cloud.firestore {
 
     function isValidStockBatch(data) {
       return data.keys().hasAll(['orgId', 'prodCode', 'batchCode', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'company', 'prodCode', 'prodName', 'batchCode', 'expiryDate', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'supplier', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'company', 'prodCode', 'prodName', 'batchCode', 'expiryDate', 'mrp', 'tp', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'supplier', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && (!('company' in data) || (data.company is string && data.company.size() <= 60))
         && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
         && (!('prodName' in data) || (data.prodName is string && data.prodName.size() <= 140))
         && data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 40
         && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
+        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
+        && (!('tp' in data) || (data.tp is number && data.tp >= 0))
         && data.batchPrice is number
         && data.closingUnits is number
         && data.closingBonus is number
@@ -1170,7 +1174,7 @@ service cloud.firestore {
           && isValidPurchaseOrderItem(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['batchNo', 'expiryDate', 'quantity', 'unitCost', 'lineTotal', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['batchNo', 'expiryDate', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'updatedAt'])
           && exists(/databases/$(database)/documents/purchaseOrders/$(poId))
           && (
             isManagerOrAdmin() ||
@@ -1304,7 +1308,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['company', 'prodName', 'expiryDate', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'supplier', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['company', 'prodName', 'expiryDate', 'mrp', 'tp', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'supplier', 'updatedAt']);
       allow delete: if isManagerOrAdmin() && isValidId(stockId);
     }
 

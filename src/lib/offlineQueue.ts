@@ -33,6 +33,7 @@ import {
 } from '../types/erp';
 import type { ErpBackupDataset } from './backupService';
 import type { StaffCredentialView } from './serverAuthClient';
+import { resolveBatchPricing } from './batchLock';
 
 const DB_NAME = 'atlas_erp_offline_db';
 const DB_VERSION = 2;
@@ -657,6 +658,8 @@ export type OfflineOutboxAction =
           productName: string;
           batchNo?: string;
           expiryDate?: string;
+          mrp?: number;
+          tp?: number;
           quantity: number;
           unitCost: number;
           lineTotal: number;
@@ -683,6 +686,8 @@ export type OfflineOutboxAction =
           unitCost?: number;
           batchNo?: string;
           expiryDate?: string;
+          mrp?: number;
+          tp?: number;
           quantity: number;
         }>;
       };
@@ -1774,28 +1779,43 @@ export function applyOutboxOverlayToDataset(
         };
         if (p.status === 'received' && p.items.length > 0) {
           const nextBatches: StockBatch[] = [...patched.stockBatches];
-          const prodUpdates = new Map<string, { qty: number; batchNo?: string; expiryDate?: string }>();
+          const prodUpdates = new Map<string, { qty: number; batchNo?: string; expiryDate?: string; mrp?: number; tp?: number }>();
           for (const line of p.items) {
+            const matchedProd = patched.products.find((pr) => pr.id === line.productId);
+            const pricing = resolveBatchPricing({
+              mrp: line.mrp,
+              tp: line.tp,
+              fallbackMrp: matchedProd?.mrp,
+              fallbackTp: matchedProd?.unitPrice,
+            });
             const prev = prodUpdates.get(line.productId) || { qty: 0 };
             prodUpdates.set(line.productId, {
               qty: prev.qty + line.quantity,
               batchNo: line.batchNo || prev.batchNo,
               expiryDate: line.expiryDate || prev.expiryDate,
+              mrp: pricing.mrp || prev.mrp,
+              tp: pricing.tp || prev.tp,
             });
             if (line.batchNo) {
-              const matchedProd = patched.products.find((pr) => pr.id === line.productId);
               const company = (matchedProd?.category || 'LISKO').trim().toUpperCase().slice(0, 60);
               const batchKey = `${company}__${line.sku}__${line.batchNo}`.toUpperCase();
               const existingIdx = nextBatches.findIndex(
                 (b) => `${(b.company || 'LISKO').trim().toUpperCase()}__${b.prodCode}__${b.batchCode}`.toUpperCase() === batchKey
               );
+              const effectiveTp = pricing.tp > 0 ? pricing.tp : line.unitCost;
               if (existingIdx >= 0) {
+                const prevBatch = nextBatches[existingIdx];
+                const lockedTp = Number(prevBatch.tp) > 0 ? Number(prevBatch.tp) : Number(prevBatch.batchPrice) > 0 ? Number(prevBatch.batchPrice) : effectiveTp;
+                const lockedMrp = Number(prevBatch.mrp) > 0 ? Number(prevBatch.mrp) : pricing.mrp;
                 nextBatches[existingIdx] = {
-                  ...nextBatches[existingIdx],
-                  closingUnits: (Number(nextBatches[existingIdx].closingUnits) || 0) + line.quantity,
-                  expiryDate: line.expiryDate || nextBatches[existingIdx].expiryDate,
-                  date: p.orderDate || nextBatches[existingIdx].date,
-                  supplier: p.vendorName || nextBatches[existingIdx].supplier,
+                  ...prevBatch,
+                  closingUnits: (Number(prevBatch.closingUnits) || 0) + line.quantity,
+                  expiryDate: prevBatch.expiryDate || line.expiryDate,
+                  tp: lockedTp > 0 ? lockedTp : undefined,
+                  mrp: lockedMrp > 0 ? lockedMrp : undefined,
+                  batchPrice: Number(prevBatch.batchPrice) > 0 ? Number(prevBatch.batchPrice) : lockedTp,
+                  date: p.orderDate || prevBatch.date,
+                  supplier: p.vendorName || prevBatch.supplier,
                 };
               } else {
                 nextBatches.unshift({
@@ -1806,7 +1826,9 @@ export function applyOutboxOverlayToDataset(
                   prodName: line.productName,
                   batchCode: line.batchNo,
                   expiryDate: line.expiryDate,
-                  batchPrice: line.unitCost,
+                  mrp: pricing.mrp > 0 ? pricing.mrp : undefined,
+                  tp: pricing.tp > 0 ? pricing.tp : undefined,
+                  batchPrice: effectiveTp,
                   closingUnits: line.quantity,
                   closingBonus: 0,
                   date: p.orderDate,
@@ -1825,8 +1847,10 @@ export function applyOutboxOverlayToDataset(
               return {
                 ...pr,
                 stockQty: pr.stockQty + upd.qty,
-                ...(upd.batchNo ? { batchNo: upd.batchNo } : {}),
-                ...(upd.expiryDate ? { expiryDate: upd.expiryDate } : {}),
+                ...(pr.batchNo ? {} : upd.batchNo ? { batchNo: upd.batchNo } : {}),
+                ...(pr.expiryDate ? {} : upd.expiryDate ? { expiryDate: upd.expiryDate } : {}),
+                ...(!pr.mrp && upd.mrp ? { mrp: upd.mrp } : {}),
+                ...(pr.unitPrice <= 0 && upd.tp ? { unitPrice: upd.tp } : {}),
               };
             }),
           };
@@ -1842,16 +1866,24 @@ export function applyOutboxOverlayToDataset(
       };
       if (p.newStatus === 'received' && p.prevStatus !== 'received' && p.items && p.items.length > 0) {
         const nextBatches: StockBatch[] = [...patched.stockBatches];
-        const prodUpdates = new Map<string, { qty: number; batchNo?: string; expiryDate?: string }>();
+        const prodUpdates = new Map<string, { qty: number; batchNo?: string; expiryDate?: string; mrp?: number; tp?: number }>();
         for (const line of p.items) {
+          const matchedProd = patched.products.find((pr) => pr.id === line.productId);
+          const pricing = resolveBatchPricing({
+            mrp: line.mrp,
+            tp: line.tp,
+            fallbackMrp: matchedProd?.mrp,
+            fallbackTp: matchedProd?.unitPrice,
+          });
           const prev = prodUpdates.get(line.productId) || { qty: 0 };
           prodUpdates.set(line.productId, {
             qty: prev.qty + line.quantity,
             batchNo: line.batchNo || prev.batchNo,
             expiryDate: line.expiryDate || prev.expiryDate,
+            mrp: pricing.mrp || prev.mrp,
+            tp: pricing.tp || prev.tp,
           });
           if (line.batchNo) {
-            const matchedProd = patched.products.find((pr) => pr.id === line.productId);
             const sku = line.sku || matchedProd?.sku || line.productId;
             const prodName = line.productName || matchedProd?.name || sku;
             const company = (line.company || matchedProd?.category || 'LISKO').trim().toUpperCase().slice(0, 60);
@@ -1859,13 +1891,20 @@ export function applyOutboxOverlayToDataset(
             const existingIdx = nextBatches.findIndex(
               (b) => `${(b.company || 'LISKO').trim().toUpperCase()}__${b.prodCode}__${b.batchCode}`.toUpperCase() === batchKey
             );
+            const effectiveTp = pricing.tp > 0 ? pricing.tp : line.unitCost ?? matchedProd?.unitPrice ?? 0;
             if (existingIdx >= 0) {
+              const prevBatch = nextBatches[existingIdx];
+              const lockedTp = Number(prevBatch.tp) > 0 ? Number(prevBatch.tp) : Number(prevBatch.batchPrice) > 0 ? Number(prevBatch.batchPrice) : effectiveTp;
+              const lockedMrp = Number(prevBatch.mrp) > 0 ? Number(prevBatch.mrp) : pricing.mrp;
               nextBatches[existingIdx] = {
-                ...nextBatches[existingIdx],
-                closingUnits: (Number(nextBatches[existingIdx].closingUnits) || 0) + line.quantity,
-                expiryDate: line.expiryDate || nextBatches[existingIdx].expiryDate,
-                date: p.orderDate || nextBatches[existingIdx].date,
-                supplier: p.vendorName || nextBatches[existingIdx].supplier,
+                ...prevBatch,
+                closingUnits: (Number(prevBatch.closingUnits) || 0) + line.quantity,
+                expiryDate: prevBatch.expiryDate || line.expiryDate,
+                tp: lockedTp > 0 ? lockedTp : undefined,
+                mrp: lockedMrp > 0 ? lockedMrp : undefined,
+                batchPrice: Number(prevBatch.batchPrice) > 0 ? Number(prevBatch.batchPrice) : lockedTp,
+                date: p.orderDate || prevBatch.date,
+                supplier: p.vendorName || prevBatch.supplier,
               };
             } else {
               nextBatches.unshift({
@@ -1876,7 +1915,9 @@ export function applyOutboxOverlayToDataset(
                 prodName,
                 batchCode: line.batchNo,
                 expiryDate: line.expiryDate,
-                batchPrice: line.unitCost ?? matchedProd?.costPrice ?? 0,
+                mrp: pricing.mrp > 0 ? pricing.mrp : undefined,
+                tp: pricing.tp > 0 ? pricing.tp : undefined,
+                batchPrice: effectiveTp,
                 closingUnits: line.quantity,
                 closingBonus: 0,
                 date: p.orderDate || new Date().toISOString().slice(0, 10),
@@ -1895,8 +1936,10 @@ export function applyOutboxOverlayToDataset(
             return {
               ...pr,
               stockQty: pr.stockQty + upd.qty,
-              ...(upd.batchNo ? { batchNo: upd.batchNo } : {}),
-              ...(upd.expiryDate ? { expiryDate: upd.expiryDate } : {}),
+              ...(pr.batchNo ? {} : upd.batchNo ? { batchNo: upd.batchNo } : {}),
+              ...(pr.expiryDate ? {} : upd.expiryDate ? { expiryDate: upd.expiryDate } : {}),
+              ...(!pr.mrp && upd.mrp ? { mrp: upd.mrp } : {}),
+              ...(pr.unitPrice <= 0 && upd.tp ? { unitPrice: upd.tp } : {}),
             };
           }),
         };
@@ -1929,6 +1972,8 @@ export async function getOfflinePurchaseOrderItems(poId: string): Promise<Purcha
     productName: it.productName,
     batchNo: it.batchNo,
     expiryDate: it.expiryDate,
+    mrp: it.mrp,
+    tp: it.tp,
     quantity: it.quantity,
     unitCost: it.unitCost,
     lineTotal: it.lineTotal,

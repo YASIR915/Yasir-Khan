@@ -247,6 +247,8 @@
         "expiryDate": { "type": "string", "maxLength": 20 },
         "quantity": { "type": "number" },
         "unitCost": { "type": "number" },
+        "mrp": { "type": "number" },
+        "tp": { "type": "number" },
         "lineTotal": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -362,6 +364,8 @@
         "prodName": { "type": "string", "maxLength": 140 },
         "batchCode": { "type": "string", "minLength": 1, "maxLength": 40 },
         "expiryDate": { "type": "string", "maxLength": 20 },
+        "mrp": { "type": "number" },
+        "tp": { "type": "number" },
         "batchPrice": { "type": "number" },
         "closingUnits": { "type": "number" },
         "closingBonus": { "type": "number" },

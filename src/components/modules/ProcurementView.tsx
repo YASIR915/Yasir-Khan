@@ -12,7 +12,7 @@ import {
   UserRole,
   Vendor,
 } from '../../types/erp';
-import { formatMoney, rbac } from '../../lib/rbac';
+import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
 import {
   buildUnifiedPartyList,
   matchesPartyFilter,
@@ -79,7 +79,7 @@ export function ProcurementView({
   const [poStatus, setPoStatus] = useState<PurchaseOrderStatus>('pending_approval');
   const [poNotes, setPoNotes] = useState('');
   const [items, setItems] = useState<
-    Array<{ productId: string; batchNo: string; expiryDate: string; quantity: number; unitCost: number }>
+    Array<{ productId: string; batchNo: string; expiryDate: string; mrp: number; tp: number; quantity: number; unitCost: number }>
   >([]);
 
   // PO inspect / receive modal (verify & lock batch/expiry)
@@ -210,7 +210,21 @@ export function ProcurementView({
     syncPoDualFromVendor(vId);
     setPoStatus(rbac.canApprovePO(role) ? 'approved' : 'pending_approval');
     setPoNotes('');
-    setItems(p ? [{ productId: p.id, batchNo: '', expiryDate: '', quantity: 10, unitCost: p.costPrice }] : []);
+    setItems(
+      p
+        ? [
+            {
+              productId: p.id,
+              batchNo: '',
+              expiryDate: '',
+              mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
+              tp: p.unitPrice || 0,
+              quantity: 10,
+              unitCost: p.costPrice,
+            },
+          ]
+        : []
+    );
     setShowPoModal(true);
   };
 
@@ -237,6 +251,8 @@ export function ProcurementView({
               product: prod,
               batchNo: li.batchNo.trim(),
               expiryDate: li.expiryDate.trim(),
+              mrp: Math.max(0, li.mrp),
+              tp: Math.max(0, li.tp),
               quantity: Math.max(1, li.quantity),
               unitCost: Math.max(0, li.unitCost),
             }
@@ -287,7 +303,14 @@ export function ProcurementView({
     setLoadingPoItems(true);
     try {
       const rows = await fetchPurchaseOrderItems(po.id);
-      setInspectPoItems(rows);
+      setInspectPoItems(
+        rows.map((it) => {
+          const prod = products.find((p) => p.id === it.productId);
+          const tpVal = it.tp && it.tp > 0 ? it.tp : prod?.unitPrice || 0;
+          const mrpVal = it.mrp && it.mrp > 0 ? it.mrp : prod?.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(tpVal);
+          return { ...it, mrp: mrpVal, tp: tpVal };
+        })
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load purchase order items.');
     } finally {
@@ -307,6 +330,8 @@ export function ProcurementView({
           itemId: it.id,
           batchNo: it.batchNo,
           expiryDate: it.expiryDate,
+          mrp: it.mrp,
+          tp: it.tp,
         }))
       );
       await updatePurchaseOrderStatus(
@@ -324,6 +349,8 @@ export function ProcurementView({
             unitCost: it.unitCost,
             batchNo: it.batchNo,
             expiryDate: it.expiryDate,
+            mrp: it.mrp,
+            tp: it.tp,
             quantity: it.quantity,
           };
         })
@@ -711,7 +738,7 @@ export function ProcurementView({
       {/* PO Modal */}
       {showPoModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 {rbac.canApprovePO(role) ? 'Create Purchase Order' : 'Submit Purchase Request'}
@@ -827,7 +854,7 @@ export function ProcurementView({
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold text-slate-700">
-                    Order Items (Batch No. &amp; Expiry entered here are locked into Invoices)
+                    Order Items (Batch, Expiry, MRP &amp; TP entered here are locked into Invoices)
                   </span>
                   <button
                     type="button"
@@ -836,7 +863,15 @@ export function ProcurementView({
                       if (p) {
                         setItems([
                           ...items,
-                          { productId: p.id, batchNo: '', expiryDate: '', quantity: 10, unitCost: p.costPrice },
+                          {
+                            productId: p.id,
+                            batchNo: '',
+                            expiryDate: '',
+                            mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
+                            tp: p.unitPrice || 0,
+                            quantity: 10,
+                            unitCost: p.costPrice,
+                          },
                         ]);
                       }
                     }}
@@ -846,29 +881,35 @@ export function ProcurementView({
                   </button>
                 </div>
                 <div className="space-y-2 overflow-x-auto">
-                  <div className="grid grid-cols-12 gap-2 text-[11px] font-semibold text-slate-500 px-1 min-w-[640px]">
-                    <div className="col-span-4">PRODUCT</div>
+                  <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[760px]">
+                    <div className="col-span-3">PRODUCT</div>
                     <div className="col-span-2">BATCH NO.</div>
-                    <div className="col-span-2">EXPIRY (MM/YY)</div>
+                    <div className="col-span-1">EXPIRY</div>
+                    <div className="col-span-1 text-right">MRP</div>
+                    <div className="col-span-2 text-right">TP (-15%)</div>
                     <div className="col-span-1 text-right">QTY</div>
-                    <div className="col-span-2 text-right">COST</div>
+                    <div className="col-span-1 text-right">COST</div>
                     <div className="col-span-1 text-right">DEL</div>
                   </div>
                   {items.map((li, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center min-w-[640px]">
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center min-w-[760px]">
                       <select
                         value={li.productId}
                         onChange={(e) => {
                           const prod = products.find((p) => p.id === e.target.value);
                           const copy = [...items];
+                          const nextTp = prod ? prod.unitPrice : li.tp;
+                          const nextMrp = prod ? (prod.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(prod.unitPrice)) : li.mrp;
                           copy[idx] = {
                             ...copy[idx],
                             productId: e.target.value,
+                            mrp: nextMrp,
+                            tp: nextTp,
                             unitCost: prod ? prod.costPrice : li.unitCost,
                           };
                           setItems(copy);
                         }}
-                        className="col-span-4 px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                        className="col-span-3 px-2 py-2 text-xs border border-slate-300 rounded-lg bg-white"
                       >
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>
@@ -896,7 +937,35 @@ export function ProcurementView({
                           setItems(copy);
                         }}
                         placeholder="09/27"
-                        className="col-span-2 px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                        className="col-span-1 px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={li.mrp}
+                        onChange={(e) => {
+                          const mrpVal = Math.max(0, Number(e.target.value) || 0);
+                          const copy = [...items];
+                          copy[idx].mrp = mrpVal;
+                          copy[idx].tp = calcTpFromMrp(mrpVal);
+                          setItems(copy);
+                        }}
+                        className="col-span-1 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={li.tp}
+                        onChange={(e) => {
+                          const tpVal = Math.max(0, Number(e.target.value) || 0);
+                          const copy = [...items];
+                          copy[idx].tp = tpVal;
+                          copy[idx].mrp = calcMrpFromTp(tpVal);
+                          setItems(copy);
+                        }}
+                        className="col-span-2 px-2 py-2 text-xs font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded-lg"
                       />
                       <input
                         type="number"
@@ -919,7 +988,7 @@ export function ProcurementView({
                           copy[idx].unitCost = Math.max(0, Number(e.target.value) || 0);
                           setItems(copy);
                         }}
-                        className="col-span-2 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                        className="col-span-1 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
                       />
                       <button type="button" onClick={() => setItems(items.filter((_, i) => i !== idx))} className="col-span-1 p-2 text-slate-400 hover:text-red-700 justify-self-end">
                         <X className="w-4 h-4" />
@@ -953,7 +1022,7 @@ export function ProcurementView({
       {/* PO Inspect / Receive Batch Lock Modal */}
       {inspectPo && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div>
                 <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
@@ -961,7 +1030,7 @@ export function ProcurementView({
                   {inspectPo.status === 'received' && (
                     <span className="inline-flex items-center gap-1 text-xs font-medium text-green-700">
                       <Lock className="w-3.5 h-3.5" />
-                      Batch Locked in Stock
+                      Batch, Exp, MRP &amp; TP Locked
                     </span>
                   )}
                 </h3>
@@ -984,6 +1053,8 @@ export function ProcurementView({
                       <th className="py-2.5 px-3">SKU &amp; Product</th>
                       <th className="py-2.5 px-3">Batch No.</th>
                       <th className="py-2.5 px-3">Expiry (MM/YY)</th>
+                      <th className="py-2.5 px-3 text-right">MRP</th>
+                      <th className="py-2.5 px-3 text-right">TP (-15%)</th>
                       <th className="py-2.5 px-3 text-right">Qty</th>
                       <th className="py-2.5 px-3 text-right">Unit Cost</th>
                       <th className="py-2.5 px-3 text-right">Total</th>
@@ -1028,10 +1099,48 @@ export function ProcurementView({
                                   setInspectPoItems(copy);
                                 }}
                                 placeholder="09/27"
-                                className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                                className="w-20 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
                               />
                             ) : (
                               <span className="font-mono text-slate-800">{it.expiryDate || '—'}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {canEditBatch ? (
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={it.mrp ?? 0}
+                                onChange={(e) => {
+                                  const mrpVal = Math.max(0, Number(e.target.value) || 0);
+                                  const copy = [...inspectPoItems];
+                                  copy[idx] = { ...copy[idx], mrp: mrpVal, tp: calcTpFromMrp(mrpVal) };
+                                  setInspectPoItems(copy);
+                                }}
+                                className="w-20 px-2 py-1 text-xs font-mono text-right border border-slate-300 rounded"
+                              />
+                            ) : (
+                              <span className="font-mono text-slate-800">{it.mrp ? formatMoney(it.mrp, currency) : '—'}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {canEditBatch ? (
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={it.tp ?? 0}
+                                onChange={(e) => {
+                                  const tpVal = Math.max(0, Number(e.target.value) || 0);
+                                  const copy = [...inspectPoItems];
+                                  copy[idx] = { ...copy[idx], tp: tpVal, mrp: calcMrpFromTp(tpVal) };
+                                  setInspectPoItems(copy);
+                                }}
+                                className="w-20 px-2 py-1 text-xs font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded"
+                              />
+                            ) : (
+                              <span className="font-mono font-medium text-emerald-800">{it.tp ? formatMoney(it.tp, currency) : '—'}</span>
                             )}
                           </td>
                           <td className="py-2 px-3 text-right font-mono">{it.quantity}</td>
@@ -1042,7 +1151,7 @@ export function ProcurementView({
                     })}
                     {inspectPoItems.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                        <td colSpan={8} className="py-8 text-center text-slate-500">
                           No line items found for this purchase order.
                         </td>
                       </tr>
@@ -1055,7 +1164,7 @@ export function ProcurementView({
             <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
               <div className="text-xs text-slate-600">
                 {rbac.canApprovePO(role) && inspectPo.status === 'approved'
-                  ? 'Verify Batch No. and Expiry before receiving. Once received, these values are locked into Invoices.'
+                  ? 'Verify Batch No., Expiry, MRP & TP before receiving. Once received, these values are locked into Invoices.'
                   : `Order Total: ${formatMoney(inspectPo.totalAmount, currency)}`}
               </div>
               <div className="flex items-center gap-2 shrink-0">

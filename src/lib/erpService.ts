@@ -85,7 +85,7 @@ import {
 import { parseCsvText, ParsedSaleRow, ParsedStockRow } from './importExport';
 import { resolveInvoiceParties, UnifiedParty } from './dualAccount';
 import { calcMrpFromTp, calcTpFromMrp, numberToWordsPKR } from './rbac';
-import { normalizeBatchNo, normalizeExpiry } from './batchLock';
+import { normalizeBatchNo, normalizeExpiry, resolveBatchPricing } from './batchLock';
 import {
   ackServerPendingMutations,
   fetchServerPendingMutations,
@@ -1599,6 +1599,8 @@ export async function createPurchaseOrderWithItems(
       unitCost: number;
       batchNo?: string;
       expiryDate?: string;
+      mrp?: number;
+      tp?: number;
     }>;
   }
 ): Promise<string> {
@@ -1609,12 +1611,20 @@ export async function createPurchaseOrderWithItems(
     const unitCost = Math.max(0, Number(item.unitCost) || 0);
     const batchNo = normalizeBatchNo(item.batchNo) || undefined;
     const expiryDate = normalizeExpiry(item.expiryDate) || undefined;
+    const pricing = resolveBatchPricing({
+      mrp: item.mrp,
+      tp: item.tp,
+      fallbackMrp: item.product.mrp,
+      fallbackTp: item.product.unitPrice,
+    });
     return {
       productId: item.product.id,
       sku: clampText(item.product.sku, FIELD_LIMITS.MAX_SKU),
       productName: clampText(item.product.name, FIELD_LIMITS.MAX_PRODUCT_NAME),
       batchNo,
       expiryDate,
+      mrp: pricing.mrp > 0 ? pricing.mrp : undefined,
+      tp: pricing.tp > 0 ? pricing.tp : undefined,
       quantity,
       unitCost,
       lineTotal: Number((quantity * unitCost).toFixed(2)),
@@ -1728,6 +1738,8 @@ export async function createPurchaseOrderWithItems(
       };
       if (item.batchNo) itemDoc.batchNo = item.batchNo;
       if (item.expiryDate) itemDoc.expiryDate = item.expiryDate;
+      if (item.mrp && item.mrp > 0) itemDoc.mrp = item.mrp;
+      if (item.tp && item.tp > 0) itemDoc.tp = item.tp;
       batch.set(doc(db, 'purchaseOrders', poId, 'items', itemId), itemDoc);
     }
     await batch.commit();
@@ -1773,6 +1785,8 @@ async function applyReceivedPoItemsToStock(
     unitCost?: number;
     batchNo?: string;
     expiryDate?: string;
+    mrp?: number;
+    tp?: number;
     quantity: number;
   }>,
   products: Product[]
@@ -1781,14 +1795,23 @@ async function applyReceivedPoItemsToStock(
     const prod = products.find((p) => p.id === item.productId);
     const cleanBatch = normalizeBatchNo(item.batchNo);
     const cleanExp = normalizeExpiry(item.expiryDate);
+    const pricing = resolveBatchPricing({
+      mrp: item.mrp,
+      tp: item.tp,
+      fallbackMrp: prod?.mrp,
+      fallbackTp: prod?.unitPrice,
+    });
 
     if (prod) {
       const prodUpdate: Record<string, unknown> = {
         stockQty: prod.stockQty + item.quantity,
         updatedAt: serverTimestamp(),
       };
-      if (cleanBatch) prodUpdate.batchNo = cleanBatch;
-      if (cleanExp) prodUpdate.expiryDate = cleanExp;
+      // Lock once entered: only fill product batch/expiry/mrp/tp if not already set on the SKU
+      if (!prod.batchNo && cleanBatch) prodUpdate.batchNo = cleanBatch;
+      if (!prod.expiryDate && cleanExp) prodUpdate.expiryDate = cleanExp;
+      if ((!prod.mrp || prod.mrp <= 0) && pricing.mrp > 0) prodUpdate.mrp = pricing.mrp;
+      if ((!prod.unitPrice || prod.unitPrice <= 0) && pricing.tp > 0) prodUpdate.unitPrice = pricing.tp;
       await updateDoc(doc(db, 'products', prod.id), prodUpdate);
     }
 
@@ -1799,25 +1822,35 @@ async function applyReceivedPoItemsToStock(
       const stockDocId = safeDocKey(`stk_${company}_${sku}_${cleanBatch}`);
       const stockRef = doc(db, 'stockBatches', stockDocId);
       const existingSnap = await getDoc(stockRef);
-      const unitPrice = Number.isFinite(Number(item.unitCost))
-        ? Number(item.unitCost)
-        : Number(prod?.costPrice || prod?.unitPrice || 0);
+      // In stockBatches, batchPrice holds TP (Trade Price) across all CSV imports & ERP reports.
+      const effectiveTp =
+        pricing.tp > 0
+          ? pricing.tp
+          : Number.isFinite(Number(item.unitCost))
+          ? Math.max(0, Number(item.unitCost))
+          : 0;
       const cleanDate = clampText(po.orderDate || new Date().toISOString().slice(0, 10), 20);
       const cleanSupplier = clampText(po.vendorName || company, 120);
 
       if (existingSnap.exists()) {
         const prev = existingSnap.data() as Partial<StockBatch>;
+        const prevTp = Number(prev.tp) > 0 ? Number(prev.tp) : Number(prev.batchPrice) > 0 ? Number(prev.batchPrice) : 0;
+        const prevMrp = Number(prev.mrp) > 0 ? Number(prev.mrp) : 0;
+        const lockedTp = prevTp > 0 ? prevTp : effectiveTp;
+        const lockedMrp = prevMrp > 0 ? prevMrp : pricing.mrp;
         const upd: Record<string, unknown> = {
           company,
           prodName,
-          batchPrice: unitPrice > 0 ? unitPrice : Number(prev.batchPrice || 0),
+          batchPrice: Number(prev.batchPrice) > 0 ? Number(prev.batchPrice) : lockedTp,
           closingUnits: (Number(prev.closingUnits) || 0) + item.quantity,
           closingBonus: Number(prev.closingBonus) || 0,
           date: cleanDate,
           supplier: cleanSupplier,
           updatedAt: serverTimestamp(),
         };
-        if (cleanExp) upd.expiryDate = cleanExp;
+        if (!prev.expiryDate && cleanExp) upd.expiryDate = cleanExp;
+        if (lockedTp > 0) upd.tp = lockedTp;
+        if (lockedMrp > 0) upd.mrp = lockedMrp;
         await updateDoc(stockRef, upd);
       } else {
         const payload: Record<string, unknown> = {
@@ -1826,7 +1859,7 @@ async function applyReceivedPoItemsToStock(
           prodCode: sku,
           prodName,
           batchCode: cleanBatch,
-          batchPrice: unitPrice,
+          batchPrice: effectiveTp,
           closingUnits: item.quantity,
           closingBonus: 0,
           date: cleanDate,
@@ -1836,6 +1869,8 @@ async function applyReceivedPoItemsToStock(
           updatedAt: serverTimestamp(),
         };
         if (cleanExp) payload.expiryDate = cleanExp;
+        if (pricing.tp > 0) payload.tp = pricing.tp;
+        if (pricing.mrp > 0) payload.mrp = pricing.mrp;
         await setDoc(stockRef, payload);
       }
     }
@@ -1845,7 +1880,7 @@ async function applyReceivedPoItemsToStock(
 export async function updatePurchaseOrderItemBatches(
   actor: ActorContext,
   po: PurchaseOrder,
-  updates: Array<{ itemId: string; batchNo?: string; expiryDate?: string }>
+  updates: Array<{ itemId: string; batchNo?: string; expiryDate?: string; mrp?: number; tp?: number }>
 ): Promise<void> {
   const path = `purchaseOrders/${po.id}/items`;
   try {
@@ -1854,12 +1889,15 @@ export async function updatePurchaseOrderItemBatches(
     for (const u of updates) {
       const cleanBatch = normalizeBatchNo(u.batchNo);
       const cleanExp = normalizeExpiry(u.expiryDate);
+      const pricing = resolveBatchPricing({ mrp: u.mrp, tp: u.tp });
       const payload: Record<string, unknown> = {
         updatedAt: serverTimestamp(),
       };
       if (cleanBatch) payload.batchNo = cleanBatch;
       if (cleanExp) payload.expiryDate = cleanExp;
-      if (cleanBatch || cleanExp) {
+      if (pricing.mrp > 0) payload.mrp = pricing.mrp;
+      if (pricing.tp > 0) payload.tp = pricing.tp;
+      if (cleanBatch || cleanExp || pricing.mrp > 0 || pricing.tp > 0) {
         batch.update(doc(db, 'purchaseOrders', po.id, 'items', u.itemId), payload);
         touched += 1;
       }
@@ -1871,7 +1909,7 @@ export async function updatePurchaseOrderItemBatches(
         'UPDATE_PO_BATCH',
         'Procurement',
         po.id,
-        `Updated batch/expiry on ${touched} line(s) of ${po.poNumber}`
+        `Updated batch/expiry/MRP/TP on ${touched} line(s) of ${po.poNumber}`
       );
     }
   } catch (error) {
@@ -1892,6 +1930,8 @@ export async function updatePurchaseOrderStatus(
     unitCost?: number;
     batchNo?: string;
     expiryDate?: string;
+    mrp?: number;
+    tp?: number;
     quantity: number;
   }>
 ): Promise<void> {
@@ -1910,6 +1950,8 @@ export async function updatePurchaseOrderStatus(
           unitCost: it.unitCost,
           batchNo: normalizeBatchNo(it.batchNo) || undefined,
           expiryDate: normalizeExpiry(it.expiryDate) || undefined,
+          mrp: it.mrp,
+          tp: it.tp,
           quantity: it.quantity,
         };
       });
@@ -6584,7 +6626,8 @@ export async function flushOfflineOutbox(
               category: 'General',
               unit: 'pack',
               costPrice: it.unitCost,
-              unitPrice: it.unitCost,
+              unitPrice: it.tp || it.unitCost,
+              mrp: it.mrp,
               stockQty: 0,
               reorderLevel: 0,
               status: 'active',
@@ -6594,6 +6637,8 @@ export async function flushOfflineOutbox(
             unitCost: it.unitCost,
             batchNo: it.batchNo,
             expiryDate: it.expiryDate,
+            mrp: it.mrp,
+            tp: it.tp,
           })),
         });
       } else if (item.kind === 'update_purchase_order_status') {

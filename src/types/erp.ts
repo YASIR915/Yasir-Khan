@@ -365,6 +365,8 @@ export interface PurchaseOrderItem {
   expiryDate?: string;
   quantity: number;
   unitCost: number;
+  mrp?: number;
+  tp?: number;
   lineTotal: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -470,6 +472,8 @@ export interface StockBatch {
   prodName?: string;
   batchCode: string;
   expiryDate?: string;
+  mrp?: number;
+  tp?: number;
   batchPrice: number;
   closingUnits: number;
   closingBonus: number;

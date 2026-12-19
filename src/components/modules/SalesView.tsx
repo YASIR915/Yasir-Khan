@@ -77,8 +77,10 @@ const STATUS_LABEL: Record<InvoiceStatus, { label: string; colorClass: string }>
 interface DraftInvoiceLine {
   productId: string;
   batchNo: string;
+  expiryDate: string;
   batchExp: string;
   batchLocked: boolean;
+  priceLocked: boolean;
   mrp: number;
   unitPrice: number;
   quantity: number;
@@ -325,10 +327,12 @@ export function SalesView({
               {
                 productId: firstProd.id,
                 batchNo: locked.batchNo,
+                expiryDate: locked.expiryDate,
                 batchExp: locked.batchExp,
                 batchLocked: locked.isLocked,
-                mrp: firstProd.mrp || calcMrpFromTp(firstProd.unitPrice),
-                unitPrice: firstProd.unitPrice,
+                priceLocked: locked.isPriceLocked,
+                mrp: locked.mrp,
+                unitPrice: locked.tp,
                 quantity: 10,
                 bonus: 1,
                 cartons: 0,
@@ -376,12 +380,12 @@ export function SalesView({
         return {
           product: prod,
           batchExp: locked.isLocked ? locked.batchExp : li.batchExp,
-          mrp: li.mrp,
+          mrp: locked.isPriceLocked ? locked.mrp : li.mrp,
           quantity: Math.max(1, li.quantity),
           bonus: Math.max(0, li.bonus),
           cartons: Math.max(0, li.cartons),
           packets: Math.max(1, li.quantity) + Math.max(0, li.bonus),
-          unitPrice: Math.max(0, li.unitPrice),
+          unitPrice: locked.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice),
           discountAmount: Math.max(0, li.discountAmount),
         };
       })
@@ -588,10 +592,12 @@ export function SalesView({
     }
   };
 
-  const draftSubtotal = lineItems.reduce(
-    (sum, li) => sum + Math.max(0, li.quantity * li.unitPrice - li.discountAmount),
-    0
-  );
+  const draftSubtotal = lineItems.reduce((sum, li) => {
+    const prod = products.find((p) => p.id === li.productId);
+    const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
+    const effectiveTp = locked?.isPriceLocked ? locked.tp : li.unitPrice;
+    return sum + Math.max(0, li.quantity * effectiveTp - li.discountAmount);
+  }, 0);
   const draftTax = (draftSubtotal * (settings.defaultTaxRate ?? 0)) / 100;
   const draftWht = (draftSubtotal * whtRate) / 100;
   const draftGrandTotal = draftSubtotal + draftTax + draftWht;
@@ -1158,7 +1164,7 @@ export function SalesView({
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold text-slate-700">
-                    Items (Enter MRP to auto-fill TP -15%, or enter TP directly)
+                    Items (Batch, Expiry, MRP &amp; TP are auto-locked from Purchase)
                   </span>
                   <button
                     type="button"
@@ -1171,10 +1177,12 @@ export function SalesView({
                           {
                             productId: p.id,
                             batchNo: locked.batchNo,
+                            expiryDate: locked.expiryDate,
                             batchExp: locked.batchExp,
                             batchLocked: locked.isLocked,
-                            mrp: p.mrp || calcMrpFromTp(p.unitPrice),
-                            unitPrice: p.unitPrice,
+                            priceLocked: locked.isPriceLocked,
+                            mrp: locked.mrp,
+                            unitPrice: locked.tp,
                             quantity: 1,
                             bonus: 0,
                             cartons: 0,
@@ -1190,9 +1198,9 @@ export function SalesView({
                 </div>
 
                 <div className="space-y-2 overflow-x-auto">
-                  <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[700px]">
+                  <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[740px]">
                     <div className="col-span-3">ITEM</div>
-                    <div className="col-span-2">BATCH &amp; EXP (FIXED)</div>
+                    <div className="col-span-2">BATCH &amp; EXP</div>
                     <div className="col-span-1 text-right">MRP</div>
                     <div className="col-span-2 text-right">TP / RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
@@ -1204,25 +1212,45 @@ export function SalesView({
                     const lineProd = products.find((p) => p.id === li.productId);
                     const batchInfo = lineProd
                       ? resolveLockedBatchForProduct(lineProd, stockBatches, li.batchNo)
-                      : { batchNo: li.batchNo, expiryDate: '', batchExp: li.batchExp, isLocked: false, options: [] };
+                      : {
+                          batchNo: li.batchNo,
+                          expiryDate: li.expiryDate,
+                          batchExp: li.batchExp,
+                          mrp: li.mrp,
+                          tp: li.unitPrice,
+                          isLocked: false,
+                          isPriceLocked: false,
+                          options: [],
+                        };
                     return (
-                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center min-w-[700px]">
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center min-w-[740px]">
                       <select
                         value={li.productId}
                         onChange={(e) => {
                           const prod = products.find((p) => p.id === e.target.value);
                           const locked = prod
                             ? resolveLockedBatchForProduct(prod, stockBatches)
-                            : { batchNo: '', expiryDate: '', batchExp: '', isLocked: false, options: [] };
+                            : {
+                                batchNo: '',
+                                expiryDate: '',
+                                batchExp: '',
+                                mrp: 0,
+                                tp: 0,
+                                isLocked: false,
+                                isPriceLocked: false,
+                                options: [],
+                              };
                           const copy = [...lineItems];
                           copy[idx] = {
                             ...copy[idx],
                             productId: e.target.value,
                             batchNo: locked.batchNo,
+                            expiryDate: locked.expiryDate,
                             batchExp: locked.batchExp,
                             batchLocked: locked.isLocked,
-                            unitPrice: prod ? prod.unitPrice : li.unitPrice,
-                            mrp: prod ? prod.mrp || calcMrpFromTp(prod.unitPrice) : li.mrp,
+                            priceLocked: locked.isPriceLocked,
+                            unitPrice: locked.tp,
+                            mrp: locked.mrp,
                           };
                           setLineItems(copy);
                         }}
@@ -1244,25 +1272,30 @@ export function SalesView({
                             copy[idx] = {
                               ...copy[idx],
                               batchNo: chosen.batchNo,
+                              expiryDate: chosen.expiryDate,
                               batchExp: chosen.batchExp,
                               batchLocked: true,
+                              priceLocked: chosen.tp > 0 || chosen.mrp > 0,
+                              mrp: chosen.mrp,
+                              unitPrice: chosen.tp,
                             };
                             setLineItems(copy);
                           }}
-                          title="Locked to Purchase batches — select batch"
+                          title="Locked to Purchase batches — select batch to load its fixed Expiry, MRP & TP"
                           className="col-span-2 px-2 py-1.5 text-xs font-mono border border-emerald-300 bg-emerald-50/40 text-slate-900 rounded-lg"
                         >
                           {batchInfo.options.map((o) => (
-                            <option key={`${o.batchNo}-${o.expiryDate}`} value={o.batchNo}>
-                              {o.batchExp} ({o.closingUnits})
+                            <option key={`${o.batchNo}-${o.expiryDate}-${o.tp}`} value={o.batchNo}>
+                              {o.batchExp} · TP {o.tp.toFixed(2)} ({o.closingUnits})
                             </option>
                           ))}
                         </select>
                       ) : batchInfo.isLocked ? (
-                        <div className="col-span-2 relative" title="Fixed from Purchase — Batch & Expiry locked">
+                        <div className="col-span-2 relative" title="Fixed from Purchase — Batch & Expiry cannot be edited">
                           <input
                             type="text"
                             readOnly
+                            tabIndex={-1}
                             value={batchInfo.batchExp}
                             className="w-full pl-2 pr-6 py-1.5 text-xs font-mono border border-emerald-300 bg-slate-100 text-slate-900 rounded-lg cursor-not-allowed"
                           />
@@ -1282,34 +1315,60 @@ export function SalesView({
                           className="col-span-2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                         />
                       )}
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={li.mrp}
-                        onChange={(e) => {
-                          const mrpVal = Math.max(0, Number(e.target.value) || 0);
-                          const copy = [...lineItems];
-                          copy[idx].mrp = mrpVal;
-                          copy[idx].unitPrice = calcTpFromMrp(mrpVal);
-                          setLineItems(copy);
-                        }}
-                        className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={li.unitPrice}
-                        onChange={(e) => {
-                          const tpVal = Math.max(0, Number(e.target.value) || 0);
-                          const copy = [...lineItems];
-                          copy[idx].unitPrice = tpVal;
-                          copy[idx].mrp = calcMrpFromTp(tpVal);
-                          setLineItems(copy);
-                        }}
-                        className="col-span-2 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
-                      />
+                      {batchInfo.isPriceLocked ? (
+                        <div className="col-span-1 relative" title="Fixed MRP for this batch — cannot be edited in Invoice">
+                          <input
+                            type="number"
+                            readOnly
+                            tabIndex={-1}
+                            value={batchInfo.mrp}
+                            className="w-full pl-1.5 pr-5 py-1.5 text-xs font-mono text-right border border-emerald-300 bg-slate-100 text-slate-900 rounded-lg cursor-not-allowed"
+                          />
+                          <Lock className="w-2.5 h-2.5 text-emerald-700 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={li.mrp}
+                          onChange={(e) => {
+                            const mrpVal = Math.max(0, Number(e.target.value) || 0);
+                            const copy = [...lineItems];
+                            copy[idx].mrp = mrpVal;
+                            copy[idx].unitPrice = calcTpFromMrp(mrpVal);
+                            setLineItems(copy);
+                          }}
+                          className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                        />
+                      )}
+                      {batchInfo.isPriceLocked ? (
+                        <div className="col-span-2 relative" title="Fixed TP from Purchase for this batch — cannot be edited in Invoice">
+                          <input
+                            type="number"
+                            readOnly
+                            tabIndex={-1}
+                            value={batchInfo.tp}
+                            className="w-full pl-2 pr-6 py-1.5 text-xs font-mono font-semibold text-right border border-emerald-300 bg-slate-100 text-emerald-900 rounded-lg cursor-not-allowed"
+                          />
+                          <Lock className="w-3 h-3 text-emerald-700 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={li.unitPrice}
+                          onChange={(e) => {
+                            const tpVal = Math.max(0, Number(e.target.value) || 0);
+                            const copy = [...lineItems];
+                            copy[idx].unitPrice = tpVal;
+                            copy[idx].mrp = calcMrpFromTp(tpVal);
+                            setLineItems(copy);
+                          }}
+                          className="col-span-2 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                        />
+                      )}
                       <input
                         type="number"
                         min={1}
@@ -1620,7 +1679,12 @@ export function SalesView({
                             <td className="border border-slate-400 px-2 py-1">{idx + 1}</td>
                             <td className="border border-slate-400 px-2 py-1 font-sans font-medium">{it.productName}</td>
                             <td className="border border-slate-400 px-2 py-1">{it.batchExp || '—'}</td>
-                            <td className="border border-slate-400 px-2 py-1 text-right">{it.unitPrice.toFixed(2)}</td>
+                            <td className="border border-slate-400 px-2 py-1 text-right">
+                              <div>{it.unitPrice.toFixed(2)}</div>
+                              {it.mrp && it.mrp > 0 ? (
+                                <div className="text-[9px] text-slate-500">MRP {it.mrp.toFixed(2)}</div>
+                              ) : null}
+                            </td>
                             <td className="border border-slate-400 px-1.5 py-1 text-right">{qty}</td>
                             <td className="border border-slate-400 px-1.5 py-1 text-right">{bon}</td>
                             <td className="border border-slate-400 px-1.5 py-1 text-right">{ttl}</td>

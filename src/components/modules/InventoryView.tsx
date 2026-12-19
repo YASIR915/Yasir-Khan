@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Trash2, X, AlertTriangle, PackageCheck } from 'lucide-react';
+import { Plus, Search, Trash2, X, AlertTriangle, PackageCheck, Lock } from 'lucide-react';
 import { CurrencyCode, Product, UserRole } from '../../types/erp';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
 import { formatBatchExp } from '../../lib/batchLock';
@@ -401,13 +401,46 @@ export function InventoryView({
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Fixed Batch No. (Purchase)</label>
-                  <input maxLength={40} value={form.batchNo} onChange={(e) => setForm({ ...form, batchNo: e.target.value.toUpperCase() })} placeholder="e.g. DP5-002" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
+                    <span>Fixed Batch No. (Purchase)</span>
+                    {Boolean(editing?.batchNo) && <Lock className="w-3 h-3 text-emerald-700" />}
+                  </label>
+                  <input
+                    maxLength={40}
+                    readOnly={Boolean(editing?.batchNo)}
+                    value={form.batchNo}
+                    onChange={(e) => setForm({ ...form, batchNo: e.target.value.toUpperCase() })}
+                    placeholder="e.g. DP5-002"
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
+                      editing?.batchNo
+                        ? 'border-emerald-300 bg-slate-100 text-slate-800 cursor-not-allowed'
+                        : 'border-slate-300'
+                    }`}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Fixed Expiry (MM/YY)</label>
-                  <input maxLength={20} value={form.expiryDate} onChange={(e) => setForm({ ...form, expiryDate: e.target.value })} placeholder="e.g. 09/27" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
+                    <span>Fixed Expiry (MM/YY)</span>
+                    {Boolean(editing?.batchNo && editing?.expiryDate) && <Lock className="w-3 h-3 text-emerald-700" />}
+                  </label>
+                  <input
+                    maxLength={20}
+                    readOnly={Boolean(editing?.batchNo && editing?.expiryDate)}
+                    value={form.expiryDate}
+                    onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+                    placeholder="e.g. 09/27"
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
+                      editing?.batchNo && editing?.expiryDate
+                        ? 'border-emerald-300 bg-slate-100 text-slate-800 cursor-not-allowed'
+                        : 'border-slate-300'
+                    }`}
+                  />
                 </div>
+                {Boolean(editing?.batchNo) && (
+                  <p className="sm:col-span-2 text-[11px] text-emerald-800">
+                    Batch is locked once entered. To add a new batch with a different TP/MRP/Expiry, create and receive a Purchase Order.
+                  </p>
+                )}
               </div>
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
                 <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 text-sm font-medium text-slate-600">Cancel</button>

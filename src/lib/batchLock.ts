@@ -1,9 +1,12 @@
-import { Product, StockBatch } from '../types/erp';
+import type { Product, StockBatch } from '../types/erp.ts';
+import { calcMrpFromTp, calcTpFromMrp } from './rbac.ts';
 
 export interface PurchasedBatchOption {
   batchNo: string;
   expiryDate: string;
   batchExp: string;
+  mrp: number;
+  tp: number;
   closingUnits: number;
   date: string;
   supplier: string;
@@ -14,7 +17,10 @@ export interface LockedBatchResolution {
   batchNo: string;
   expiryDate: string;
   batchExp: string;
+  mrp: number;
+  tp: number;
   isLocked: boolean;
+  isPriceLocked: boolean;
   options: PurchasedBatchOption[];
 }
 
@@ -67,6 +73,48 @@ export function normalizeExpiry(raw?: string): string {
   return trimmed.slice(0, 20);
 }
 
+/** Round a positive rate to 2 decimal places, returning 0 for empty/invalid/non-positive values. */
+export function normalizeRate(raw?: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Number(num.toFixed(2));
+}
+
+/** Resolve synchronized MRP and TP (-15%) for a Purchase Order line or stock batch. */
+export function resolveBatchPricing(input: {
+  mrp?: number;
+  tp?: number;
+  fallbackMrp?: number;
+  fallbackTp?: number;
+}): { mrp: number; tp: number } {
+  const explicitTp = normalizeRate(input.tp);
+  const explicitMrp = normalizeRate(input.mrp);
+
+  if (explicitTp > 0 && explicitMrp > 0) {
+    return { mrp: explicitMrp, tp: explicitTp };
+  }
+  if (explicitTp > 0) {
+    return { mrp: calcMrpFromTp(explicitTp), tp: explicitTp };
+  }
+  if (explicitMrp > 0) {
+    return { mrp: explicitMrp, tp: calcTpFromMrp(explicitMrp) };
+  }
+
+  const fbTp = normalizeRate(input.fallbackTp);
+  const fbMrp = normalizeRate(input.fallbackMrp);
+  if (fbTp > 0 && fbMrp > 0) {
+    return { mrp: fbMrp, tp: fbTp };
+  }
+  if (fbTp > 0) {
+    return { mrp: calcMrpFromTp(fbTp), tp: fbTp };
+  }
+  if (fbMrp > 0) {
+    return { mrp: fbMrp, tp: calcTpFromMrp(fbMrp) };
+  }
+
+  return { mrp: 0, tp: 0 };
+}
+
 /** Format Batch No and Expiry together in the standard invoice column format (e.g. "DP5-002 09/27"). */
 export function formatBatchExp(batchNo?: string, expiryDate?: string): string {
   const b = normalizeBatchNo(batchNo);
@@ -81,14 +129,21 @@ function normKey(raw?: string): string {
   return (raw || '').trim().toUpperCase();
 }
 
+type ProductBatchSource = Pick<
+  Product,
+  'sku' | 'name' | 'category' | 'batchNo' | 'expiryDate' | 'stockQty'
+> & {
+  mrp?: number;
+  unitPrice?: number;
+};
+
 /**
- * Returns all unique purchased/active batches for a product, prioritized by:
- * 1. Positive closing stock
- * 2. Presence of expiry date
- * 3. Most recent date
+ * Returns all unique purchased/active batches for a product along with each batch's exact
+ * purchased MRP and TP (Trade Price). In `stockBatches`, `batchPrice` stores TP across all
+ * CSV stock imports and PO receipts.
  */
 export function getAvailableProductBatches(
-  product: Pick<Product, 'sku' | 'name' | 'category' | 'batchNo' | 'expiryDate' | 'stockQty'>,
+  product: ProductBatchSource,
   stockBatches: StockBatch[]
 ): PurchasedBatchOption[] {
   const skuKey = normKey(product.sku);
@@ -121,13 +176,21 @@ export function getAvailableProductBatches(
     const batchNo = normalizeBatchNo(b.batchCode);
     if (!batchNo || batchNo === 'DEFAULT') continue;
     const expiryDate = normalizeExpiry(b.expiryDate);
-    const dedupeKey = `${batchNo}__${expiryDate}`;
+    const pricing = resolveBatchPricing({
+      mrp: b.mrp,
+      tp: normalizeRate(b.tp) > 0 ? b.tp : b.batchPrice,
+      fallbackMrp: product.mrp,
+      fallbackTp: product.unitPrice,
+    });
+    const dedupeKey = `${batchNo}__${expiryDate}__${pricing.tp}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     results.push({
       batchNo,
       expiryDate,
       batchExp: formatBatchExp(batchNo, expiryDate),
+      mrp: pricing.mrp,
+      tp: pricing.tp,
       closingUnits: Number(b.closingUnits) || 0,
       date: b.date || '',
       supplier: b.supplier || '',
@@ -138,23 +201,33 @@ export function getAvailableProductBatches(
   // Fallback/supplement with product-level fixed batch & expiry from last received Purchase
   const prodBatchNo = normalizeBatchNo(product.batchNo);
   const prodExpiry = normalizeExpiry(product.expiryDate);
+  const prodPricing = resolveBatchPricing({
+    mrp: product.mrp,
+    tp: product.unitPrice,
+  });
   if (prodBatchNo) {
-    const dedupeKey = `${prodBatchNo}__${prodExpiry}`;
+    const dedupeKey = `${prodBatchNo}__${prodExpiry}__${prodPricing.tp}`;
     const alreadyExists = seen.has(dedupeKey);
-    const sameBatchNoMissingExpiryIdx = results.findIndex(
-      (r) => r.batchNo === prodBatchNo && !r.expiryDate && Boolean(prodExpiry)
-    );
-    if (sameBatchNoMissingExpiryIdx >= 0) {
-      results[sameBatchNoMissingExpiryIdx] = {
-        ...results[sameBatchNoMissingExpiryIdx],
-        expiryDate: prodExpiry,
-        batchExp: formatBatchExp(prodBatchNo, prodExpiry),
+    const sameBatchIdx = results.findIndex((r) => r.batchNo === prodBatchNo);
+    if (sameBatchIdx >= 0) {
+      const existing = results[sameBatchIdx];
+      const nextExpiry = existing.expiryDate || prodExpiry;
+      const nextTp = existing.tp > 0 ? existing.tp : prodPricing.tp;
+      const nextMrp = existing.mrp > 0 ? existing.mrp : prodPricing.mrp;
+      results[sameBatchIdx] = {
+        ...existing,
+        expiryDate: nextExpiry,
+        batchExp: formatBatchExp(prodBatchNo, nextExpiry),
+        tp: nextTp,
+        mrp: nextMrp,
       };
     } else if (!alreadyExists) {
       results.unshift({
         batchNo: prodBatchNo,
         expiryDate: prodExpiry,
         batchExp: formatBatchExp(prodBatchNo, prodExpiry),
+        mrp: prodPricing.mrp,
+        tp: prodPricing.tp,
         closingUnits: Number(product.stockQty) || 0,
         date: '',
         supplier: '',
@@ -167,22 +240,30 @@ export function getAvailableProductBatches(
 }
 
 /**
- * Resolves the locked batch & expiry for an invoice line item from Purchase records.
- * When any purchased batch exists for the product, `isLocked` is `true` so the invoice
- * must use the fixed batch number and expiry from Purchase instead of free-text editing.
+ * Resolves the locked Batch No, Expiry, MRP, and TP for an invoice line item from Purchase records.
+ * - When any purchased batch exists for the product, `isLocked` is `true` so batch & expiry cannot be edited.
+ * - Whenever the selected batch (or catalog product) has a positive TP or MRP, `isPriceLocked` is `true`
+ *   so the Invoice automatically picks that exact batch's TP & MRP and locks them read-only.
  */
 export function resolveLockedBatchForProduct(
-  product: Pick<Product, 'sku' | 'name' | 'category' | 'batchNo' | 'expiryDate' | 'stockQty'>,
+  product: ProductBatchSource,
   stockBatches: StockBatch[],
   preferredBatchNo?: string
 ): LockedBatchResolution {
   const options = getAvailableProductBatches(product, stockBatches);
   if (options.length === 0) {
+    const prodPricing = resolveBatchPricing({
+      mrp: product.mrp,
+      tp: product.unitPrice,
+    });
     return {
       batchNo: '',
       expiryDate: '',
       batchExp: '',
+      mrp: prodPricing.mrp,
+      tp: prodPricing.tp,
       isLocked: false,
+      isPriceLocked: prodPricing.tp > 0 || prodPricing.mrp > 0,
       options: [],
     };
   }
@@ -194,7 +275,10 @@ export function resolveLockedBatchForProduct(
     batchNo: chosen.batchNo,
     expiryDate: chosen.expiryDate,
     batchExp: chosen.batchExp,
+    mrp: chosen.mrp,
+    tp: chosen.tp,
     isLocked: true,
+    isPriceLocked: chosen.tp > 0 || chosen.mrp > 0,
     options,
   };
 }
