@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Eraser, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
-import { CCVDocument, CCVMenuLabel, CCVPermissionKey, SalesRep } from '../../../types/erp';
+import { CCVDocument, CCVMenuLabel, CCVPermissionKey, SalesmanDocument, SalesRep } from '../../../types/erp';
 import { ActorContext } from '../../../lib/erpService';
 import { fetchStaffRoster, StaffRosterItem } from '../../../lib/serverAuthClient';
 import { handoverCCV } from '../../../lib/ccvService';
@@ -9,6 +9,7 @@ interface CCVHandoverModalProps {
   ccv: CCVDocument | null;
   actor: ActorContext;
   salesReps: SalesRep[];
+  salesmen?: SalesmanDocument[];
   ccvLabel?: CCVMenuLabel;
   ccvPermissions?: CCVPermissionKey[];
   onClose: () => void;
@@ -19,6 +20,7 @@ export function CCVHandoverModal({
   ccv,
   actor,
   salesReps,
+  salesmen = [],
   ccvLabel = 'CCV',
   ccvPermissions,
   onClose,
@@ -46,10 +48,26 @@ export function CCVHandoverModal({
     setRemarks('');
     setHasSignature(false);
 
+    const activeSalesmen = salesmen.filter((s) => s.status === 'active');
+    const matchedMaster = activeSalesmen.find(
+      (s) =>
+        (ccv.salesmanId && s.id === ccv.salesmanId) ||
+        s.name.trim().toLowerCase() === (ccv.salesmanName || '').trim().toLowerCase()
+    );
     const matchedRep = salesReps.find(
       (r) => r.repName.trim().toLowerCase() === (ccv.salesmanName || '').trim().toLowerCase()
     );
-    if (matchedRep) {
+    if (matchedMaster) {
+      setReceiverType('salesman');
+      setSelectedSalesmanId(matchedMaster.id);
+      setReceiverName(`${matchedMaster.salesmanCode} - ${matchedMaster.name}`);
+      setReceiverMobile(matchedMaster.mobile || '');
+    } else if (activeSalesmen.length > 0) {
+      setReceiverType('salesman');
+      setSelectedSalesmanId('');
+      setReceiverName('');
+      setReceiverMobile('');
+    } else if (matchedRep) {
       setReceiverType('salesman');
       setSelectedSalesmanId(matchedRep.id);
       setReceiverName(matchedRep.repName);
@@ -60,15 +78,15 @@ export function CCVHandoverModal({
       setReceiverName(ccv.salesmanName && ccv.salesmanName !== 'Unassigned' ? ccv.salesmanName : '');
       setReceiverMobile('');
     } else {
-      setReceiverType('custom');
-      setReceiverName(ccv.salesmanName && ccv.salesmanName !== 'Unassigned' ? ccv.salesmanName : '');
+      setReceiverType('staff');
+      setReceiverName('');
       setReceiverMobile('');
     }
 
     fetchStaffRoster()
       .then((list) => setStaffRoster(list))
       .catch(() => setStaffRoster([]));
-  }, [ccv, salesReps]);
+  }, [ccv, salesReps, salesmen]);
 
   if (!ccv) return null;
 
@@ -246,7 +264,7 @@ export function CCVHandoverModal({
           {receiverType === 'salesman' && (
             <div>
               <label htmlFor="handover-salesman-select" className="block text-xs font-medium text-slate-700 mb-1">
-                Select Salesman / Booker
+                Select Salesman / Booker (Master List)
               </label>
               <select
                 id="handover-salesman-select"
@@ -254,6 +272,12 @@ export function CCVHandoverModal({
                 onChange={(e) => {
                   const id = e.target.value;
                   setSelectedSalesmanId(id);
+                  const master = salesmen.find((s) => s.id === id);
+                  if (master) {
+                    setReceiverName(`${master.salesmanCode} - ${master.name}`);
+                    if (master.mobile) setReceiverMobile(master.mobile);
+                    return;
+                  }
                   const found = salesReps.find((r) => r.id === id);
                   if (found) {
                     setReceiverName(found.repName);
@@ -262,12 +286,21 @@ export function CCVHandoverModal({
                 }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                <option value="">-- Choose Salesman or edit name below --</option>
-                {salesReps.map((rep) => (
-                  <option key={rep.id} value={rep.id}>
-                    {rep.repName} ({rep.repCode}) {rep.phone ? `· ${rep.phone}` : ''}
-                  </option>
-                ))}
+                <option value="">-- Choose from Salesman Master --</option>
+                {salesmen.some((s) => s.status === 'active')
+                  ? salesmen
+                      .filter((s) => s.status === 'active')
+                      .sort((a, b) => a.salesmanCode.localeCompare(b.salesmanCode))
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.salesmanCode} - {s.name} ({s.type}){s.mobile ? ` · ${s.mobile}` : ''}
+                        </option>
+                      ))
+                  : salesReps.map((rep) => (
+                      <option key={rep.id} value={rep.id}>
+                        {rep.repCode ? `${rep.repCode} - ` : ''}{rep.repName} {rep.phone ? `· ${rep.phone}` : ''}
+                      </option>
+                    ))}
               </select>
             </div>
           )}

@@ -21,12 +21,14 @@ import {
   makeCcvLockDocId,
   validateCcvTransition,
 } from './src/lib/ccvEngine.ts';
+import { validateSalesmanSelection } from './src/lib/salesmanEngine.ts';
 import type {
   CCVDocument,
   CCVInvoiceLock,
   CCVInvoiceRef,
   CCVNotification,
   CCVPermissionKey,
+  SalesmanDocument,
 } from './src/types/erp.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -122,6 +124,7 @@ interface PersistedServerState {
     ccvInvoiceLocks?: CCVInvoiceLock[];
     ccvCounters?: Record<string, number>;
     ccvNotifications?: CCVNotification[];
+    salesmen?: SalesmanDocument[];
     lastSyncedAt?: string;
     syncedBy?: string;
   };
@@ -640,6 +643,7 @@ async function createServer() {
       ccvInvoiceLocks: Array.isArray(ds.ccvInvoiceLocks) ? ds.ccvInvoiceLocks : state.workspace.ccvInvoiceLocks || [],
       ccvCounters: state.workspace.ccvCounters || {},
       ccvNotifications: Array.isArray(ds.ccvNotifications) ? ds.ccvNotifications : state.workspace.ccvNotifications || [],
+      salesmen: Array.isArray(ds.salesmen) ? ds.salesmen : state.workspace.salesmen || [],
       lastSyncedAt: new Date().toISOString(),
       syncedBy: caller.uid,
     };
@@ -722,6 +726,7 @@ async function createServer() {
         ccvs: isMrEmployee ? [] : ws.ccvs || [],
         ccvInvoiceLocks: isMrEmployee ? [] : ws.ccvInvoiceLocks || [],
         ccvNotifications: isMrEmployee ? [] : ws.ccvNotifications || [],
+        salesmen: isMrEmployee ? [] : ws.salesmen || [],
       },
       lastSyncedAt: ws.lastSyncedAt || null,
     });
@@ -959,11 +964,29 @@ async function createServer() {
         const input = (req.body?.input || {}) as {
           ccvDate?: string;
           area?: string;
+          salesmanId?: string;
+          salesmanCode?: string;
           salesmanName?: string;
           remarks?: string;
           status?: 'Draft' | 'Generated' | 'Sent to Warehouse';
           invoices?: CCVInvoiceRef[];
         };
+        const masterSalesmen = Array.isArray(ws.salesmen) ? ws.salesmen : [];
+        let resolvedSalesmanId = input.salesmanId;
+        let resolvedSalesmanCode = input.salesmanCode;
+        let resolvedSalesmanName = String(input.salesmanName || 'Unassigned').slice(0, 100);
+        if (masterSalesmen.length > 0 && (input.salesmanId || (input.salesmanName && input.salesmanName !== 'Unassigned'))) {
+          const validSm = validateSalesmanSelection(
+            input.salesmanId || input.salesmanCode || input.salesmanName,
+            masterSalesmen,
+            { required: true, allowInactive: false, label: 'CCV Salesman' }
+          );
+          if (validSm) {
+            resolvedSalesmanId = validSm.id;
+            resolvedSalesmanCode = validSm.salesmanCode;
+            resolvedSalesmanName = validSm.name;
+          }
+        }
         const invoices = Array.isArray(input.invoices) ? input.invoices : [];
         assertNoDuplicateLockedInvoices(invoices, ws.ccvInvoiceLocks, ws.ccvs);
         const ccvDate = String(input.ccvDate || nowIso.slice(0, 10)).slice(0, 20);
@@ -993,7 +1016,9 @@ async function createServer() {
           sequence: nextSeq,
           ccvDate,
           area: String(input.area || 'All Areas').slice(0, 120),
-          salesmanName: String(input.salesmanName || 'Unassigned').slice(0, 100),
+          salesmanId: resolvedSalesmanId,
+          salesmanCode: resolvedSalesmanCode,
+          salesmanName: resolvedSalesmanName,
           remarks: input.remarks ? String(input.remarks).slice(0, 500) : undefined,
           status,
           isLocked: false,

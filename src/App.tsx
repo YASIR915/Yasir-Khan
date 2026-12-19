@@ -67,6 +67,8 @@ import { RecoveryReportsView } from './components/modules/RecoveryReportsView';
 import { MRSalarySlipView } from './components/modules/MRSalarySlipView';
 import { CCVModuleView } from './components/modules/CCVModuleView';
 import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
+import { SalesmanView } from './components/modules/SalesmanView';
+import { fetchSalesmen } from './lib/salesmanService';
 import {
   ALL_MODULES_META,
   AttendanceLog,
@@ -91,6 +93,7 @@ import {
   PurchaseOrder,
   RecoveryVoucher,
   RepLocationPing,
+  SalesmanDocument,
   SalesRep,
   SalesRepTarget,
   StockBatch,
@@ -210,6 +213,9 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   ccv_reports: 'CCV Dispatch & Stock Reports',
   ccv_unassigned: 'Unassigned Eligible Invoices',
   ccv_warehouse: 'Warehouse Picking & Notification Queue',
+  salesman_new: 'New Salesman (Auto SM Code)',
+  salesman_list: 'Salesman Master List',
+  salesman_reports: 'Salesman Reports & Migration',
 };
 
 function ErpWorkspace() {
@@ -260,6 +266,8 @@ function ErpWorkspace() {
   const [ccvs, setCcvs] = useState<CCVDocument[]>([]);
   const [ccvInvoiceLocks, setCcvInvoiceLocks] = useState<CCVInvoiceLock[]>([]);
   const [ccvNotifications, setCcvNotifications] = useState<CCVNotification[]>([]);
+  const [salesmen, setSalesmen] = useState<SalesmanDocument[]>([]);
+  const [actionBanner, setActionBanner] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [invoiceItemsById, setInvoiceItemsById] = useState<Record<string, InvoiceItem[]>>({});
   const alertedCcvNotifIdsRef = useRef<Set<string>>(new Set());
 
@@ -382,6 +390,7 @@ function ErpWorkspace() {
       setCcvs(restrictedMR ? [] : ds.ccvs || []);
       setCcvInvoiceLocks(restrictedMR ? [] : ds.ccvInvoiceLocks || []);
       setCcvNotifications(restrictedMR ? [] : ds.ccvNotifications || []);
+      setSalesmen(ds.salesmen || []);
     },
     [effectiveRole]
   );
@@ -447,6 +456,7 @@ function ErpWorkspace() {
           ccvs: ws.ccvs || [],
           ccvInvoiceLocks: ws.ccvInvoiceLocks || [],
           ccvNotifications: ws.ccvNotifications || [],
+          salesmen: ws.salesmen || [],
         };
         const remainingQueue = await getOfflineQueue();
         const patched =
@@ -521,6 +531,7 @@ function ErpWorkspace() {
         ccvList,
         ccvLockList,
         ccvNotifList,
+        salesmenList,
       ] = await Promise.all([
         fetchOrgSettings(),
         fetchCustomers(),
@@ -546,6 +557,7 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as CCVDocument[]) : fetchCCVs(),
         isRestrictedMR ? Promise.resolve([] as CCVInvoiceLock[]) : fetchCCVInvoiceLocks(),
         isRestrictedMR ? Promise.resolve([] as CCVNotification[]) : fetchCCVNotifications(),
+        isRestrictedMR ? Promise.resolve([] as SalesmanDocument[]) : fetchSalesmen(),
       ]);
       const fullDataset: ErpBackupDataset = {
         settings: cfg,
@@ -572,6 +584,7 @@ function ErpWorkspace() {
         ccvs: ccvList,
         ccvInvoiceLocks: ccvLockList,
         ccvNotifications: ccvNotifList,
+        salesmen: salesmenList,
       };
       const remainingQueue = await getOfflineQueue();
       const syncedDataset =
@@ -1695,6 +1708,24 @@ function ErpWorkspace() {
           brandName={erpName}
         >
         <main className="flex-1 p-6 max-w-[1280px] w-full mx-auto">
+          {actionBanner && (
+            <div
+              className={`mb-4 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
+                actionBanner.tone === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              <span>{actionBanner.message}</span>
+              <button
+                type="button"
+                onClick={() => setActionBanner(null)}
+                className="text-current opacity-70 hover:opacity-100 font-bold"
+              >
+                ×
+              </button>
+            </div>
+          )}
           {activeModule === 'dashboard' && (
             <DashboardView
               role={effectiveRole}
@@ -1929,6 +1960,7 @@ function ErpWorkspace() {
                 itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
                 products={products}
                 salesReps={salesReps}
+                salesmen={salesmen}
                 ccvs={ccvs}
                 ccvInvoiceLocks={ccvInvoiceLocks}
                 onNavigate={setActiveModule}
@@ -1946,11 +1978,53 @@ function ErpWorkspace() {
               currency={settings.currency}
               companies={effectiveCompanies}
               salesReps={salesReps}
+              salesmen={salesmen}
               ccvs={ccvs}
               notifications={ccvNotifications}
               onReload={loadWorkspaceData}
             />
           )}
+
+          {(activeModule === 'salesman_new' ||
+            activeModule === 'salesman_list' ||
+            activeModule === 'salesman_reports') &&
+            canAccessModule(effectiveRole, activeModule, customModules) && (
+              <SalesmanView
+                mode={
+                  activeModule === 'salesman_new'
+                    ? 'new'
+                    : activeModule === 'salesman_reports'
+                      ? 'reports'
+                      : 'list'
+                }
+                onModeChange={(nextMode) =>
+                  setActiveModule(
+                    nextMode === 'new'
+                      ? 'salesman_new'
+                      : nextMode === 'reports'
+                        ? 'salesman_reports'
+                        : 'salesman_list'
+                  )
+                }
+                profile={profile}
+                salesmen={salesmen}
+                salesReps={salesReps}
+                invoices={invoices}
+                distributionSales={distributionSales}
+                ccvs={ccvs}
+                recoveryVouchers={recoveryVouchers}
+                partyLedgerNotes={partyLedgerNotes}
+                bookerOrders={bookerOrders}
+                salarySlips={salarySlips}
+                onRefresh={loadWorkspaceData}
+                notify={(msg, tone) =>
+                  setActionBanner({
+                    tone: tone === 'error' ? 'error' : 'info',
+                    message: msg,
+                  })
+                }
+              />
+            )}
 
           {activeModule === 'profit' && (
             <ProfitView
@@ -2001,6 +2075,7 @@ function ErpWorkspace() {
               products={products}
               stockBatches={stockBatches}
               salesReps={salesReps}
+              salesmen={salesmen}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}
             />

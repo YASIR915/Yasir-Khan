@@ -24,12 +24,15 @@ import {
   InvoiceStatus,
   OrgSettings,
   Product,
+  SalesmanDocument,
   SalesRep,
   StockBatch,
   UserRole,
 } from '../../types/erp';
+import { SalesmanSelect } from '../SalesmanSelect';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } from '../../lib/rbac';
 import { resolveLockedBatchForProduct } from '../../lib/batchLock';
+import { previewNextInvoiceNumber } from '../../lib/invoiceNumberEngine';
 import {
   buildUnifiedPartyList,
   matchesPartyFilter,
@@ -62,6 +65,7 @@ interface SalesViewProps {
   products: Product[];
   stockBatches?: StockBatch[];
   salesReps?: SalesRep[];
+  salesmen?: SalesmanDocument[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
 }
@@ -99,6 +103,7 @@ export function SalesView({
   products,
   stockBatches = [],
   salesReps = [],
+  salesmen = [],
   newInvoiceTrigger = 0,
   onReload,
 }: SalesViewProps) {
@@ -149,7 +154,9 @@ export function SalesView({
   const [draftSettlementPartyId, setDraftSettlementPartyId] = useState('');
   const [ccv, setCcv] = useState('23785');
   const [bookerName, setBookerName] = useState('');
+  const [selectedBookerObj, setSelectedBookerObj] = useState<SalesmanDocument | null>(null);
   const [salesmanName, setSalesmanName] = useState('');
+  const [selectedSalesmanObj, setSelectedSalesmanObj] = useState<SalesmanDocument | null>(null);
   const [issueDate, setIssueDate] = useState(new Date().toISOString().slice(0, 10));
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
   const [whtRate, setWhtRate] = useState(0.5);
@@ -162,6 +169,7 @@ export function SalesView({
   const [inspectItems, setInspectItems] = useState<InvoiceItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
   const [assignSalesmanValue, setAssignSalesmanValue] = useState('');
+  const [assignSalesmanObj, setAssignSalesmanObj] = useState<SalesmanDocument | null>(null);
 
   // Customer Modal
   const [showCustomerModal, setShowCustomerModal] = useState(false);
@@ -187,6 +195,10 @@ export function SalesView({
   });
 
   const currency: CurrencyCode = settings.currency || 'PKR';
+  const nextInvoicePreview = useMemo(
+    () => previewNextInvoiceNumber(invoices, settings.invoicePrefix, issueDate),
+    [invoices, settings.invoicePrefix, issueDate]
+  );
   const unifiedParties = useMemo(
     () => buildUnifiedPartyList(customers, distributionSales),
     [customers, distributionSales]
@@ -315,7 +327,9 @@ export function SalesView({
     syncDraftDualFromCustomer(custId);
     setCcv(String(23785 + invoices.length));
     setBookerName('');
+    setSelectedBookerObj(null);
     setSalesmanName('');
+    setSelectedSalesmanObj(null);
     setWhtRate(0.5);
     setInvoiceStatus(rbac.canIssueOrPayInvoice(role) ? 'issued' : 'draft');
     setInvoiceNotes('');
@@ -400,14 +414,24 @@ export function SalesView({
     setErrorMsg(null);
     setStatusNotice(null);
     try {
-      const nextNum = `${40872 + invoices.length}`;
+      let assignedInvoiceNumber = nextInvoicePreview.invoiceNumber;
       const enforcedStatus: InvoiceStatus = rbac.canIssueOrPayInvoice(role) ? invoiceStatus : 'draft';
       const createdId = await createInvoiceWithItems(actor, {
-        invoiceNumber: nextNum,
+        invoiceNumber: nextInvoicePreview.invoiceNumber,
+        invoicePrefix: settings.invoicePrefix || 'INV',
+        invoiceYear: nextInvoicePreview.year,
+        invoiceSequence: nextInvoicePreview.sequence,
+        onAssignedInvoiceNumber: (num) => {
+          assignedInvoiceNumber = num;
+        },
         ccv,
         customer,
-        bookerName,
-        salesmanName,
+        bookerId: selectedBookerObj?.id,
+        bookerCode: selectedBookerObj?.salesmanCode,
+        bookerName: selectedBookerObj?.name || bookerName,
+        salesmanId: selectedSalesmanObj?.id,
+        salesmanCode: selectedSalesmanObj?.salesmanCode,
+        salesmanName: selectedSalesmanObj?.name || salesmanName,
         status: enforcedStatus,
         issueDate,
         dueDate,
@@ -431,11 +455,11 @@ export function SalesView({
         queuedOffline || (typeof navigator !== 'undefined' && !navigator.onLine)
           ? {
               tone: 'offline',
-              text: `Offline Mode: Invoice #${nextNum} saved locally on this device — will auto-sync when internet connects.`,
+              text: `Offline Mode: Invoice #${assignedInvoiceNumber} saved locally on this device — will auto-sync when internet connects.`,
             }
           : {
               tone: 'success',
-              text: `Distribution Invoice #${nextNum} saved successfully.`,
+              text: `Distribution Invoice #${assignedInvoiceNumber} saved successfully.`,
             }
       );
     } catch (err) {
@@ -448,6 +472,7 @@ export function SalesView({
   const handleOpenInspect = async (inv: Invoice) => {
     setInspectInvoice(inv);
     setAssignSalesmanValue(inv.salesmanName || '');
+    setAssignSalesmanObj(null);
     setInspectItems([]);
     setLoadingItems(true);
     try {
@@ -489,8 +514,21 @@ export function SalesView({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await assignInvoiceSalesman(actor, inspectInvoice, assignSalesmanValue.trim());
-      setInspectInvoice({ ...inspectInvoice, salesmanName: assignSalesmanValue.trim() });
+      const assignedName = assignSalesmanObj?.name || assignSalesmanValue.trim();
+      await assignInvoiceSalesman(
+        actor,
+        inspectInvoice,
+        assignedName,
+        assignSalesmanObj
+          ? { salesmanId: assignSalesmanObj.id, salesmanCode: assignSalesmanObj.salesmanCode }
+          : undefined
+      );
+      setInspectInvoice({
+        ...inspectInvoice,
+        salesmanName: assignedName,
+        salesmanId: assignSalesmanObj?.id,
+        salesmanCode: assignSalesmanObj?.salesmanCode,
+      });
       await onReload();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign Salesman.');
@@ -1004,7 +1042,30 @@ export function SalesView({
             </div>
 
             <form onSubmit={handleCreateInvoice} className="mt-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                    Invoice # <span className="text-red-600">*</span>
+                  </label>
+                  <div
+                    className="relative"
+                    title={`Mandatory • Auto-generated per year (resets to 0001 every Jan 1 — Year ${nextInvoicePreview.year})`}
+                  >
+                    <input
+                      type="text"
+                      required
+                      readOnly
+                      tabIndex={-1}
+                      value={nextInvoicePreview.invoiceNumber}
+                      className="w-full pl-2.5 pr-7 py-2 text-xs font-mono font-semibold border border-emerald-300 bg-emerald-50/50 text-emerald-950 rounded-lg cursor-not-allowed"
+                    />
+                    <Lock className="w-3.5 h-3.5 text-emerald-700 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                  <p className="text-[10px] text-emerald-700 mt-0.5 leading-tight">
+                    Auto • Year {nextInvoicePreview.year} (starts 0001)
+                  </p>
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Original Party / Customer (Sales + Approval)
@@ -1110,13 +1171,51 @@ export function SalesView({
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Booker</label>
-                  <input value={bookerName} onChange={(e) => setBookerName(e.target.value)} placeholder="Optional" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  {salesmen.length > 0 ? (
+                    <SalesmanSelect
+                      salesmen={salesmen}
+                      valueId={selectedBookerObj?.id}
+                      roleFilter="Booker"
+                      allowClear
+                      placeholder="Optional (Booker)"
+                      onChange={(s) => {
+                        setSelectedBookerObj(s);
+                        setBookerName(s ? s.name : '');
+                      }}
+                    />
+                  ) : (
+                    <select
+                      value={bookerName}
+                      onChange={(e) => setBookerName(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">-- Optional --</option>
+                      {salesmanOptions.map((rep) => (
+                        <option key={rep.value} value={rep.value}>
+                          {rep.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-800 mb-1">
                     Saleman <span className="text-red-600">*</span>
                   </label>
-                  {salesmanOptions.length > 0 ? (
+                  {salesmen.length > 0 ? (
+                    <SalesmanSelect
+                      salesmen={salesmen}
+                      valueId={selectedSalesmanObj?.id}
+                      roleFilter="Salesman"
+                      required
+                      placeholder="Select SM Code - Name..."
+                      onChange={(s) => {
+                        setSelectedSalesmanObj(s);
+                        setSalesmanName(s ? s.name : '');
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                    />
+                  ) : (
                     <select
                       required
                       value={salesmanName}
@@ -1128,23 +1227,13 @@ export function SalesView({
                         salesmanName.trim() ? 'border-slate-300' : 'border-amber-400 bg-amber-50/40'
                       }`}
                     >
-                      <option value="">-- Select Salesman (Required) --</option>
+                      <option value="">-- Add in Salesman Master first --</option>
                       {salesmanOptions.map((rep) => (
                         <option key={rep.value} value={rep.value}>
                           {rep.label}
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <input
-                      required
-                      value={salesmanName}
-                      onChange={(e) => setSalesmanName(e.target.value)}
-                      placeholder="Required — Select/Enter Salesman"
-                      className={`w-full px-3 py-2 text-sm border rounded-lg ${
-                        salesmanName.trim() ? 'border-slate-300' : 'border-amber-400 bg-amber-50/40'
-                      }`}
-                    />
                   )}
                 </div>
                 <div>
@@ -1572,7 +1661,20 @@ export function SalesView({
                   <strong>Salesman Required:</strong> This invoice cannot be issued, paid, or printed until a Salesman is selected.
                 </div>
                 <div className="flex items-center gap-2">
-                  {salesmanOptions.length > 0 ? (
+                  {salesmen.length > 0 ? (
+                    <div className="min-w-[220px]">
+                      <SalesmanSelect
+                        salesmen={salesmen}
+                        valueId={assignSalesmanObj?.id}
+                        roleFilter="Salesman"
+                        placeholder="Select SM Code - Name..."
+                        onChange={(s) => {
+                          setAssignSalesmanObj(s);
+                          setAssignSalesmanValue(s ? s.name : '');
+                        }}
+                      />
+                    </div>
+                  ) : (
                     <select
                       value={assignSalesmanValue}
                       onChange={(e) => setAssignSalesmanValue(e.target.value)}
@@ -1585,13 +1687,6 @@ export function SalesView({
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <input
-                      value={assignSalesmanValue}
-                      onChange={(e) => setAssignSalesmanValue(e.target.value)}
-                      placeholder="Enter Salesman Name"
-                      className="px-2.5 py-1.5 text-xs border border-amber-400 rounded-md bg-white"
-                    />
                   )}
                   <button
                     type="button"
@@ -1786,8 +1881,25 @@ export function SalesView({
             <form onSubmit={handleSaveCustomer} className="mt-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Party Code</label>
-                  <input maxLength={40} value={custForm.custCode} onChange={(e) => setCustForm({ ...custForm, custCode: e.target.value })} placeholder="3945" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Party Code {editingCustomer ? '(Locked)' : ''}
+                  </label>
+                  <input
+                    maxLength={40}
+                    readOnly={Boolean(editingCustomer)}
+                    disabled={Boolean(editingCustomer)}
+                    value={custForm.custCode}
+                    onChange={(e) => {
+                      if (editingCustomer) return;
+                      setCustForm({ ...custForm, custCode: e.target.value });
+                    }}
+                    placeholder="3945"
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
+                      editingCustomer
+                        ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                        : 'border-slate-300'
+                    }`}
+                  />
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Party / Pharmacy Name</label>

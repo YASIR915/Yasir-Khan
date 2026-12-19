@@ -35,7 +35,26 @@ export type ModuleId =
   | 'ccv_handed_over'
   | 'ccv_reports'
   | 'ccv_unassigned'
-  | 'ccv_warehouse';
+  | 'ccv_warehouse'
+  | 'salesman_new'
+  | 'salesman_list'
+  | 'salesman_reports';
+
+export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
+export type SalesmanStatus = 'active' | 'inactive';
+
+export type SalesmanPermissionKey =
+  | 'salesman_view'
+  | 'salesman_create'
+  | 'salesman_edit'
+  | 'salesman_deactivate';
+
+export const ALL_SALESMAN_PERMISSIONS_META: Array<{ key: SalesmanPermissionKey; label: string; description: string }> = [
+  { key: 'salesman_view', label: 'Salesman View', description: 'View Salesman master list, profiles, and reports' },
+  { key: 'salesman_create', label: 'Salesman Create', description: 'Create new salesman master records with auto SM code' },
+  { key: 'salesman_edit', label: 'Salesman Edit', description: 'Edit salesman details (SM code remains strictly locked)' },
+  { key: 'salesman_deactivate', label: 'Salesman Deactivate', description: 'Mark salesman Active or Inactive without deleting history' },
+];
 
 export type CCVMenuLabel = 'CCV' | 'Summary' | 'DC';
 
@@ -77,6 +96,9 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_handed_over', label: 'CCV Handed Over', category: 'Operations' },
   { id: 'ccv_unassigned', label: 'Unassigned Invoices (CCV)', category: 'Operations' },
   { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
+  { id: 'salesman_new', label: 'New Salesman', category: 'Operations' },
+  { id: 'salesman_list', label: 'Salesman List', category: 'Operations' },
+  { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },
   { id: 'investments', label: 'Investments & Doctors', category: 'Operations' },
   { id: 'cashbook', label: 'Cash Book Ledger', category: 'Operations' },
   { id: 'profit', label: 'Profit & Loss (Bonus Net Cost)', category: 'Operations' },
@@ -164,6 +186,7 @@ export interface UserProfile {
   status: UserStatus;
   allowedModules?: ModuleId[];
   ccvPermissions?: CCVPermissionKey[];
+  salesmanPermissions?: SalesmanPermissionKey[];
   avatarUrl?: string;
   inviteId?: string;
   createdAt?: unknown;
@@ -185,6 +208,7 @@ export interface RoleInvite {
   jobTitle: string;
   allowedModules?: ModuleId[];
   ccvPermissions?: CCVPermissionKey[];
+  salesmanPermissions?: SalesmanPermissionKey[];
   status: 'pending' | 'accepted' | 'revoked';
   createdBy: string;
   createdAt?: unknown;
@@ -265,6 +289,8 @@ export interface Invoice {
   id: string;
   orgId: typeof ORG_ID;
   invoiceNumber: string;
+  invoiceYear?: number;
+  invoiceSequence?: number;
   ccv?: string;
   customerId: string;
   partyCode?: string;
@@ -276,7 +302,11 @@ export interface Invoice {
   licenseExpiry?: string;
   form9No?: string;
   form9Expiry?: string;
+  bookerId?: string;
+  bookerCode?: string;
   bookerName?: string;
+  salesmanId?: string;
+  salesmanCode?: string;
   salesmanName?: string;
   status: InvoiceStatus;
   issueDate: string;
@@ -967,6 +997,8 @@ export interface CCVDocument {
   sequence: number;
   ccvDate: string;
   area: string;
+  salesmanId?: string;
+  salesmanCode?: string;
   salesmanName: string;
   remarks?: string;
   status: CCVStatus;
@@ -1033,4 +1065,42 @@ export interface CCVNotification {
   updatedAt?: unknown;
 }
 
+export interface SalesmanDocument {
+  id: string;
+  orgId: typeof ORG_ID;
+  salesmanCode: string;
+  sequence: number;
+  name: string;
+  mobile: string;
+  cnic?: string;
+  address?: string;
+  areaRoute?: string;
+  joiningDate: string;
+  type: SalesmanType;
+  status: SalesmanStatus;
+  remarks?: string;
+  legacyRepId?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
 
+export interface SalesmanCodeLock {
+  id: string;
+  orgId: typeof ORG_ID;
+  salesmanCode: string;
+  salesmanId: string;
+  lockedByUid: string;
+  createdAt?: unknown;
+}
+
+export interface ErpCounter {
+  id: string;
+  orgId: typeof ORG_ID;
+  counterKey: string;
+  prefix: string;
+  lastSequence: number;
+  updatedBy: string;
+  updatedAt?: unknown;
+}

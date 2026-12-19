@@ -294,6 +294,8 @@ export type OfflineOutboxAction =
       payload: {
         clientDocId: string;
         invoiceNumber: string;
+        invoiceYear?: number;
+        invoiceSequence?: number;
         ccv?: string;
         customerId: string;
         customerName: string;
@@ -305,7 +307,11 @@ export type OfflineOutboxAction =
         licenseExpiry?: string;
         form9No?: string;
         form9Expiry?: string;
+        bookerId?: string;
+        bookerCode?: string;
         bookerName?: string;
+        salesmanId?: string;
+        salesmanCode?: string;
         salesmanName: string;
         status: InvoiceStatus;
         issueDate: string;
@@ -1277,6 +1283,8 @@ export function applyOutboxOverlayToDataset(
           id: p.clientDocId,
           orgId: patched.settings.orgId,
           invoiceNumber: p.invoiceNumber,
+          invoiceYear: p.invoiceYear,
+          invoiceSequence: p.invoiceSequence,
           ccv: p.ccv,
           customerId: p.customerId,
           partyCode: p.partyCode,
@@ -1288,7 +1296,11 @@ export function applyOutboxOverlayToDataset(
           licenseExpiry: p.licenseExpiry,
           form9No: p.form9No,
           form9Expiry: p.form9Expiry,
+          bookerId: p.bookerId,
+          bookerCode: p.bookerCode,
           bookerName: p.bookerName,
+          salesmanId: p.salesmanId,
+          salesmanCode: p.salesmanCode,
           salesmanName: p.salesmanName,
           status: p.status,
           issueDate: p.issueDate,

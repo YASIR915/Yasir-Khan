@@ -85,7 +85,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'department', 'jobTitle', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'role', 'department', 'jobTitle', 'status', 'allowedModules', 'ccvPermissions', 'avatarUrl', 'inviteId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'department', 'jobTitle', 'status', 'allowedModules', 'ccvPermissions', 'salesmanPermissions', 'avatarUrl', 'inviteId', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.role in ['admin', 'manager', 'employee']
@@ -94,6 +94,7 @@ service cloud.firestore {
         && data.status in ['active', 'suspended']
         && (!('allowedModules' in data) || isStringList(data.allowedModules, 40))
         && (!('ccvPermissions' in data) || isStringList(data.ccvPermissions, 15))
+        && (!('salesmanPermissions' in data) || isStringList(data.salesmanPermissions, 10))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
         && (!('inviteId' in data) || (data.inviteId is string && isValidId(data.inviteId)))
         && data.createdAt is timestamp
@@ -111,13 +112,14 @@ service cloud.firestore {
 
     function isValidRoleInvite(data) {
       return data.keys().hasAll(['email', 'assignedRole', 'department', 'jobTitle', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'assignedRole', 'department', 'jobTitle', 'allowedModules', 'ccvPermissions', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'assignedRole', 'department', 'jobTitle', 'allowedModules', 'ccvPermissions', 'salesmanPermissions', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.assignedRole in ['admin', 'manager', 'employee']
         && data.department is string && data.department.size() >= 1 && data.department.size() <= 60
         && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 80
         && (!('allowedModules' in data) || isStringList(data.allowedModules, 40))
         && (!('ccvPermissions' in data) || isStringList(data.ccvPermissions, 15))
+        && (!('salesmanPermissions' in data) || isStringList(data.salesmanPermissions, 10))
         && data.status in ['pending', 'accepted', 'revoked']
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -197,9 +199,11 @@ service cloud.firestore {
 
     function isValidInvoice(data) {
       return data.keys().hasAll(['orgId', 'invoiceNumber', 'customerId', 'customerName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'invoiceNumber', 'ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerName', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 32
+        && (!('invoiceYear' in data) || (data.invoiceYear is number && data.invoiceYear >= 2000 && data.invoiceYear <= 2100))
+        && (!('invoiceSequence' in data) || (data.invoiceSequence is number && data.invoiceSequence >= 1))
         && (!('ccv' in data) || (data.ccv is string && data.ccv.size() <= 40))
         && isValidId(data.customerId)
         && (!('partyCode' in data) || (data.partyCode is string && data.partyCode.size() <= 40))
@@ -211,7 +215,11 @@ service cloud.firestore {
         && (!('licenseExpiry' in data) || (data.licenseExpiry is string && data.licenseExpiry.size() <= 20))
         && (!('form9No' in data) || (data.form9No is string && data.form9No.size() <= 60))
         && (!('form9Expiry' in data) || (data.form9Expiry is string && data.form9Expiry.size() <= 20))
+        && (!('bookerId' in data) || (data.bookerId is string && data.bookerId.size() <= 128))
+        && (!('bookerCode' in data) || (data.bookerCode is string && data.bookerCode.size() <= 40))
         && (!('bookerName' in data) || (data.bookerName is string && data.bookerName.size() <= 100))
+        && (!('salesmanId' in data) || (data.salesmanId is string && data.salesmanId.size() <= 128))
+        && (!('salesmanCode' in data) || (data.salesmanCode is string && data.salesmanCode.size() <= 40))
         && (!('salesmanName' in data) || (data.salesmanName is string && data.salesmanName.size() <= 100))
         && data.status in ['draft', 'issued', 'paid', 'overdue', 'void']
         && data.issueDate is string && data.issueDate.size() >= 4 && data.issueDate.size() <= 20
@@ -777,13 +785,15 @@ service cloud.firestore {
 
     function isValidCCVDocument(data) {
       return data.keys().hasAll(['orgId', 'ccvNumber', 'year', 'sequence', 'ccvDate', 'area', 'salesmanName', 'status', 'isLocked', 'invoices', 'invoiceCount', 'totalAmount', 'totalUnits', 'totalBonus', 'auditTrail', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'ccvNumber', 'year', 'sequence', 'ccvDate', 'area', 'salesmanName', 'remarks', 'status', 'isLocked', 'invoices', 'invoiceCount', 'totalAmount', 'totalUnits', 'totalBonus', 'handover', 'sentToWarehouseAt', 'deliveredToWarehouseAt', 'seenByWarehouseAt', 'receivedAt', 'pickingStartedAt', 'readyAt', 'cancelledAt', 'cancelledBy', 'cancellationReason', 'reopenedAt', 'reopenedBy', 'reopenReason', 'auditTrail', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'ccvNumber', 'year', 'sequence', 'ccvDate', 'area', 'salesmanId', 'salesmanCode', 'salesmanName', 'remarks', 'status', 'isLocked', 'invoices', 'invoiceCount', 'totalAmount', 'totalUnits', 'totalBonus', 'handover', 'sentToWarehouseAt', 'deliveredToWarehouseAt', 'seenByWarehouseAt', 'receivedAt', 'pickingStartedAt', 'readyAt', 'cancelledAt', 'cancelledBy', 'cancellationReason', 'reopenedAt', 'reopenedBy', 'reopenReason', 'auditTrail', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.ccvNumber is string && data.ccvNumber.size() >= 6 && data.ccvNumber.size() <= 32
         && data.year is number && data.year >= 2000 && data.year <= 2100
         && data.sequence is number && data.sequence >= 1
         && data.ccvDate is string && data.ccvDate.size() >= 4 && data.ccvDate.size() <= 20
         && data.area is string && data.area.size() <= 120
+        && (!('salesmanId' in data) || (data.salesmanId is string && data.salesmanId.size() <= 128))
+        && (!('salesmanCode' in data) || (data.salesmanCode is string && data.salesmanCode.size() <= 40))
         && data.salesmanName is string && data.salesmanName.size() <= 100
         && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
         && data.status in ['Draft', 'Generated', 'Sent to Warehouse', 'Received', 'Picking', 'Ready', 'Handed Over', 'Cancelled']
@@ -862,6 +872,73 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function hasSalesmanPerm(perm) {
+      return isAdmin() || (
+        isManagerOrAdmin()
+        && hasUserDoc()
+        && (
+          (!('salesmanPermissions' in getUserDoc()) || getUserDoc().salesmanPermissions.size() == 0)
+            ? (perm in ['salesman_view', 'salesman_create', 'salesman_edit', 'salesman_deactivate'])
+            : (perm in getUserDoc().salesmanPermissions)
+        )
+      );
+    }
+
+    function isValidSalesman(data) {
+      return data.keys().hasAll(['orgId', 'salesmanCode', 'sequence', 'name', 'mobile', 'joiningDate', 'type', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'salesmanCode', 'sequence', 'name', 'mobile', 'cnic', 'address', 'areaRoute', 'joiningDate', 'type', 'status', 'remarks', 'legacyRepId', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.salesmanCode is string && data.salesmanCode.size() >= 4 && data.salesmanCode.size() <= 20 && data.salesmanCode.matches('^SM-[0-9]{4,}$')
+        && data.sequence is number && data.sequence >= 1
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.mobile is string && data.mobile.size() >= 1 && data.mobile.size() <= 40
+        && (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 30))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('areaRoute' in data) || (data.areaRoute is string && data.areaRoute.size() <= 120))
+        && data.joiningDate is string && data.joiningDate.size() >= 4 && data.joiningDate.size() <= 20
+        && data.type in ['Salesman', 'Booker', 'Both']
+        && data.status in ['active', 'inactive']
+        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
+        && (!('legacyRepId' in data) || (data.legacyRepId is string && data.legacyRepId.size() <= 128))
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesmanCodeLock(data) {
+      return data.keys().hasAll(['orgId', 'salesmanCode', 'salesmanId', 'lockedByUid', 'createdAt'])
+        && data.keys().hasOnly(['orgId', 'salesmanCode', 'salesmanId', 'lockedByUid', 'createdAt'])
+        && isOrgData(data)
+        && data.salesmanCode is string && data.salesmanCode.size() >= 4 && data.salesmanCode.size() <= 20 && data.salesmanCode.matches('^SM-[0-9]{4,}$')
+        && isValidId(data.salesmanId)
+        && isValidId(data.lockedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidErpCounter(data) {
+      return data.keys().hasAll(['orgId', 'counterKey', 'prefix', 'lastSequence', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'counterKey', 'prefix', 'lastSequence', 'updatedBy', 'updatedAt'])
+        && isOrgData(data)
+        && data.counterKey is string && data.counterKey.size() >= 1 && data.counterKey.size() <= 40
+        && data.prefix is string && data.prefix.size() >= 1 && data.prefix.size() <= 16
+        && data.lastSequence is number && data.lastSequence >= 1
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceCodeLock(data) {
+      return data.keys().hasAll(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'invoiceId', 'lockedByUid', 'createdAt'])
+        && data.keys().hasOnly(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'invoiceId', 'lockedByUid', 'createdAt'])
+        && isOrgData(data)
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 7 && data.invoiceNumber.size() <= 32 && data.invoiceNumber.matches('^[A-Z0-9]{2,10}-[0-9]{4}-[0-9]{4,}$')
+        && data.invoiceYear is number && data.invoiceYear >= 2000 && data.invoiceYear <= 2100
+        && data.invoiceSequence is number && data.invoiceSequence >= 1
+        && isValidId(data.invoiceId)
+        && isValidId(data.lockedByUid)
+        && data.createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -907,6 +984,10 @@ service cloud.firestore {
                   (!('ccvPermissions' in get(/databases/$(database)/documents/roleInvites/$(incoming().inviteId)).data) && !('ccvPermissions' in incoming())) ||
                   ('ccvPermissions' in get(/databases/$(database)/documents/roleInvites/$(incoming().inviteId)).data && incoming().ccvPermissions == get(/databases/$(database)/documents/roleInvites/$(incoming().inviteId)).data.ccvPermissions)
                 )
+                && (
+                  (!('salesmanPermissions' in get(/databases/$(database)/documents/roleInvites/$(incoming().inviteId)).data) && !('salesmanPermissions' in incoming())) ||
+                  ('salesmanPermissions' in get(/databases/$(database)/documents/roleInvites/$(incoming().inviteId)).data && incoming().salesmanPermissions == get(/databases/$(database)/documents/roleInvites/$(incoming().inviteId)).data.salesmanPermissions)
+                )
               )
             )
           )
@@ -921,7 +1002,7 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'jobTitle', 'status', 'allowedModules', 'ccvPermissions', 'avatarUrl', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'jobTitle', 'status', 'allowedModules', 'ccvPermissions', 'salesmanPermissions', 'avatarUrl', 'updatedAt'])
           ) ||
           (
             isOwner(userId)
@@ -975,7 +1056,7 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['assignedRole', 'department', 'jobTitle', 'allowedModules', 'ccvPermissions', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['assignedRole', 'department', 'jobTitle', 'allowedModules', 'ccvPermissions', 'salesmanPermissions', 'status', 'updatedAt'])
           ) ||
           (
             ('email' in request.auth.token)
@@ -1005,7 +1086,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['custCode', 'name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(customerId);
     }
 
@@ -1048,7 +1129,7 @@ service cloud.firestore {
         && (
           (
             isManagerOrAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'updatedAt'])
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
@@ -1082,7 +1163,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerName', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'approvedBy', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'approvedBy', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(invoiceId);
 
       match /items/{itemId} {
@@ -1411,7 +1492,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['repCode', 'repName', 'email', 'phone', 'companies', 'areas', 'weeklySchedule', 'productGroupName', 'assignedGroups', 'allItems', 'selectedProdCodes', 'dailyEmailTime', 'autoEmailEnabled', 'lastEmailSentDate', 'homeLat', 'homeLng', 'homeRadiusMeters', 'homeLabel', 'status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['repName', 'email', 'phone', 'companies', 'areas', 'weeklySchedule', 'productGroupName', 'assignedGroups', 'allItems', 'selectedProdCodes', 'dailyEmailTime', 'autoEmailEnabled', 'lastEmailSentDate', 'homeLat', 'homeLng', 'homeRadiusMeters', 'homeLabel', 'status', 'updatedAt']);
       allow delete: if isManagerOrAdmin() && isValidId(repId);
     }
 
@@ -1741,6 +1822,102 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Strict Salesman & Booker Master (Immutable SM-0001 Code, Soft-Deactivate Only)
+    match /salesmen/{salesmanId} {
+      allow get: if isActiveStaff() && isValidId(salesmanId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if hasSalesmanPerm('salesman_create')
+        && isValidId(salesmanId)
+        && isValidSalesman(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/salesmanCodeLocks/$(incoming().salesmanCode));
+      allow update: if isManagerOrAdmin()
+        && isValidId(salesmanId)
+        && isValidSalesman(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().salesmanCode == existing().salesmanCode
+        && incoming().sequence == existing().sequence
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            hasSalesmanPerm('salesman_edit')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'cnic', 'address', 'areaRoute', 'joiningDate', 'type', 'remarks', 'legacyRepId', 'updatedAt'])
+          ) ||
+          (
+            hasSalesmanPerm('salesman_deactivate')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            hasSalesmanPerm('salesman_edit')
+            && hasSalesmanPerm('salesman_deactivate')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'cnic', 'address', 'areaRoute', 'joiningDate', 'type', 'status', 'remarks', 'legacyRepId', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Permanent Unique Salesman Code Locks (Codes are Never Reused)
+    match /salesmanCodeLocks/{lockId} {
+      allow get: if isActiveStaff() && isValidId(lockId);
+      allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create: if hasSalesmanPerm('salesman_create')
+        && isValidId(lockId)
+        && isValidSalesmanCodeLock(incoming())
+        && lockId == incoming().salesmanCode
+        && incoming().lockedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/salesmanCodeLocks/$(lockId));
+      allow update, delete: if false;
+    }
+
+    // Permanent Unique Invoice Number Locks (Never Reused Across Deletes/Voids)
+    match /invoiceCodeLocks/{lockId} {
+      allow get: if isAdmin() && isValidId(lockId);
+      allow list: if isAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create: if isAdmin()
+        && isValidId(lockId)
+        && isValidInvoiceCodeLock(incoming())
+        && lockId == incoming().invoiceNumber
+        && incoming().lockedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/invoiceCodeLocks/$(lockId));
+      allow update, delete: if false;
+    }
+
+    // Concurrency-Safe Monotonic ERP Auto-Code Counters (SM-0001 & Annual Invoice INV-YYYY-0001)
+    match /erpCounters/{counterId} {
+      allow get: if isManagerOrAdmin() && isValidId(counterId);
+      allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create: if isValidId(counterId)
+        && isValidErpCounter(incoming())
+        && incoming().counterKey == counterId
+        && incoming().lastSequence == 1
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          (counterId == 'salesman' && hasSalesmanPerm('salesman_create')) ||
+          (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
+        );
+      allow update: if isValidId(counterId)
+        && isValidErpCounter(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().counterKey == existing().counterKey
+        && incoming().prefix == existing().prefix
+        && incoming().lastSequence == existing().lastSequence + 1
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          (counterId == 'salesman' && hasSalesmanPerm('salesman_create')) ||
+          (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
+        );
       allow delete: if false;
     }
   }

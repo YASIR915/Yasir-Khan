@@ -36,6 +36,19 @@ const MODULE_RICH_META: Record<
   ModuleId,
   { subtitle: string; keywords: string[]; categoryOverride?: FeatureSearchCategory }
 > = {
+  salesman_new: {
+    subtitle: 'Create a new Salesman or Booker with strict auto-generated SM-0001 code',
+    keywords: ['salesman', 'new salesman', 'booker', 'sm code', 'auto code', 'salesman master', 'm1'],
+  },
+  salesman_list: {
+    subtitle: 'Search, filter, edit, deactivate & export Salesman Master records (Excel/PDF)',
+    keywords: ['salesman list', 'salesmen', 'booker list', 'deactivate salesman', 'export salesman', 'm2'],
+  },
+  salesman_reports: {
+    subtitle: 'Salesman summary reports & unmatched legacy names migration scanner',
+    keywords: ['salesman reports', 'salesman migration', 'unmatched names', 'legacy salesman', 'm3'],
+    categoryOverride: 'Reports',
+  },
   sales: {
     subtitle: 'Create, issue, print & manage distribution sale invoices and parties',
     keywords: [

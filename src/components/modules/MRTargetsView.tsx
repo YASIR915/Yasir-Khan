@@ -1081,13 +1081,24 @@ export function MRTargetsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Short Code</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Short Code {editingRep ? '(Locked)' : ''}
+                  </label>
                   <input
                     required
+                    readOnly={Boolean(editingRep)}
+                    disabled={Boolean(editingRep)}
                     value={repForm.repCode}
-                    onChange={(e) => setRepForm({ ...repForm, repCode: e.target.value.toUpperCase() })}
+                    onChange={(e) => {
+                      if (editingRep) return;
+                      setRepForm({ ...repForm, repCode: e.target.value.toUpperCase() });
+                    }}
                     placeholder="MR-01"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
+                      editingRep
+                        ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                        : 'border-slate-300'
+                    }`}
                   />
                 </div>
                 <div>

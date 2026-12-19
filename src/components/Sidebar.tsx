@@ -108,6 +108,12 @@ const CCV_MODULE_SET = new Set<ModuleId>([
   'ccv_warehouse',
 ]);
 
+const SALESMAN_MODULE_SET = new Set<ModuleId>([
+  'salesman_new',
+  'salesman_list',
+  'salesman_reports',
+]);
+
 export function Sidebar({
   activeModule,
   onSelectModule,
@@ -127,12 +133,22 @@ export function Sidebar({
 }: SidebarProps) {
   const { profile, effectiveRole, simulatedRole, setSimulatedRole, logout } = useAuth();
   const [ccvOpen, setCcvOpen] = useState(true);
+  const [salesmanOpen, setSalesmanOpen] = useState(true);
 
   useEffect(() => {
     if (CCV_MODULE_SET.has(activeModule)) {
       setCcvOpen(true);
     }
+    if (SALESMAN_MODULE_SET.has(activeModule)) {
+      setSalesmanOpen(true);
+    }
   }, [activeModule]);
+
+  const salesmanItems: Array<{ id: ModuleId; label: string; icon: typeof Users }> = [
+    { id: 'salesman_new', label: 'New Salesman', icon: UserCheck },
+    { id: 'salesman_list', label: 'Salesman List', icon: Users },
+    { id: 'salesman_reports', label: 'Salesman Reports', icon: BarChart3 },
+  ];
 
   const ccvItems: Array<{ id: ModuleId; label: string; icon: typeof FilePlus2 }> = [
     { id: 'ccv_new', label: `New ${ccvLabel}`, icon: FilePlus2 },
@@ -146,6 +162,7 @@ export function Sidebar({
 
   const customModules = profile?.role !== 'admin' ? profile?.allowedModules : undefined;
   const visibleItems = NAV_ITEMS.filter((item) => canAccessModule(effectiveRole, item.id, customModules));
+  const visibleSalesmanItems = salesmanItems.filter((item) => canAccessModule(effectiveRole, item.id, customModules));
   const visibleCcvItems = ccvItems.filter((item) => canAccessModule(effectiveRole, item.id, customModules));
   const opsItems = visibleItems.filter((i) => i.group === 'Operations');
   const govItems = visibleItems.filter((i) => i.group === 'Governance');
@@ -219,6 +236,46 @@ export function Sidebar({
             })}
           </div>
         </div>
+
+        {visibleSalesmanItems.length > 0 && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setSalesmanOpen((v) => !v)}
+              aria-expanded={salesmanOpen}
+              className="w-full px-2.5 mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900"
+            >
+              <span>Salesman</span>
+              {salesmanOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </button>
+            {salesmanOpen && (
+              <div className="space-y-1">
+                {visibleSalesmanItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeModule === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectModule(item.id);
+                        onCloseMobile();
+                      }}
+                      className={`w-full flex items-center gap-3 px-2.5 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-slate-900 text-white font-medium'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {visibleCcvItems.length > 0 && (
           <div>

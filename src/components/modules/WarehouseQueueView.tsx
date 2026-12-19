@@ -19,6 +19,7 @@ import {
   CCVPermissionKey,
   CCVStatus,
   CurrencyCode,
+  SalesmanDocument,
   SalesRep,
   UserRole,
 } from '../../types/erp';
@@ -38,6 +39,7 @@ interface WarehouseQueueViewProps {
   currency: CurrencyCode;
   companies: string[];
   salesReps: SalesRep[];
+  salesmen?: SalesmanDocument[];
   ccvs: CCVDocument[];
   notifications: CCVNotification[];
   onReload: () => Promise<void>;
@@ -75,6 +77,7 @@ export function WarehouseQueueView({
   currency,
   companies,
   salesReps,
+  salesmen = [],
   ccvs,
   notifications,
   onReload,
@@ -507,6 +510,7 @@ export function WarehouseQueueView({
         ccv={handoverTarget}
         actor={actor}
         salesReps={salesReps}
+        salesmen={salesmen}
         ccvLabel={ccvLabel}
         ccvPermissions={ccvPermissions}
         onClose={() => setHandoverTarget(null)}

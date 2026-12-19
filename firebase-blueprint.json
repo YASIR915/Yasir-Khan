@@ -137,6 +137,8 @@
       "properties": {
         "orgId": { "type": "string", "enum": ["atlas-hq"] },
         "invoiceNumber": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "invoiceYear": { "type": "integer" },
+        "invoiceSequence": { "type": "integer" },
         "ccv": { "type": "string", "maxLength": 40 },
         "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partyCode": { "type": "string", "maxLength": 40 },
@@ -148,7 +150,11 @@
         "licenseExpiry": { "type": "string", "maxLength": 20 },
         "form9No": { "type": "string", "maxLength": 60 },
         "form9Expiry": { "type": "string", "maxLength": 20 },
+        "bookerId": { "type": "string", "maxLength": 128 },
+        "bookerCode": { "type": "string", "maxLength": 40 },
         "bookerName": { "type": "string", "maxLength": 100 },
+        "salesmanId": { "type": "string", "maxLength": 128 },
+        "salesmanCode": { "type": "string", "maxLength": 40 },
         "salesmanName": { "type": "string", "maxLength": 100 },
         "status": { "type": "string", "enum": ["draft", "issued", "paid", "overdue", "void"] },
         "issueDate": { "type": "string", "maxLength": 20 },
@@ -832,6 +838,73 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "ccvId", "ccvNumber", "area", "salesmanName", "invoiceCount", "totalAmount", "message", "status", "sentAt", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Salesman": {
+      "title": "Salesman",
+      "description": "Strict Salesman/Booker master record with immutable auto-generated SM-0001 code and soft-deactivate lifecycle.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "salesmanCode": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^SM-[0-9]{4,}$" },
+        "sequence": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "mobile": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "cnic": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "areaRoute": { "type": "string", "maxLength": 120 },
+        "joiningDate": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["Salesman", "Booker", "Both"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "legacyRepId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "salesmanCode", "sequence", "name", "mobile", "joiningDate", "type", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "SalesmanCodeLock": {
+      "title": "SalesmanCodeLock",
+      "description": "Unique immutable lock document ensuring salesman codes are never duplicated or reused.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "salesmanCode": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "salesmanId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lockedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "salesmanCode", "salesmanId", "lockedByUid", "createdAt"]
+    },
+    "ErpCounter": {
+      "title": "ErpCounter",
+      "description": "Concurrency-safe global monotonic sequence counter for ERP auto codes (e.g. SM-0001).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "counterKey": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "prefix": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "lastSequence": { "type": "integer" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "counterKey", "prefix", "lastSequence", "updatedBy", "updatedAt"]
+    },
+    "InvoiceCodeLock": {
+      "title": "InvoiceCodeLock",
+      "description": "Permanent uniqueness lock preventing invoice number duplication or reuse across deletes/voids.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "invoiceNumber": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "invoiceYear": { "type": "integer" },
+        "invoiceSequence": { "type": "integer" },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lockedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "invoiceNumber", "invoiceYear", "invoiceSequence", "invoiceId", "lockedByUid", "createdAt"]
     }
   },
   "firestore": {
@@ -958,6 +1031,22 @@
     "/ccvNotifications/{notifId}": {
       "schema": { "$ref": "#/entities/CCVNotification" },
       "description": "Warehouse notifications with sent, delivered, and seen audit timestamps."
+    },
+    "/salesmen/{salesmanId}": {
+      "schema": { "$ref": "#/entities/Salesman" },
+      "description": "Salesman and Booker master directory with immutable auto-generated SM codes."
+    },
+    "/salesmanCodeLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/SalesmanCodeLock" },
+      "description": "Unique permanent locks preventing salesman code duplication or reuse."
+    },
+    "/invoiceCodeLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/InvoiceCodeLock" },
+      "description": "Permanent unique locks guaranteeing annual invoice numbers are never duplicated or reused."
+    },
+    "/erpCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/ErpCounter" },
+      "description": "Atomic sequence counters for ERP auto-generated codes (SM-0001 and annual invoice_YYYY)."
     }
   }
 }

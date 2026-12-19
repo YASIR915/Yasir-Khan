@@ -1,4 +1,4 @@
-import type { CCVPermissionKey, CurrencyCode, ModuleId, UserRole } from '../types/erp.ts';
+import type { CCVPermissionKey, CurrencyCode, ModuleId, SalesmanPermissionKey, UserRole } from '../types/erp.ts';
 
 export interface RoleMeta {
   label: string;
@@ -62,6 +62,7 @@ export const PERMISSION_MATRIX: PermissionMatrixRow[] = [
   { capability: 'Manage Staff Usernames, Passwords & Modules', module: 'Team & Access', admin: true, manager: false, employee: false },
   { capability: 'CCV Create / Edit / Cancel / Print / Handover / Warehouse', module: 'CCV & Warehouse', admin: true, manager: true, employee: false },
   { capability: 'CCV Reopen Locked Handover (Mandatory Reason)', module: 'CCV & Warehouse', admin: true, manager: false, employee: false },
+  { capability: 'Salesman Master (Create, Edit, Deactivate, View)', module: 'Salesman', admin: true, manager: true, employee: false },
   { capability: 'Modify ERP Name, Org Settings & Delete Records', module: 'System', admin: true, manager: false, employee: false },
 ];
 
@@ -115,6 +116,9 @@ export function canAccessModule(
     case 'ccv_reports':
     case 'ccv_unassigned':
     case 'ccv_warehouse':
+    case 'salesman_new':
+    case 'salesman_list':
+    case 'salesman_reports':
     case 'booker':
     case 'mr_sales':
     case 'inventory':
@@ -157,6 +161,26 @@ export function hasCcvPermission(
   return DEFAULT_MANAGER_CCV_PERMISSIONS.includes(permission);
 }
 
+export const DEFAULT_MANAGER_SALESMAN_PERMISSIONS: ReadonlyArray<SalesmanPermissionKey> = [
+  'salesman_view',
+  'salesman_create',
+  'salesman_edit',
+  'salesman_deactivate',
+];
+
+export function hasSalesmanPermission(
+  role: UserRole,
+  permission: SalesmanPermissionKey,
+  customSalesmanPermissions?: SalesmanPermissionKey[]
+): boolean {
+  if (role === 'admin') return true;
+  if (role === 'employee') return false;
+  if (Array.isArray(customSalesmanPermissions) && customSalesmanPermissions.length > 0) {
+    return customSalesmanPermissions.includes(permission);
+  }
+  return DEFAULT_MANAGER_SALESMAN_PERMISSIONS.includes(permission);
+}
+
 export const rbac = {
   isAdmin: (role: UserRole) => role === 'admin',
   isManagerOrAdmin: (role: UserRole) => role === 'admin' || role === 'manager',
@@ -190,6 +214,7 @@ export const rbac = {
   canManageSalarySlips: (role: UserRole) => role === 'admin' || role === 'manager',
   canApproveOrPaySalary: (role: UserRole) => role === 'admin',
   hasCcvPermission,
+  hasSalesmanPermission,
 };
 
 const CURRENCY_LOCALE: Record<CurrencyCode, { locale: string; symbol: string }> = {

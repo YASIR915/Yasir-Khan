@@ -36,9 +36,11 @@ import {
   ItemNetRate,
   ModuleId,
   Product,
+  SalesmanDocument,
   SalesRep,
   UserRole,
 } from '../../types/erp';
+import { SalesmanSelect } from '../SalesmanSelect';
 import { ActorContext } from '../../lib/erpService';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -84,6 +86,7 @@ interface CCVModuleViewProps {
   itemRates: ItemNetRate[];
   products: Product[];
   salesReps: SalesRep[];
+  salesmen?: SalesmanDocument[];
   ccvs: CCVDocument[];
   ccvInvoiceLocks: CCVInvoiceLock[];
   onNavigate: (mod: ModuleId) => void;
@@ -135,6 +138,7 @@ export function CCVModuleView({
   itemRates,
   products,
   salesReps,
+  salesmen = [],
   ccvs,
   ccvInvoiceLocks,
   onNavigate,
@@ -180,6 +184,7 @@ export function CCVModuleView({
   const [ccvDate, setCcvDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [ccvArea, setCcvArea] = useState('');
   const [ccvSalesman, setCcvSalesman] = useState('');
+  const [ccvSalesmanObj, setCcvSalesmanObj] = useState<SalesmanDocument | null>(null);
   const [ccvRemarks, setCcvRemarks] = useState('');
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [savingCcv, setSavingCcv] = useState(false);
@@ -458,7 +463,9 @@ export function CCVModuleView({
         const res = await updateCCVDetails(actor, editingCcv, {
           ccvDate,
           area: ccvArea.trim() || 'All Areas',
-          salesmanName: ccvSalesman.trim() || 'Unassigned',
+          salesmanId: ccvSalesmanObj?.id,
+          salesmanCode: ccvSalesmanObj?.salesmanCode,
+          salesmanName: ccvSalesmanObj?.name || ccvSalesman.trim() || 'Unassigned',
           remarks: ccvRemarks.trim() || undefined,
           status: targetStatus,
           invoices: selectedInvoiceObjs,
@@ -476,7 +483,9 @@ export function CCVModuleView({
         const res = await createCCV(actor, {
           ccvDate,
           area: ccvArea.trim() || 'All Areas',
-          salesmanName: ccvSalesman.trim() || 'Unassigned',
+          salesmanId: ccvSalesmanObj?.id,
+          salesmanCode: ccvSalesmanObj?.salesmanCode,
+          salesmanName: ccvSalesmanObj?.name || ccvSalesman.trim() || 'Unassigned',
           remarks: ccvRemarks.trim() || undefined,
           status: targetStatus,
           invoices: selectedInvoiceObjs,
@@ -711,23 +720,35 @@ export function CCVModuleView({
               </div>
 
               <div>
-                <label htmlFor="ccv-salesman-input" className="block text-xs font-medium text-slate-700 mb-1">
-                  Salesman / Booker
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Salesman / Booker (Master List)
                 </label>
-                <input
-                  id="ccv-salesman-input"
-                  type="text"
-                  list="ccv-salesman-suggestions"
-                  value={ccvSalesman}
-                  onChange={(e) => setCcvSalesman(e.target.value)}
-                  placeholder="e.g. Ali / Rifaqat"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                />
-                <datalist id="ccv-salesman-suggestions">
-                  {uniqueSalesmen.map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
+                {salesmen.length > 0 ? (
+                  <SalesmanSelect
+                    salesmen={salesmen}
+                    valueId={ccvSalesmanObj?.id || editingCcv?.salesmanId}
+                    fallbackName={ccvSalesman}
+                    allowClear
+                    placeholder="Select SM Code - Name..."
+                    onChange={(s) => {
+                      setCcvSalesmanObj(s);
+                      setCcvSalesman(s ? s.name : '');
+                    }}
+                  />
+                ) : (
+                  <select
+                    value={ccvSalesman}
+                    onChange={(e) => setCcvSalesman(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">-- Select Salesman (or add in Salesman Master) --</option>
+                    {uniqueSalesmen.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div>
@@ -1790,6 +1811,7 @@ export function CCVModuleView({
         ccv={handoverTarget}
         actor={actor}
         salesReps={salesReps}
+        salesmen={salesmen}
         ccvLabel={ccvLabel}
         ccvPermissions={ccvPermissions}
         onClose={() => setHandoverTarget(null)}

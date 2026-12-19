@@ -326,8 +326,25 @@ export function InventoryView({
             <form onSubmit={handleSave} className="mt-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">SKU Code</label>
-                  <input required maxLength={40} value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value.toUpperCase() })} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    SKU Code {editing ? '(Locked)' : ''}
+                  </label>
+                  <input
+                    required
+                    maxLength={40}
+                    readOnly={Boolean(editing)}
+                    disabled={Boolean(editing)}
+                    value={form.sku}
+                    onChange={(e) => {
+                      if (editing) return;
+                      setForm({ ...form, sku: e.target.value.toUpperCase() });
+                    }}
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-lg ${
+                      editing
+                        ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                        : 'border-slate-300'
+                    }`}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>

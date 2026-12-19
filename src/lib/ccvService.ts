@@ -163,6 +163,8 @@ export async function fetchInvoiceItemsMapForCCV(
 export interface CreateCCVInput {
   ccvDate: string;
   area: string;
+  salesmanId?: string;
+  salesmanCode?: string;
   salesmanName: string;
   remarks?: string;
   status: 'Draft' | 'Generated' | 'Sent to Warehouse';
@@ -186,6 +188,8 @@ export async function createCCV(actor: ActorContext, input: CreateCCVInput): Pro
       input: {
         ccvDate: input.ccvDate,
         area: input.area,
+        salesmanId: input.salesmanId,
+        salesmanCode: input.salesmanCode,
         salesmanName: input.salesmanName,
         remarks: input.remarks,
         status: input.status,
@@ -284,6 +288,8 @@ export async function createCCV(actor: ActorContext, input: CreateCCVInput): Pro
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (input.salesmanId?.trim()) ccvPayload.salesmanId = clampText(input.salesmanId, 128);
+      if (input.salesmanCode?.trim()) ccvPayload.salesmanCode = clampText(input.salesmanCode, 40);
       if (input.remarks && input.remarks.trim()) {
         ccvPayload.remarks = clampText(input.remarks, 500);
       }
@@ -389,6 +395,8 @@ export async function createCCV(actor: ActorContext, input: CreateCCVInput): Pro
         sequence: nextSeq,
         ccvDate,
         area: clampText(input.area, 120) || 'All Areas',
+        salesmanId: input.salesmanId ? clampText(input.salesmanId, 128) : undefined,
+        salesmanCode: input.salesmanCode ? clampText(input.salesmanCode, 40) : undefined,
         salesmanName: clampText(input.salesmanName, 100) || 'Unassigned',
         remarks: input.remarks ? clampText(input.remarks, 500) : undefined,
         status: input.status,
@@ -423,6 +431,8 @@ export async function updateCCVDetails(
   updates: {
     ccvDate: string;
     area: string;
+    salesmanId?: string;
+    salesmanCode?: string;
     salesmanName: string;
     remarks?: string;
     status: 'Draft' | 'Generated' | 'Sent to Warehouse';
@@ -560,6 +570,8 @@ export async function updateCCVDetails(
         auditTrail: nextAudit,
         updatedAt: serverTimestamp(),
       };
+      if (updates.salesmanId?.trim()) patch.salesmanId = clampText(updates.salesmanId, 128);
+      if (updates.salesmanCode?.trim()) patch.salesmanCode = clampText(updates.salesmanCode, 40);
       if (shouldSendNotif) {
         patch.sentToWarehouseAt = nowIso;
         patch.deliveredToWarehouseAt = nowIso;

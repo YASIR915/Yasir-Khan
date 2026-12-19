@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -86,6 +87,14 @@ import { parseCsvText, ParsedSaleRow, ParsedStockRow } from './importExport';
 import { resolveInvoiceParties, UnifiedParty } from './dualAccount';
 import { calcMrpFromTp, calcTpFromMrp, numberToWordsPKR } from './rbac';
 import { normalizeBatchNo, normalizeExpiry, resolveBatchPricing } from './batchLock';
+import {
+  assertInvoiceNumberMandatory,
+  formatAnnualInvoiceNumber,
+  formatInvoiceCounterPrefix,
+  getInvoiceCounterDocId,
+  getInvoiceYearFromDate,
+  sanitizeInvoicePrefix,
+} from './invoiceNumberEngine';
 import {
   ackServerPendingMutations,
   fetchServerPendingMutations,
@@ -1105,10 +1114,18 @@ export async function createInvoiceWithItems(
   actor: ActorContext,
   input: {
     clientDocId?: string;
-    invoiceNumber: string;
+    invoiceNumber?: string;
+    invoicePrefix?: string;
+    invoiceYear?: number;
+    invoiceSequence?: number;
+    onAssignedInvoiceNumber?: (invoiceNumber: string, year: number, sequence: number) => void;
     ccv?: string;
     customer: Customer;
+    bookerId?: string;
+    bookerCode?: string;
     bookerName?: string;
+    salesmanId?: string;
+    salesmanCode?: string;
     salesmanName?: string;
     status: InvoiceStatus;
     issueDate: string;
@@ -1231,20 +1248,33 @@ export async function createInvoiceWithItems(
   const settForm9No = settParty?.form9No?.trim() || input.dualAccount?.settlementForm9No?.trim() || '';
   const settForm9Exp = settParty?.form9Expiry?.trim() || input.dualAccount?.settlementForm9Expiry?.trim() || '';
 
-  const cleanInvoiceNumber = clampText(input.invoiceNumber, FIELD_LIMITS.MAX_DOC_NUMBER);
-  const cleanCustomerName = clampText(input.customer.company || input.customer.name, FIELD_LIMITS.MAX_COMPANY);
-  const cleanIssueDate = input.issueDate.slice(0, 20);
-  const cleanDueDate = input.dueDate.slice(0, 20);
+  const cleanIssueDate = (input.issueDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
+  const cleanDueDate = (input.dueDate || cleanIssueDate).slice(0, 20);
+  const invoiceYear =
+    Number.isInteger(input.invoiceYear) && Number(input.invoiceYear) >= 2000 && Number(input.invoiceYear) <= 2100
+      ? Number(input.invoiceYear)
+      : getInvoiceYearFromDate(cleanIssueDate);
+  const prefix = sanitizeInvoicePrefix(input.invoicePrefix);
+  const counterId = getInvoiceCounterDocId(invoiceYear);
+  const offlineFallbackNumber =
+    input.invoiceNumber?.trim()
+      ? clampText(input.invoiceNumber, FIELD_LIMITS.MAX_DOC_NUMBER)
+      : formatAnnualInvoiceNumber(prefix, invoiceYear, Math.max(1, Number(input.invoiceSequence) || 1));
+  const cleanInvoiceNumber = clampText(offlineFallbackNumber, FIELD_LIMITS.MAX_DOC_NUMBER);
+  const cleanCustomerName = clampText(input.customer.company || input.customer.name, FIELD_LIMITS.MAX_COMPANY) || 'Party';
   const cleanAmountWords = clampText(amountInWords, 240);
   const cleanSalesman = clampText(input.salesmanName, 100);
 
   const enqueueInvoiceOffline = async () => {
+    const validatedNum = assertInvoiceNumberMandatory(cleanInvoiceNumber);
     await enqueueOfflineAction({
       kind: 'create_invoice',
       dedupeKey: invoiceId,
       payload: {
         clientDocId: invoiceId,
-        invoiceNumber: cleanInvoiceNumber,
+        invoiceNumber: validatedNum,
+        invoiceYear,
+        invoiceSequence: Math.max(1, Number(input.invoiceSequence) || 1),
         ccv: input.ccv?.trim() ? clampText(input.ccv, 40) : undefined,
         customerId: input.customer.id,
         customerName: cleanCustomerName,
@@ -1256,7 +1286,11 @@ export async function createInvoiceWithItems(
         licenseExpiry: input.customer.licenseExpiry?.trim() ? clampText(input.customer.licenseExpiry, 20) : undefined,
         form9No: input.customer.form9No?.trim() ? clampText(input.customer.form9No, 60) : undefined,
         form9Expiry: input.customer.form9Expiry?.trim() ? clampText(input.customer.form9Expiry, 20) : undefined,
+        bookerId: input.bookerId?.trim() ? clampText(input.bookerId, 128) : undefined,
+        bookerCode: input.bookerCode?.trim() ? clampText(input.bookerCode, 40) : undefined,
         bookerName: input.bookerName?.trim() ? clampText(input.bookerName, 100) : undefined,
+        salesmanId: input.salesmanId?.trim() ? clampText(input.salesmanId, 128) : undefined,
+        salesmanCode: input.salesmanCode?.trim() ? clampText(input.salesmanCode, 40) : undefined,
         salesmanName: cleanSalesman,
         status: input.status,
         issueDate: cleanIssueDate,
@@ -1308,104 +1342,291 @@ export async function createInvoiceWithItems(
 
   if (shouldQueueOfflineLocally()) {
     await enqueueInvoiceOffline();
+    input.onAssignedInvoiceNumber?.(cleanInvoiceNumber, invoiceYear, Math.max(1, Number(input.invoiceSequence) || 1));
     return invoiceId;
   }
 
+  let isValidationError = false;
+  let currentWritePath = path;
+  let debugMeta: Record<string, unknown> = { step: 'init', path };
   try {
+    const authUid = auth.currentUser?.uid || actor.uid;
+    if (!authUid) {
+      isValidationError = true;
+      throw new Error('Your login session expired. Please sign in again before creating an invoice.');
+    }
+
     if (input.clientDocId) {
+      currentWritePath = path;
       const existingInv = await getDoc(doc(db, 'invoices', invoiceId));
       if (existingInv.exists()) {
         updateSyncHealth({ addDuplicatesPrevented: 1 });
+        const existingData = existingInv.data() as { invoiceNumber?: string; invoiceYear?: number; invoiceSequence?: number };
+        if (existingData.invoiceNumber) {
+          input.onAssignedInvoiceNumber?.(
+            existingData.invoiceNumber,
+            Number(existingData.invoiceYear || invoiceYear),
+            Number(existingData.invoiceSequence || 1)
+          );
+        }
         return invoiceId;
       }
     }
 
-    const invoicePayload: Record<string, unknown> = {
+    // Verify customer FK exists on the live server (not just local IndexedDB cache)
+    const customerId = input.customer.id?.trim() || '';
+    if (!customerId || !FIELD_LIMITS.ID_REGEX.test(customerId) || customerId.length > FIELD_LIMITS.MAX_ID_LEN) {
+      isValidationError = true;
+      throw new Error('Invalid Customer ID. Please select an existing saved customer from the directory.');
+    }
+    currentWritePath = `customers/${customerId}`;
+    let custExistsOnServer = false;
+    try {
+      const custSnap = await getDocFromServer(doc(db, 'customers', customerId));
+      custExistsOnServer = custSnap.exists();
+    } catch (custErr) {
+      if (isLikelyOfflineError(custErr)) {
+        throw custErr;
+      }
+      const custSnap = await getDoc(doc(db, 'customers', customerId));
+      custExistsOnServer = custSnap.exists();
+    }
+    if (!custExistsOnServer) {
+      isValidationError = true;
+      throw new Error(
+        `Customer "${cleanCustomerName}" (ID: ${customerId}) does not exist in the cloud database yet. Please save the customer or click Sync Now before creating this invoice.`
+      );
+    }
+
+    // Defensive sanitization of every field against Firestore isValidInvoice rules
+    const safeIssueDate =
+      cleanIssueDate.length >= 4 && cleanIssueDate.length <= 20
+        ? cleanIssueDate
+        : new Date().toISOString().slice(0, 10);
+    const safeDueDate =
+      cleanDueDate.length >= 4 && cleanDueDate.length <= 20 ? cleanDueDate : safeIssueDate;
+    const safeSalesmanName = clampText(cleanSalesman, 100);
+    if (!safeSalesmanName) {
+      isValidationError = true;
+      throw new Error('Salesman selection is required (1–100 characters).');
+    }
+
+    const baseInvoicePayload: Record<string, unknown> = {
       orgId: ORG_ID,
-      invoiceNumber: cleanInvoiceNumber,
-      customerId: input.customer.id,
+      customerId,
       customerName: cleanCustomerName,
       status: input.status,
-      issueDate: cleanIssueDate,
-      dueDate: cleanDueDate,
-      subtotal,
-      taxRate,
-      taxAmount,
-      whtRate,
-      whtAmount,
-      discountTotal,
-      totalUnits,
-      totalBonus,
-      totalCartons,
-      totalPackets,
-      totalAmount,
+      issueDate: safeIssueDate,
+      dueDate: safeDueDate,
+      subtotal: Number.isFinite(subtotal) ? Math.max(0, subtotal) : 0,
+      taxRate: Number.isFinite(taxRate) ? Math.max(0, Math.min(100, taxRate)) : 0,
+      taxAmount: Number.isFinite(taxAmount) ? Math.max(0, taxAmount) : 0,
+      whtRate: Number.isFinite(whtRate) ? Math.max(0, Math.min(100, whtRate)) : 0,
+      whtAmount: Number.isFinite(whtAmount) ? Math.max(0, whtAmount) : 0,
+      discountTotal: Number.isFinite(discountTotal) ? Math.max(0, discountTotal) : 0,
+      totalUnits: Number.isFinite(totalUnits) ? Math.max(0, totalUnits) : 0,
+      totalBonus: Number.isFinite(totalBonus) ? Math.max(0, totalBonus) : 0,
+      totalCartons: Number.isFinite(totalCartons) ? Math.max(0, totalCartons) : 0,
+      totalPackets: Number.isFinite(totalPackets) ? Math.max(0, totalPackets) : 0,
+      totalAmount: Number.isFinite(totalAmount) ? Math.max(0, totalAmount) : 0,
       amountInWords: cleanAmountWords,
       itemCount: computedItems.length,
       accountOn: effectiveMode,
-      createdBy: actor.uid,
+      createdBy: authUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (input.ccv?.trim()) invoicePayload.ccv = clampText(input.ccv, 40);
-    if (input.customer.custCode?.trim()) invoicePayload.partyCode = clampText(input.customer.custCode, 40);
-    if (input.customer.address?.trim()) invoicePayload.partyAddress = clampText(input.customer.address, 240);
-    if (input.customer.ntn?.trim()) invoicePayload.partyNtn = clampText(input.customer.ntn, 40);
-    if (input.customer.custType?.trim()) invoicePayload.partyType = clampText(input.customer.custType, 40);
-    if (input.customer.licenseNo?.trim()) invoicePayload.licenseNo = clampText(input.customer.licenseNo, 60);
-    if (input.customer.licenseExpiry?.trim()) invoicePayload.licenseExpiry = clampText(input.customer.licenseExpiry, 20);
-    if (input.customer.form9No?.trim()) invoicePayload.form9No = clampText(input.customer.form9No, 60);
-    if (input.customer.form9Expiry?.trim()) invoicePayload.form9Expiry = clampText(input.customer.form9Expiry, 20);
+    const setOptStr = (key: string, val: unknown, maxLen: number) => {
+      const s = clampText(val === null || val === undefined ? '' : String(val), maxLen);
+      if (s) baseInvoicePayload[key] = s;
+    };
+    setOptStr('ccv', input.ccv, 40);
+    setOptStr('partyCode', input.customer.custCode, 40);
+    setOptStr('partyAddress', input.customer.address, 240);
+    setOptStr('partyNtn', input.customer.ntn, 40);
+    setOptStr('partyType', input.customer.custType, 40);
+    setOptStr('licenseNo', input.customer.licenseNo, 60);
+    setOptStr('licenseExpiry', input.customer.licenseExpiry, 20);
+    setOptStr('form9No', input.customer.form9No, 60);
+    setOptStr('form9Expiry', input.customer.form9Expiry, 20);
     if (effectiveMode === 'fake') {
-      invoicePayload.settlementPartyName = clampText(settName, 140);
-      if (settId.trim()) invoicePayload.settlementPartyId = safeDocKey(settId);
-      if (settCode.trim()) invoicePayload.settlementPartyCode = clampText(settCode, 40);
-      if (settAddress) invoicePayload.settlementPartyAddress = clampText(settAddress, 240);
-      if (settNtn) invoicePayload.settlementPartyNtn = clampText(settNtn, 40);
-      if (settType) invoicePayload.settlementPartyType = clampText(settType, 40);
-      if (settLicenseNo) invoicePayload.settlementLicenseNo = clampText(settLicenseNo, 60);
-      if (settLicenseExp) invoicePayload.settlementLicenseExpiry = clampText(settLicenseExp, 20);
-      if (settForm9No) invoicePayload.settlementForm9No = clampText(settForm9No, 60);
-      if (settForm9Exp) invoicePayload.settlementForm9Expiry = clampText(settForm9Exp, 20);
+      baseInvoicePayload.settlementPartyName = clampText(settName, 140);
+      if (settId.trim()) baseInvoicePayload.settlementPartyId = safeDocKey(settId);
+      setOptStr('settlementPartyCode', settCode, 40);
+      setOptStr('settlementPartyAddress', settAddress, 240);
+      setOptStr('settlementPartyNtn', settNtn, 40);
+      setOptStr('settlementPartyType', settType, 40);
+      setOptStr('settlementLicenseNo', settLicenseNo, 60);
+      setOptStr('settlementLicenseExpiry', settLicenseExp, 20);
+      setOptStr('settlementForm9No', settForm9No, 60);
+      setOptStr('settlementForm9Expiry', settForm9Exp, 20);
     }
-    if (input.bookerName?.trim()) invoicePayload.bookerName = clampText(input.bookerName, 100);
-    if (cleanSalesman) invoicePayload.salesmanName = cleanSalesman;
-    if (input.notes?.trim()) invoicePayload.notes = clampText(input.notes, FIELD_LIMITS.MAX_NOTES);
-    if (input.status !== 'draft') invoicePayload.approvedBy = actor.uid;
+    setOptStr('bookerId', input.bookerId, 128);
+    setOptStr('bookerCode', input.bookerCode, 40);
+    setOptStr('bookerName', input.bookerName, 100);
+    setOptStr('salesmanId', input.salesmanId, 128);
+    setOptStr('salesmanCode', input.salesmanCode, 40);
+    baseInvoicePayload.salesmanName = safeSalesmanName;
+    setOptStr('notes', input.notes, FIELD_LIMITS.MAX_NOTES);
+    if (input.status !== 'draft') baseInvoicePayload.approvedBy = authUid;
 
-    // Create parent invoice first so Master Gate exists() passes for line items
-    await setDoc(doc(db, 'invoices', invoiceId), invoicePayload);
+    // Pre-check auth & payload basics so we diagnose exact rule issues cleanly
+    if (!FIELD_LIMITS.ID_REGEX.test(authUid) || authUid.length > 128) {
+      isValidationError = true;
+      throw new Error('Invalid authenticated user ID. Please sign out and sign in again.');
+    }
 
-    const batch = writeBatch(db);
-    for (const item of computedItems) {
-      const itemDoc: Record<string, unknown> = {
-        productId: item.product.id,
-        sku: clampText(item.product.sku, FIELD_LIMITS.MAX_SKU),
-        productName: clampText(item.product.name, FIELD_LIMITS.MAX_PRODUCT_NAME),
-        quantity: item.qty,
-        bonus: item.bon,
-        cartons: item.cartons,
-        packets: item.packets,
-        mrp: item.mrp,
-        unitPrice: item.tp,
-        grossAmount: item.gross,
-        discountAmount: item.disc,
-        whtAmount: item.lineWht,
-        lineTotal: item.netLine,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+    // Atomic yearly counter (erpCounters/invoice_YYYY -> resets to 1 every calendar year e.g. 2027)
+    // + permanent uniqueness lock (invoiceCodeLocks/{invoiceNumber}) + parent invoice creation
+    const counterRef = doc(db, 'erpCounters', counterId);
+    const invoiceRef = doc(db, 'invoices', invoiceId);
+    const txResult = await runTransaction(db, async (tx) => {
+      currentWritePath = `erpCounters/${counterId}`;
+      debugMeta = { step: 'tx_get_counter', counterId, customerId, authUid, actorUid: actor.uid };
+      const counterSnap = await tx.get(counterRef);
+      const nextSeq = counterSnap.exists()
+        ? Math.max(1, Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0) + 1)
+        : 1;
+      const assignedNumber = assertInvoiceNumberMandatory(
+        formatAnnualInvoiceNumber(prefix, invoiceYear, nextSeq)
+      );
+      const lockRef = doc(db, 'invoiceCodeLocks', assignedNumber);
+      currentWritePath = `invoiceCodeLocks/${assignedNumber}`;
+      debugMeta = {
+        step: 'tx_get_lock',
+        counterId,
+        counterExists: counterSnap.exists(),
+        assignedNumber,
+        nextSeq,
+        invoiceYear,
+        customerId,
       };
-      if (item.batchExp) itemDoc.batchExp = item.batchExp;
-      batch.set(doc(db, 'invoices', invoiceId, 'items', item.itemId), itemDoc);
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists()) {
+        isValidationError = true;
+        throw new Error(`Invoice number collision detected (${assignedNumber}). Please retry saving.`);
+      }
+
+      const counterPrefix = formatInvoiceCounterPrefix(prefix, invoiceYear);
+      const counterDoc: Record<string, unknown> = counterSnap.exists()
+        ? {
+            lastSequence: nextSeq,
+            updatedBy: authUid,
+            updatedAt: serverTimestamp(),
+          }
+        : {
+            orgId: ORG_ID,
+            counterKey: counterId,
+            prefix: counterPrefix,
+            lastSequence: nextSeq,
+            updatedBy: authUid,
+            updatedAt: serverTimestamp(),
+          };
+      const lockDoc: Record<string, unknown> = {
+        orgId: ORG_ID,
+        invoiceNumber: assignedNumber,
+        invoiceYear,
+        invoiceSequence: nextSeq,
+        invoiceId,
+        lockedByUid: authUid,
+        createdAt: serverTimestamp(),
+      };
+      const finalPayload: Record<string, unknown> = {
+        ...baseInvoicePayload,
+        invoiceNumber: assignedNumber,
+        invoiceYear,
+        invoiceSequence: nextSeq,
+      };
+
+      const ruleChecks: string[] = [];
+      if (!/^invoice_[0-9]{4}$/.test(counterId)) ruleChecks.push(`counterId=${counterId}`);
+      if (!counterSnap.exists() && nextSeq !== 1) ruleChecks.push(`counterNewSeq=${nextSeq}`);
+      if (counterPrefix.length < 1 || counterPrefix.length > 16) ruleChecks.push(`counterPrefixLen=${counterPrefix.length}`);
+      if (!/^[A-Z0-9]{2,10}-[0-9]{4}-[0-9]{4,}$/.test(assignedNumber)) ruleChecks.push(`invoiceNumberFmt=${assignedNumber}`);
+      if (!FIELD_LIMITS.ID_REGEX.test(invoiceId) || invoiceId.length > 128) ruleChecks.push(`invoiceId=${invoiceId}`);
+      if (!FIELD_LIMITS.ID_REGEX.test(customerId) || customerId.length > 128) ruleChecks.push(`customerId=${customerId}`);
+      if (!FIELD_LIMITS.ID_REGEX.test(authUid) || authUid.length > 128) ruleChecks.push(`authUid=${authUid}`);
+      if (typeof finalPayload.customerName !== 'string' || finalPayload.customerName.length < 1 || finalPayload.customerName.length > 120) ruleChecks.push(`customerNameLen`);
+      if (typeof finalPayload.salesmanName !== 'string' || finalPayload.salesmanName.length < 1 || finalPayload.salesmanName.length > 100) ruleChecks.push(`salesmanNameLen`);
+      if (typeof finalPayload.issueDate !== 'string' || finalPayload.issueDate.length < 4 || finalPayload.issueDate.length > 20) ruleChecks.push(`issueDate`);
+      if (typeof finalPayload.dueDate !== 'string' || finalPayload.dueDate.length < 4 || finalPayload.dueDate.length > 20) ruleChecks.push(`dueDate`);
+      if (ruleChecks.length > 0) {
+        isValidationError = true;
+        throw new Error(`Invoice validation failed before saving: ${ruleChecks.join(', ')}`);
+      }
+
+      currentWritePath = `${path} (tx:${counterSnap.exists() ? 'update' : 'create'}:${counterId}+lock:${assignedNumber})`;
+      debugMeta = {
+        step: 'tx_commit_bundle',
+        counterId,
+        counterMode: counterSnap.exists() ? 'update' : 'create',
+        counterPrefix,
+        nextSeq,
+        prevSeq: counterSnap.exists() ? (counterSnap.data() as { lastSequence?: number }).lastSequence : null,
+        assignedNumber,
+        customerId,
+        invoiceId,
+        invoiceKeys: Object.keys(finalPayload),
+        authEmail: auth.currentUser?.email || null,
+        emailVerified: auth.currentUser?.emailVerified ?? null,
+        uidMatch: authUid === actor.uid,
+        invoiceStatus: input.status,
+        accountOn: effectiveMode,
+      };
+
+      if (counterSnap.exists()) {
+        tx.update(counterRef, counterDoc);
+      } else {
+        tx.set(counterRef, counterDoc);
+      }
+      tx.set(lockRef, lockDoc);
+      tx.set(invoiceRef, finalPayload);
+      return { assignedNumber, nextSeq };
+    });
+
+    currentWritePath = path;
+    const assignedInvoiceNumber = txResult.assignedNumber;
+    input.onAssignedInvoiceNumber?.(assignedInvoiceNumber, invoiceYear, txResult.nextSeq);
+
+    // Commit line items in a separate batch so Firestore rules exists(invoices/{invoiceId}) sees the committed parent
+    try {
+      const batch = writeBatch(db);
+      for (const item of computedItems) {
+        const cleanProdId = safeDocKey(item.product.id);
+        const cleanSku = clampText(item.product.sku, FIELD_LIMITS.MAX_SKU) || 'SKU-ITEM';
+        const cleanProdName = clampText(item.product.name, FIELD_LIMITS.MAX_PRODUCT_NAME) || 'Item';
+        const itemDoc: Record<string, unknown> = {
+          productId: cleanProdId,
+          sku: cleanSku,
+          productName: cleanProdName,
+          quantity: Number.isFinite(item.qty) && item.qty > 0 ? item.qty : 1,
+          bonus: Number.isFinite(item.bon) ? Math.max(0, item.bon) : 0,
+          cartons: Number.isFinite(item.cartons) ? Math.max(0, item.cartons) : 0,
+          packets: Number.isFinite(item.packets) ? Math.max(0, item.packets) : 0,
+          mrp: Number.isFinite(item.mrp) ? Math.max(0, item.mrp) : 0,
+          unitPrice: Number.isFinite(item.tp) ? Math.max(0, item.tp) : 0,
+          grossAmount: Number.isFinite(item.gross) ? Math.max(0, item.gross) : 0,
+          discountAmount: Number.isFinite(item.disc) ? Math.max(0, item.disc) : 0,
+          whtAmount: Number.isFinite(item.lineWht) ? Math.max(0, item.lineWht) : 0,
+          lineTotal: Number.isFinite(item.netLine) ? Math.max(0, item.netLine) : 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (item.batchExp) itemDoc.batchExp = item.batchExp;
+        batch.set(doc(db, 'invoices', invoiceId, 'items', item.itemId), itemDoc);
+      }
+      await batch.commit();
+    } catch (itemError) {
+      handleFirestoreError(itemError, OperationType.CREATE, `${path}/items`);
     }
-    await batch.commit();
 
     if (input.status === 'paid') {
       await syncPaidInvoiceToCashBook(actor, invoiceId, {
-        invoiceNumber: String(invoicePayload.invoiceNumber),
-        customerId: input.customer.id,
+        invoiceNumber: assignedInvoiceNumber,
+        customerId,
         partyCode: input.customer.custCode,
-        customerName: String(invoicePayload.customerName),
-        issueDate: String(invoicePayload.issueDate),
+        customerName: cleanCustomerName,
+        issueDate: safeIssueDate,
         totalAmount,
         accountOn: effectiveMode,
         settlementPartyId: settId || undefined,
@@ -1419,15 +1640,20 @@ export async function createInvoiceWithItems(
       'CREATE_INVOICE',
       'Sales',
       invoiceId,
-      `Created ${invoicePayload.invoiceNumber} (${input.status}) for ${invoicePayload.customerName}${effectiveMode === 'fake' ? ` · Settlement: ${settName}` : ''}`
+      `Created ${assignedInvoiceNumber} (${input.status}) for ${cleanCustomerName}${effectiveMode === 'fake' ? ` · Settlement: ${settName}` : ''}`
     );
     return invoiceId;
   } catch (error) {
+    if (isValidationError) {
+      throw error;
+    }
     if (isLikelyOfflineError(error)) {
       await enqueueInvoiceOffline();
+      input.onAssignedInvoiceNumber?.(cleanInvoiceNumber, invoiceYear, Math.max(1, Number(input.invoiceSequence) || 1));
       return invoiceId;
     }
-    handleFirestoreError(error, OperationType.CREATE, path);
+    console.error('Invoice create debug context:', JSON.stringify(debugMeta));
+    handleFirestoreError(error, OperationType.CREATE, currentWritePath === path ? path : `${path} [step:${currentWritePath}]`);
   }
 }
 
@@ -1493,7 +1719,8 @@ export async function updateInvoiceStatus(
 export async function assignInvoiceSalesman(
   actor: ActorContext,
   invoice: Invoice,
-  salesmanName: string
+  salesmanName: string,
+  meta?: { salesmanId?: string; salesmanCode?: string }
 ): Promise<void> {
   const cleanSalesman = clampText(salesmanName, 100);
   if (!cleanSalesman) {
@@ -1516,10 +1743,13 @@ export async function assignInvoiceSalesman(
     return;
   }
   try {
-    await updateDoc(doc(db, 'invoices', invoice.id), {
+    const updateData: Record<string, unknown> = {
       salesmanName: cleanSalesman,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (meta?.salesmanId?.trim()) updateData.salesmanId = clampText(meta.salesmanId, 128);
+    if (meta?.salesmanCode?.trim()) updateData.salesmanCode = clampText(meta.salesmanCode, 40);
+    await updateDoc(doc(db, 'invoices', invoice.id), updateData);
     await logAudit(
       actor,
       'ASSIGN_INVOICE_SALESMAN',
@@ -4794,7 +5024,6 @@ export async function convertBookerOrderToInvoice(
     });
   }
 
-  const invNumber = `${invoicePrefix || 'INV'}-${Date.now().toString().slice(-5)}`;
   const today = new Date().toISOString().slice(0, 10);
   const due = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
 
@@ -4816,7 +5045,7 @@ export async function convertBookerOrderToInvoice(
       : undefined;
 
   const invoiceId = await createInvoiceWithItems(actor, {
-    invoiceNumber: invNumber,
+    invoicePrefix: invoicePrefix || 'INV',
     ccv: order.orderNumber.replace('BK-', ''),
     customer,
     bookerName: order.bookerName || resolvedSalesman,
@@ -6181,9 +6410,15 @@ export async function flushOfflineOutbox(
         await createInvoiceWithItems(actor, {
           clientDocId: p.clientDocId,
           invoiceNumber: p.invoiceNumber,
+          invoiceYear: p.invoiceYear,
+          invoiceSequence: p.invoiceSequence,
           ccv: p.ccv,
           customer: offlineCustomer,
+          bookerId: p.bookerId,
+          bookerCode: p.bookerCode,
           bookerName: p.bookerName,
+          salesmanId: p.salesmanId,
+          salesmanCode: p.salesmanCode,
           salesmanName: p.salesmanName,
           status: p.status,
           issueDate: p.issueDate,

@@ -21,6 +21,7 @@ import {
   PurchaseOrder,
   RecoveryVoucher,
   RepLocationPing,
+  SalesmanDocument,
   SalesRep,
   SalesRepTarget,
   StockBatch,
@@ -52,6 +53,7 @@ export interface ErpBackupDataset {
   ccvs?: CCVDocument[];
   ccvInvoiceLocks?: CCVInvoiceLock[];
   ccvNotifications?: CCVNotification[];
+  salesmen?: SalesmanDocument[];
 }
 
 export type BackupTrigger = 'auto_30m' | 'auto_15m' | 'manual' | 'pre_update';
@@ -160,7 +162,8 @@ export function countDatasetRecords(data: ErpBackupDataset): number {
     (data.salarySlips?.length || 0) +
     (data.ccvs?.length || 0) +
     (data.ccvInvoiceLocks?.length || 0) +
-    (data.ccvNotifications?.length || 0)
+    (data.ccvNotifications?.length || 0) +
+    (data.salesmen?.length || 0)
   );
 }
 
