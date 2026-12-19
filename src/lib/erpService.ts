@@ -85,6 +85,7 @@ import {
 import { parseCsvText, ParsedSaleRow, ParsedStockRow } from './importExport';
 import { resolveInvoiceParties, UnifiedParty } from './dualAccount';
 import { calcMrpFromTp, calcTpFromMrp, numberToWordsPKR } from './rbac';
+import { normalizeBatchNo, normalizeExpiry } from './batchLock';
 import {
   ackServerPendingMutations,
   fetchServerPendingMutations,
@@ -859,6 +860,8 @@ export async function saveProduct(
     stockQty: number;
     reorderLevel: number;
     warehouseLocation?: string;
+    batchNo?: string;
+    expiryDate?: string;
     status: 'active' | 'discontinued';
   }
 ): Promise<string> {
@@ -878,6 +881,8 @@ export async function saveProduct(
   const cleanStock = Math.max(0, Number(input.stockQty) || 0);
   const cleanReorder = Math.max(0, Number(input.reorderLevel) || 0);
   const cleanLoc = input.warehouseLocation?.trim() ? clampText(input.warehouseLocation, 60) : undefined;
+  const cleanBatchNo = normalizeBatchNo(input.batchNo) || undefined;
+  const cleanExpiry = normalizeExpiry(input.expiryDate) || undefined;
 
   const enqueueProductOffline = async () => {
     await enqueueOfflineAction({
@@ -896,6 +901,8 @@ export async function saveProduct(
         stockQty: cleanStock,
         reorderLevel: cleanReorder,
         warehouseLocation: cleanLoc,
+        batchNo: cleanBatchNo,
+        expiryDate: cleanExpiry,
         status: input.status,
       },
     });
@@ -927,6 +934,12 @@ export async function saveProduct(
     };
     if (cleanLoc) {
       baseData.warehouseLocation = cleanLoc;
+    }
+    if (cleanBatchNo) {
+      baseData.batchNo = cleanBatchNo;
+    }
+    if (cleanExpiry) {
+      baseData.expiryDate = cleanExpiry;
     }
 
     if (isUpdate) {
@@ -1580,7 +1593,13 @@ export async function createPurchaseOrderWithItems(
       settlementPartyCode?: string;
       settlementPartyName?: string;
     };
-    items: Array<{ product: Product; quantity: number; unitCost: number }>;
+    items: Array<{
+      product: Product;
+      quantity: number;
+      unitCost: number;
+      batchNo?: string;
+      expiryDate?: string;
+    }>;
   }
 ): Promise<string> {
   const poId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('po');
@@ -1588,10 +1607,14 @@ export async function createPurchaseOrderWithItems(
   const cleanLines = input.items.map((item) => {
     const quantity = Math.max(1, Number(item.quantity) || 1);
     const unitCost = Math.max(0, Number(item.unitCost) || 0);
+    const batchNo = normalizeBatchNo(item.batchNo) || undefined;
+    const expiryDate = normalizeExpiry(item.expiryDate) || undefined;
     return {
       productId: item.product.id,
       sku: clampText(item.product.sku, FIELD_LIMITS.MAX_SKU),
       productName: clampText(item.product.name, FIELD_LIMITS.MAX_PRODUCT_NAME),
+      batchNo,
+      expiryDate,
       quantity,
       unitCost,
       lineTotal: Number((quantity * unitCost).toFixed(2)),
@@ -1693,7 +1716,7 @@ export async function createPurchaseOrderWithItems(
     const batch = writeBatch(db);
     for (const item of cleanLines) {
       const itemId = makeDocId('poitem');
-      batch.set(doc(db, 'purchaseOrders', poId, 'items', itemId), {
+      const itemDoc: Record<string, unknown> = {
         productId: item.productId,
         sku: item.sku,
         productName: item.productName,
@@ -1702,9 +1725,25 @@ export async function createPurchaseOrderWithItems(
         lineTotal: item.lineTotal,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (item.batchNo) itemDoc.batchNo = item.batchNo;
+      if (item.expiryDate) itemDoc.expiryDate = item.expiryDate;
+      batch.set(doc(db, 'purchaseOrders', poId, 'items', itemId), itemDoc);
     }
     await batch.commit();
+
+    if (input.status === 'received') {
+      await applyReceivedPoItemsToStock(
+        actor,
+        {
+          id: poId,
+          vendorName: cleanVendorName,
+          orderDate: cleanOrderDate,
+        },
+        cleanLines,
+        input.items.map((x) => x.product)
+      );
+    }
 
     await logAudit(
       actor,
@@ -1723,22 +1762,157 @@ export async function createPurchaseOrderWithItems(
   }
 }
 
+async function applyReceivedPoItemsToStock(
+  actor: ActorContext,
+  po: { id: string; vendorName: string; orderDate: string },
+  items: Array<{
+    productId: string;
+    sku?: string;
+    productName?: string;
+    company?: string;
+    unitCost?: number;
+    batchNo?: string;
+    expiryDate?: string;
+    quantity: number;
+  }>,
+  products: Product[]
+): Promise<void> {
+  for (const item of items) {
+    const prod = products.find((p) => p.id === item.productId);
+    const cleanBatch = normalizeBatchNo(item.batchNo);
+    const cleanExp = normalizeExpiry(item.expiryDate);
+
+    if (prod) {
+      const prodUpdate: Record<string, unknown> = {
+        stockQty: prod.stockQty + item.quantity,
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanBatch) prodUpdate.batchNo = cleanBatch;
+      if (cleanExp) prodUpdate.expiryDate = cleanExp;
+      await updateDoc(doc(db, 'products', prod.id), prodUpdate);
+    }
+
+    if (cleanBatch) {
+      const sku = clampText(item.sku || prod?.sku || item.productId, 40) || 'ITEM';
+      const prodName = clampText(item.productName || prod?.name || sku, 140);
+      const company = clampText((item.company || prod?.category || 'LISKO').trim().toUpperCase(), 60) || 'LISKO';
+      const stockDocId = safeDocKey(`stk_${company}_${sku}_${cleanBatch}`);
+      const stockRef = doc(db, 'stockBatches', stockDocId);
+      const existingSnap = await getDoc(stockRef);
+      const unitPrice = Number.isFinite(Number(item.unitCost))
+        ? Number(item.unitCost)
+        : Number(prod?.costPrice || prod?.unitPrice || 0);
+      const cleanDate = clampText(po.orderDate || new Date().toISOString().slice(0, 10), 20);
+      const cleanSupplier = clampText(po.vendorName || company, 120);
+
+      if (existingSnap.exists()) {
+        const prev = existingSnap.data() as Partial<StockBatch>;
+        const upd: Record<string, unknown> = {
+          company,
+          prodName,
+          batchPrice: unitPrice > 0 ? unitPrice : Number(prev.batchPrice || 0),
+          closingUnits: (Number(prev.closingUnits) || 0) + item.quantity,
+          closingBonus: Number(prev.closingBonus) || 0,
+          date: cleanDate,
+          supplier: cleanSupplier,
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanExp) upd.expiryDate = cleanExp;
+        await updateDoc(stockRef, upd);
+      } else {
+        const payload: Record<string, unknown> = {
+          orgId: ORG_ID,
+          company,
+          prodCode: sku,
+          prodName,
+          batchCode: cleanBatch,
+          batchPrice: unitPrice,
+          closingUnits: item.quantity,
+          closingBonus: 0,
+          date: cleanDate,
+          supplier: cleanSupplier,
+          createdBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanExp) payload.expiryDate = cleanExp;
+        await setDoc(stockRef, payload);
+      }
+    }
+  }
+}
+
+export async function updatePurchaseOrderItemBatches(
+  actor: ActorContext,
+  po: PurchaseOrder,
+  updates: Array<{ itemId: string; batchNo?: string; expiryDate?: string }>
+): Promise<void> {
+  const path = `purchaseOrders/${po.id}/items`;
+  try {
+    const batch = writeBatch(db);
+    let touched = 0;
+    for (const u of updates) {
+      const cleanBatch = normalizeBatchNo(u.batchNo);
+      const cleanExp = normalizeExpiry(u.expiryDate);
+      const payload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanBatch) payload.batchNo = cleanBatch;
+      if (cleanExp) payload.expiryDate = cleanExp;
+      if (cleanBatch || cleanExp) {
+        batch.update(doc(db, 'purchaseOrders', po.id, 'items', u.itemId), payload);
+        touched += 1;
+      }
+    }
+    if (touched > 0) {
+      await batch.commit();
+      await logAudit(
+        actor,
+        'UPDATE_PO_BATCH',
+        'Procurement',
+        po.id,
+        `Updated batch/expiry on ${touched} line(s) of ${po.poNumber}`
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function updatePurchaseOrderStatus(
   actor: ActorContext,
   po: PurchaseOrder,
   newStatus: PurchaseOrderStatus,
   products: Product[],
-  offlineItemsOverride?: Array<{ productId: string; quantity: number }>
+  offlineItemsOverride?: Array<{
+    productId: string;
+    sku?: string;
+    productName?: string;
+    company?: string;
+    unitCost?: number;
+    batchNo?: string;
+    expiryDate?: string;
+    quantity: number;
+  }>
 ): Promise<void> {
   const path = `purchaseOrders/${po.id}`;
 
   const enqueuePoStatusOffline = async () => {
     const fallbackItems =
       offlineItemsOverride ||
-      (await getOfflinePurchaseOrderItems(po.id)).map((it) => ({
-        productId: it.productId,
-        quantity: it.quantity,
-      }));
+      (await getOfflinePurchaseOrderItems(po.id)).map((it) => {
+        const prod = products.find((p) => p.id === it.productId);
+        return {
+          productId: it.productId,
+          sku: it.sku,
+          productName: it.productName,
+          company: prod?.category || 'LISKO',
+          unitCost: it.unitCost,
+          batchNo: normalizeBatchNo(it.batchNo) || undefined,
+          expiryDate: normalizeExpiry(it.expiryDate) || undefined,
+          quantity: it.quantity,
+        };
+      });
     await enqueueOfflineAction({
       kind: 'update_purchase_order_status',
       dedupeKey: `po_stat_${po.id}`,
@@ -1747,6 +1921,8 @@ export async function updatePurchaseOrderStatus(
         poNumber: po.poNumber,
         prevStatus: po.status,
         newStatus,
+        vendorName: po.vendorName,
+        orderDate: po.orderDate,
         items: fallbackItems,
       },
     });
@@ -1769,15 +1945,7 @@ export async function updatePurchaseOrderStatus(
         offlineItemsOverride && offlineItemsOverride.length > 0
           ? offlineItemsOverride
           : await fetchPurchaseOrderItems(po.id);
-      for (const item of items) {
-        const prod = products.find((p) => p.id === item.productId);
-        if (prod) {
-          await updateDoc(doc(db, 'products', prod.id), {
-            stockQty: prod.stockQty + item.quantity,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
+      await applyReceivedPoItemsToStock(actor, po, items, products);
     }
 
     await logAudit(
@@ -6271,6 +6439,8 @@ export async function flushOfflineOutbox(
           stockQty: p.stockQty,
           reorderLevel: p.reorderLevel,
           warehouseLocation: p.warehouseLocation,
+          batchNo: p.batchNo,
+          expiryDate: p.expiryDate,
           status: p.status,
         });
       } else if (item.kind === 'adjust_product_stock') {
@@ -6422,6 +6592,8 @@ export async function flushOfflineOutbox(
             },
             quantity: it.quantity,
             unitCost: it.unitCost,
+            batchNo: it.batchNo,
+            expiryDate: it.expiryDate,
           })),
         });
       } else if (item.kind === 'update_purchase_order_status') {
@@ -6433,9 +6605,9 @@ export async function flushOfflineOutbox(
             orgId: ORG_ID,
             poNumber: p.poNumber,
             vendorId: 'vendor',
-            vendorName: 'Vendor',
+            vendorName: p.vendorName || 'Vendor',
             status: p.prevStatus,
-            orderDate: new Date().toISOString().slice(0, 10),
+            orderDate: p.orderDate || new Date().toISOString().slice(0, 10),
             expectedDate: new Date().toISOString().slice(0, 10),
             totalAmount: 0,
             itemCount: p.items?.length || 1,

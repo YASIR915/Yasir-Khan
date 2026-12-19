@@ -12,6 +12,7 @@ import {
   Download,
   ShieldAlert,
   MessageCircle,
+  Lock,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -24,9 +25,11 @@ import {
   OrgSettings,
   Product,
   SalesRep,
+  StockBatch,
   UserRole,
 } from '../../types/erp';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } from '../../lib/rbac';
+import { resolveLockedBatchForProduct } from '../../lib/batchLock';
 import {
   buildUnifiedPartyList,
   matchesPartyFilter,
@@ -57,6 +60,7 @@ interface SalesViewProps {
   distributionSales?: DistributionSale[];
   invoices: Invoice[];
   products: Product[];
+  stockBatches?: StockBatch[];
   salesReps?: SalesRep[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
@@ -72,7 +76,9 @@ const STATUS_LABEL: Record<InvoiceStatus, { label: string; colorClass: string }>
 
 interface DraftInvoiceLine {
   productId: string;
+  batchNo: string;
   batchExp: string;
+  batchLocked: boolean;
   mrp: number;
   unitPrice: number;
   quantity: number;
@@ -89,6 +95,7 @@ export function SalesView({
   distributionSales = [],
   invoices,
   products,
+  stockBatches = [],
   salesReps = [],
   newInvoiceTrigger = 0,
   onReload,
@@ -312,18 +319,23 @@ export function SalesView({
     setInvoiceNotes('');
     setLineItems(
       firstProd
-        ? [
-            {
-              productId: firstProd.id,
-              batchExp: '',
-              mrp: firstProd.mrp || calcMrpFromTp(firstProd.unitPrice),
-              unitPrice: firstProd.unitPrice,
-              quantity: 10,
-              bonus: 1,
-              cartons: 0,
-              discountAmount: 0,
-            },
-          ]
+        ? (() => {
+            const locked = resolveLockedBatchForProduct(firstProd, stockBatches);
+            return [
+              {
+                productId: firstProd.id,
+                batchNo: locked.batchNo,
+                batchExp: locked.batchExp,
+                batchLocked: locked.isLocked,
+                mrp: firstProd.mrp || calcMrpFromTp(firstProd.unitPrice),
+                unitPrice: firstProd.unitPrice,
+                quantity: 10,
+                bonus: 1,
+                cartons: 0,
+                discountAmount: 0,
+              },
+            ];
+          })()
         : []
     );
     setShowInvoiceModal(true);
@@ -359,19 +371,19 @@ export function SalesView({
     const validLines = lineItems
       .map((li) => {
         const prod = products.find((p) => p.id === li.productId);
-        return prod
-          ? {
-              product: prod,
-              batchExp: li.batchExp,
-              mrp: li.mrp,
-              quantity: Math.max(1, li.quantity),
-              bonus: Math.max(0, li.bonus),
-              cartons: Math.max(0, li.cartons),
-              packets: Math.max(1, li.quantity) + Math.max(0, li.bonus),
-              unitPrice: Math.max(0, li.unitPrice),
-              discountAmount: Math.max(0, li.discountAmount),
-            }
-          : null;
+        if (!prod) return null;
+        const locked = resolveLockedBatchForProduct(prod, stockBatches, li.batchNo);
+        return {
+          product: prod,
+          batchExp: locked.isLocked ? locked.batchExp : li.batchExp,
+          mrp: li.mrp,
+          quantity: Math.max(1, li.quantity),
+          bonus: Math.max(0, li.bonus),
+          cartons: Math.max(0, li.cartons),
+          packets: Math.max(1, li.quantity) + Math.max(0, li.bonus),
+          unitPrice: Math.max(0, li.unitPrice),
+          discountAmount: Math.max(0, li.discountAmount),
+        };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
@@ -1153,11 +1165,14 @@ export function SalesView({
                     onClick={() => {
                       const p = products[0];
                       if (p) {
+                        const locked = resolveLockedBatchForProduct(p, stockBatches);
                         setLineItems([
                           ...lineItems,
                           {
                             productId: p.id,
-                            batchExp: '',
+                            batchNo: locked.batchNo,
+                            batchExp: locked.batchExp,
+                            batchLocked: locked.isLocked,
                             mrp: p.mrp || calcMrpFromTp(p.unitPrice),
                             unitPrice: p.unitPrice,
                             quantity: 1,
@@ -1177,7 +1192,7 @@ export function SalesView({
                 <div className="space-y-2 overflow-x-auto">
                   <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[700px]">
                     <div className="col-span-3">ITEM</div>
-                    <div className="col-span-2">BATCH &amp; EXP</div>
+                    <div className="col-span-2">BATCH &amp; EXP (FIXED)</div>
                     <div className="col-span-1 text-right">MRP</div>
                     <div className="col-span-2 text-right">TP / RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
@@ -1185,16 +1200,27 @@ export function SalesView({
                     <div className="col-span-1 text-right">DISC</div>
                     <div className="col-span-1 text-right">DEL</div>
                   </div>
-                  {lineItems.map((li, idx) => (
+                  {lineItems.map((li, idx) => {
+                    const lineProd = products.find((p) => p.id === li.productId);
+                    const batchInfo = lineProd
+                      ? resolveLockedBatchForProduct(lineProd, stockBatches, li.batchNo)
+                      : { batchNo: li.batchNo, expiryDate: '', batchExp: li.batchExp, isLocked: false, options: [] };
+                    return (
                     <div key={idx} className="grid grid-cols-12 gap-1.5 items-center min-w-[700px]">
                       <select
                         value={li.productId}
                         onChange={(e) => {
                           const prod = products.find((p) => p.id === e.target.value);
+                          const locked = prod
+                            ? resolveLockedBatchForProduct(prod, stockBatches)
+                            : { batchNo: '', expiryDate: '', batchExp: '', isLocked: false, options: [] };
                           const copy = [...lineItems];
                           copy[idx] = {
                             ...copy[idx],
                             productId: e.target.value,
+                            batchNo: locked.batchNo,
+                            batchExp: locked.batchExp,
+                            batchLocked: locked.isLocked,
                             unitPrice: prod ? prod.unitPrice : li.unitPrice,
                             mrp: prod ? prod.mrp || calcMrpFromTp(prod.unitPrice) : li.mrp,
                           };
@@ -1208,17 +1234,54 @@ export function SalesView({
                           </option>
                         ))}
                       </select>
-                      <input
-                        type="text"
-                        value={li.batchExp}
-                        onChange={(e) => {
-                          const copy = [...lineItems];
-                          copy[idx].batchExp = e.target.value;
-                          setLineItems(copy);
-                        }}
-                        placeholder="DP5-002 09/27"
-                        className="col-span-2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                      />
+                      {batchInfo.options.length > 1 ? (
+                        <select
+                          value={batchInfo.batchNo}
+                          onChange={(e) => {
+                            const chosen = batchInfo.options.find((o) => o.batchNo === e.target.value);
+                            if (!chosen) return;
+                            const copy = [...lineItems];
+                            copy[idx] = {
+                              ...copy[idx],
+                              batchNo: chosen.batchNo,
+                              batchExp: chosen.batchExp,
+                              batchLocked: true,
+                            };
+                            setLineItems(copy);
+                          }}
+                          title="Locked to Purchase batches — select batch"
+                          className="col-span-2 px-2 py-1.5 text-xs font-mono border border-emerald-300 bg-emerald-50/40 text-slate-900 rounded-lg"
+                        >
+                          {batchInfo.options.map((o) => (
+                            <option key={`${o.batchNo}-${o.expiryDate}`} value={o.batchNo}>
+                              {o.batchExp} ({o.closingUnits})
+                            </option>
+                          ))}
+                        </select>
+                      ) : batchInfo.isLocked ? (
+                        <div className="col-span-2 relative" title="Fixed from Purchase — Batch & Expiry locked">
+                          <input
+                            type="text"
+                            readOnly
+                            value={batchInfo.batchExp}
+                            className="w-full pl-2 pr-6 py-1.5 text-xs font-mono border border-emerald-300 bg-slate-100 text-slate-900 rounded-lg cursor-not-allowed"
+                          />
+                          <Lock className="w-3 h-3 text-emerald-700 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          value={li.batchExp}
+                          onChange={(e) => {
+                            const copy = [...lineItems];
+                            copy[idx].batchExp = e.target.value;
+                            setLineItems(copy);
+                          }}
+                          placeholder="No PO batch (manual)"
+                          title="No received Purchase batch found for this item yet"
+                          className="col-span-2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                        />
+                      )}
                       <input
                         type="number"
                         min={0}
@@ -1290,7 +1353,8 @@ export function SalesView({
                         <X className="w-4 h-4" />
                       </button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

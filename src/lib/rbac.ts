@@ -1,4 +1,4 @@
-import { CCVPermissionKey, CurrencyCode, ModuleId, UserRole } from '../types/erp';
+import type { CCVPermissionKey, CurrencyCode, ModuleId, UserRole } from '../types/erp.ts';
 
 export interface RoleMeta {
   label: string;

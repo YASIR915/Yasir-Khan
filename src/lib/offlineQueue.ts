@@ -26,6 +26,7 @@ import {
   RepTargetMode,
   SalesRep,
   SalesRepItemTargetLine,
+  StockBatch,
   UserProfile,
   Vendor,
   WeeklySchedule,
@@ -529,6 +530,8 @@ export type OfflineOutboxAction =
         stockQty: number;
         reorderLevel: number;
         warehouseLocation?: string;
+        batchNo?: string;
+        expiryDate?: string;
         status: 'active' | 'discontinued';
       };
     }
@@ -652,6 +655,8 @@ export type OfflineOutboxAction =
           productId: string;
           sku: string;
           productName: string;
+          batchNo?: string;
+          expiryDate?: string;
           quantity: number;
           unitCost: number;
           lineTotal: number;
@@ -668,7 +673,18 @@ export type OfflineOutboxAction =
         poNumber: string;
         prevStatus: PurchaseOrderStatus;
         newStatus: PurchaseOrderStatus;
-        items?: Array<{ productId: string; quantity: number }>;
+        vendorName?: string;
+        orderDate?: string;
+        items?: Array<{
+          productId: string;
+          sku?: string;
+          productName?: string;
+          company?: string;
+          unitCost?: number;
+          batchNo?: string;
+          expiryDate?: string;
+          quantity: number;
+        }>;
       };
     };
 
@@ -1630,6 +1646,8 @@ export function applyOutboxOverlayToDataset(
         stockQty: p.stockQty,
         reorderLevel: p.reorderLevel,
         warehouseLocation: p.warehouseLocation,
+        batchNo: p.batchNo,
+        expiryDate: p.expiryDate,
         status: p.status,
         createdBy: actorUid,
       };
@@ -1754,6 +1772,65 @@ export function applyOutboxOverlayToDataset(
           ...patched,
           purchaseOrders: [offlinePo, ...patched.purchaseOrders],
         };
+        if (p.status === 'received' && p.items.length > 0) {
+          const nextBatches: StockBatch[] = [...patched.stockBatches];
+          const prodUpdates = new Map<string, { qty: number; batchNo?: string; expiryDate?: string }>();
+          for (const line of p.items) {
+            const prev = prodUpdates.get(line.productId) || { qty: 0 };
+            prodUpdates.set(line.productId, {
+              qty: prev.qty + line.quantity,
+              batchNo: line.batchNo || prev.batchNo,
+              expiryDate: line.expiryDate || prev.expiryDate,
+            });
+            if (line.batchNo) {
+              const matchedProd = patched.products.find((pr) => pr.id === line.productId);
+              const company = (matchedProd?.category || 'LISKO').trim().toUpperCase().slice(0, 60);
+              const batchKey = `${company}__${line.sku}__${line.batchNo}`.toUpperCase();
+              const existingIdx = nextBatches.findIndex(
+                (b) => `${(b.company || 'LISKO').trim().toUpperCase()}__${b.prodCode}__${b.batchCode}`.toUpperCase() === batchKey
+              );
+              if (existingIdx >= 0) {
+                nextBatches[existingIdx] = {
+                  ...nextBatches[existingIdx],
+                  closingUnits: (Number(nextBatches[existingIdx].closingUnits) || 0) + line.quantity,
+                  expiryDate: line.expiryDate || nextBatches[existingIdx].expiryDate,
+                  date: p.orderDate || nextBatches[existingIdx].date,
+                  supplier: p.vendorName || nextBatches[existingIdx].supplier,
+                };
+              } else {
+                nextBatches.unshift({
+                  id: `stk_off_${line.sku}_${line.batchNo}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                  orgId: patched.settings.orgId,
+                  company,
+                  prodCode: line.sku,
+                  prodName: line.productName,
+                  batchCode: line.batchNo,
+                  expiryDate: line.expiryDate,
+                  batchPrice: line.unitCost,
+                  closingUnits: line.quantity,
+                  closingBonus: 0,
+                  date: p.orderDate,
+                  supplier: p.vendorName,
+                  createdBy: actorUid,
+                });
+              }
+            }
+          }
+          patched = {
+            ...patched,
+            stockBatches: nextBatches,
+            products: patched.products.map((pr) => {
+              const upd = prodUpdates.get(pr.id);
+              if (!upd) return pr;
+              return {
+                ...pr,
+                stockQty: pr.stockQty + upd.qty,
+                ...(upd.batchNo ? { batchNo: upd.batchNo } : {}),
+                ...(upd.expiryDate ? { expiryDate: upd.expiryDate } : {}),
+              };
+            }),
+          };
+        }
       }
     } else if (item.kind === 'update_purchase_order_status') {
       const p = item.payload;
@@ -1764,15 +1841,63 @@ export function applyOutboxOverlayToDataset(
         ),
       };
       if (p.newStatus === 'received' && p.prevStatus !== 'received' && p.items && p.items.length > 0) {
-        const qtyDeltaByProd = new Map<string, number>();
+        const nextBatches: StockBatch[] = [...patched.stockBatches];
+        const prodUpdates = new Map<string, { qty: number; batchNo?: string; expiryDate?: string }>();
         for (const line of p.items) {
-          qtyDeltaByProd.set(line.productId, (qtyDeltaByProd.get(line.productId) || 0) + line.quantity);
+          const prev = prodUpdates.get(line.productId) || { qty: 0 };
+          prodUpdates.set(line.productId, {
+            qty: prev.qty + line.quantity,
+            batchNo: line.batchNo || prev.batchNo,
+            expiryDate: line.expiryDate || prev.expiryDate,
+          });
+          if (line.batchNo) {
+            const matchedProd = patched.products.find((pr) => pr.id === line.productId);
+            const sku = line.sku || matchedProd?.sku || line.productId;
+            const prodName = line.productName || matchedProd?.name || sku;
+            const company = (line.company || matchedProd?.category || 'LISKO').trim().toUpperCase().slice(0, 60);
+            const batchKey = `${company}__${sku}__${line.batchNo}`.toUpperCase();
+            const existingIdx = nextBatches.findIndex(
+              (b) => `${(b.company || 'LISKO').trim().toUpperCase()}__${b.prodCode}__${b.batchCode}`.toUpperCase() === batchKey
+            );
+            if (existingIdx >= 0) {
+              nextBatches[existingIdx] = {
+                ...nextBatches[existingIdx],
+                closingUnits: (Number(nextBatches[existingIdx].closingUnits) || 0) + line.quantity,
+                expiryDate: line.expiryDate || nextBatches[existingIdx].expiryDate,
+                date: p.orderDate || nextBatches[existingIdx].date,
+                supplier: p.vendorName || nextBatches[existingIdx].supplier,
+              };
+            } else {
+              nextBatches.unshift({
+                id: `stk_off_${sku}_${line.batchNo}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+                orgId: patched.settings.orgId,
+                company,
+                prodCode: sku,
+                prodName,
+                batchCode: line.batchNo,
+                expiryDate: line.expiryDate,
+                batchPrice: line.unitCost ?? matchedProd?.costPrice ?? 0,
+                closingUnits: line.quantity,
+                closingBonus: 0,
+                date: p.orderDate || new Date().toISOString().slice(0, 10),
+                supplier: p.vendorName || '',
+                createdBy: actorUid,
+              });
+            }
+          }
         }
         patched = {
           ...patched,
+          stockBatches: nextBatches,
           products: patched.products.map((pr) => {
-            const delta = qtyDeltaByProd.get(pr.id) || 0;
-            return delta > 0 ? { ...pr, stockQty: pr.stockQty + delta } : pr;
+            const upd = prodUpdates.get(pr.id);
+            if (!upd) return pr;
+            return {
+              ...pr,
+              stockQty: pr.stockQty + upd.qty,
+              ...(upd.batchNo ? { batchNo: upd.batchNo } : {}),
+              ...(upd.expiryDate ? { expiryDate: upd.expiryDate } : {}),
+            };
           }),
         };
       }
@@ -1802,6 +1927,8 @@ export async function getOfflinePurchaseOrderItems(poId: string): Promise<Purcha
     productId: it.productId,
     sku: it.sku,
     productName: it.productName,
+    batchNo: it.batchNo,
+    expiryDate: it.expiryDate,
     quantity: it.quantity,
     unitCost: it.unitCost,
     lineTotal: it.lineTotal,

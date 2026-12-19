@@ -506,6 +506,41 @@ export async function updateCCVDetails(
         }
       }
 
+      // Read removed lock docs so tx.delete only runs on existing docs
+      const removedLockRefs = removedInvoices.map((rem) =>
+        doc(db, 'ccvInvoiceLocks', rem.lockId || makeCcvLockDocId(rem.invoiceKey))
+      );
+      const removedLockSnaps = await Promise.all(removedLockRefs.map((r) => tx.get(r)));
+
+      // Read kept lock docs so tx.update vs tx.set chooses safely
+      const keptInvoices = cleanInvoices.filter((inv) => oldLockIds.has(inv.lockId));
+      const keptLockSnaps = await Promise.all(
+        keptInvoices.map((inv) => tx.get(doc(db, 'ccvInvoiceLocks', inv.lockId)))
+      );
+      const keptLockExistsMap = new Map<string, boolean>();
+      keptInvoices.forEach((inv, idx) => {
+        keptLockExistsMap.set(inv.lockId, keptLockSnaps[idx]?.exists() ?? false);
+      });
+
+      // Read manual invoice docs before writing ccv field back-links (admin only)
+      const manualInvIds = new Set<string>();
+      if (actor.role === 'admin') {
+        removedInvoices.forEach((rem) => {
+          if (rem.source === 'manual_invoice' && rem.invoiceId) manualInvIds.add(rem.invoiceId);
+        });
+        addedInvoices.forEach((inv) => {
+          if (inv.source === 'manual_invoice' && inv.invoiceId) manualInvIds.add(inv.invoiceId);
+        });
+      }
+      const existingManualInvSet = new Set<string>();
+      if (manualInvIds.size > 0) {
+        const ids = Array.from(manualInvIds);
+        const invSnaps = await Promise.all(ids.map((id) => tx.get(doc(db, 'invoices', id))));
+        ids.forEach((id, idx) => {
+          if (invSnaps[idx]?.exists()) existingManualInvSet.add(id);
+        });
+      }
+
       const nextAudit = [...(liveCcv.auditTrail || []), auditEntry].slice(-200);
       const shouldSendNotif =
         (updates.status === 'Generated' || updates.status === 'Sent to Warehouse') &&

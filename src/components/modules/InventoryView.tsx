@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Plus, Search, Trash2, X, AlertTriangle, PackageCheck } from 'lucide-react';
 import { CurrencyCode, Product, UserRole } from '../../types/erp';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
+import { formatBatchExp } from '../../lib/batchLock';
 import { ActorContext, adjustProductStock, deleteProduct, saveProduct } from '../../lib/erpService';
 
 interface InventoryViewProps {
@@ -37,6 +38,8 @@ export function InventoryView({
     stockQty: 0,
     reorderLevel: 10,
     warehouseLocation: '',
+    batchNo: '',
+    expiryDate: '',
     status: 'active' as 'active' | 'discontinued',
   });
 
@@ -74,6 +77,8 @@ export function InventoryView({
         stockQty: prod.stockQty,
         reorderLevel: prod.reorderLevel,
         warehouseLocation: prod.warehouseLocation || '',
+        batchNo: prod.batchNo || '',
+        expiryDate: prod.expiryDate || '',
         status: prod.status,
       });
     } else {
@@ -89,6 +94,8 @@ export function InventoryView({
         stockQty: 0,
         reorderLevel: 10,
         warehouseLocation: 'Main Store',
+        batchNo: '',
+        expiryDate: '',
         status: 'active',
       });
     }
@@ -198,6 +205,7 @@ export function InventoryView({
                 <th className="py-3 px-4">SKU</th>
                 <th className="py-3 px-4">Product</th>
                 <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4">Batch &amp; Exp</th>
                 <th className="py-3 px-4 text-right">Net Cost</th>
                 <th className="py-3 px-4 text-right">MRP</th>
                 <th className="py-3 px-4 text-right">TP (-15%)</th>
@@ -210,6 +218,7 @@ export function InventoryView({
               {filtered.map((p) => {
                 const isLow = p.stockQty <= p.reorderLevel;
                 const displayMrp = p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice);
+                const fixedBatchExp = formatBatchExp(p.batchNo, p.expiryDate);
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-4 font-mono text-xs font-semibold text-slate-900">{p.sku}</td>
@@ -220,6 +229,9 @@ export function InventoryView({
                       )}
                     </td>
                     <td className="py-2.5 px-4 text-xs text-slate-600">{p.category}</td>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                      {fixedBatchExp || <span className="text-slate-400">—</span>}
+                    </td>
                     <td className="py-2.5 px-4 text-right font-mono text-slate-600 tabular-nums">
                       {formatMoney(p.costPrice, currency)}
                     </td>
@@ -289,7 +301,7 @@ export function InventoryView({
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-sm text-slate-500">
+                  <td colSpan={10} className="py-12 text-center text-sm text-slate-500">
                     No inventory items match your filter.
                   </td>
                 </tr>
@@ -385,6 +397,16 @@ export function InventoryView({
                     <option value="active">Active</option>
                     <option value="discontinued">Discontinued</option>
                   </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Fixed Batch No. (Purchase)</label>
+                  <input maxLength={40} value={form.batchNo} onChange={(e) => setForm({ ...form, batchNo: e.target.value.toUpperCase() })} placeholder="e.g. DP5-002" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Fixed Expiry (MM/YY)</label>
+                  <input maxLength={20} value={form.expiryDate} onChange={(e) => setForm({ ...form, expiryDate: e.target.value })} placeholder="e.g. 09/27" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
               </div>
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">

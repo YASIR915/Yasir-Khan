@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Trash2, CheckCircle2, PackagePlus, X, Ban } from 'lucide-react';
+import { Plus, Search, Trash2, CheckCircle2, PackagePlus, X, Ban, Eye, Lock } from 'lucide-react';
 import {
   AccountOnMode,
   Customer,
@@ -7,6 +7,7 @@ import {
   OrgSettings,
   Product,
   PurchaseOrder,
+  PurchaseOrderItem,
   PurchaseOrderStatus,
   UserRole,
   Vendor,
@@ -22,7 +23,9 @@ import {
   createPurchaseOrderWithItems,
   deletePurchaseOrder,
   deleteVendor,
+  fetchPurchaseOrderItems,
   saveVendor,
+  updatePurchaseOrderItemBatches,
   updatePurchaseOrderStatus,
 } from '../../lib/erpService';
 
@@ -75,7 +78,14 @@ export function ProcurementView({
   const [expectedDate, setExpectedDate] = useState(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   const [poStatus, setPoStatus] = useState<PurchaseOrderStatus>('pending_approval');
   const [poNotes, setPoNotes] = useState('');
-  const [items, setItems] = useState<Array<{ productId: string; quantity: number; unitCost: number }>>([]);
+  const [items, setItems] = useState<
+    Array<{ productId: string; batchNo: string; expiryDate: string; quantity: number; unitCost: number }>
+  >([]);
+
+  // PO inspect / receive modal (verify & lock batch/expiry)
+  const [inspectPo, setInspectPo] = useState<PurchaseOrder | null>(null);
+  const [inspectPoItems, setInspectPoItems] = useState<PurchaseOrderItem[]>([]);
+  const [loadingPoItems, setLoadingPoItems] = useState(false);
 
   // Vendor modal
   const [showVendorModal, setShowVendorModal] = useState(false);
@@ -200,7 +210,7 @@ export function ProcurementView({
     syncPoDualFromVendor(vId);
     setPoStatus(rbac.canApprovePO(role) ? 'approved' : 'pending_approval');
     setPoNotes('');
-    setItems(p ? [{ productId: p.id, quantity: 10, unitCost: p.costPrice }] : []);
+    setItems(p ? [{ productId: p.id, batchNo: '', expiryDate: '', quantity: 10, unitCost: p.costPrice }] : []);
     setShowPoModal(true);
   };
 
@@ -222,9 +232,17 @@ export function ProcurementView({
     const validLines = items
       .map((li) => {
         const prod = products.find((p) => p.id === li.productId);
-        return prod ? { product: prod, quantity: Math.max(1, li.quantity), unitCost: Math.max(0, li.unitCost) } : null;
+        return prod
+          ? {
+              product: prod,
+              batchNo: li.batchNo.trim(),
+              expiryDate: li.expiryDate.trim(),
+              quantity: Math.max(1, li.quantity),
+              unitCost: Math.max(0, li.unitCost),
+            }
+          : null;
       })
-      .filter((x): x is { product: Product; quantity: number; unitCost: number } => x !== null);
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
     if (validLines.length === 0) {
       setErrorMsg('Add at least one SKU line item.');
@@ -262,7 +280,68 @@ export function ProcurementView({
     }
   };
 
+  const openPoInspect = async (po: PurchaseOrder) => {
+    setErrorMsg(null);
+    setInspectPo(po);
+    setInspectPoItems([]);
+    setLoadingPoItems(true);
+    try {
+      const rows = await fetchPurchaseOrderItems(po.id);
+      setInspectPoItems(rows);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load purchase order items.');
+    } finally {
+      setLoadingPoItems(false);
+    }
+  };
+
+  const handleConfirmReceiveWithBatches = async () => {
+    if (!inspectPo) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await updatePurchaseOrderItemBatches(
+        actor,
+        inspectPo,
+        inspectPoItems.map((it) => ({
+          itemId: it.id,
+          batchNo: it.batchNo,
+          expiryDate: it.expiryDate,
+        }))
+      );
+      await updatePurchaseOrderStatus(
+        actor,
+        inspectPo,
+        'received',
+        products,
+        inspectPoItems.map((it) => {
+          const prod = products.find((p) => p.id === it.productId);
+          return {
+            productId: it.productId,
+            sku: it.sku,
+            productName: it.productName,
+            company: prod?.category || 'LISKO',
+            unitCost: it.unitCost,
+            batchNo: it.batchNo,
+            expiryDate: it.expiryDate,
+            quantity: it.quantity,
+          };
+        })
+      );
+      setInspectPo(null);
+      await onReload();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to receive PO and lock batches.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handlePoAction = async (po: PurchaseOrder, next: PurchaseOrderStatus) => {
+    if (next === 'received') {
+      await openPoInspect(po);
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -476,6 +555,14 @@ export function ProcurementView({
                       </td>
                       <td className="py-2.5 px-4 text-right">
                         <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openPoInspect(po)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
+                          </button>
                           {canApprove && (
                             <button
                               type="button"
@@ -624,7 +711,7 @@ export function ProcurementView({
       {/* PO Modal */}
       {showPoModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 {rbac.canApprovePO(role) ? 'Create Purchase Order' : 'Submit Purchase Request'}
@@ -661,6 +748,7 @@ export function ProcurementView({
                   >
                     <option value="pending_approval">Pending Approval</option>
                     {rbac.canApprovePO(role) && <option value="approved">Approved</option>}
+                    {rbac.canApprovePO(role) && <option value="received">Received in Stock (Lock Batch)</option>}
                     <option value="draft">Draft</option>
                   </select>
                 </div>
@@ -738,38 +826,102 @@ export function ProcurementView({
 
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold text-slate-700">Order Items</span>
+                  <span className="text-xs font-semibold text-slate-700">
+                    Order Items (Batch No. &amp; Expiry entered here are locked into Invoices)
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
                       const p = products[0];
-                      if (p) setItems([...items, { productId: p.id, quantity: 10, unitCost: p.costPrice }]);
+                      if (p) {
+                        setItems([
+                          ...items,
+                          { productId: p.id, batchNo: '', expiryDate: '', quantity: 10, unitCost: p.costPrice },
+                        ]);
+                      }
                     }}
                     className="text-xs font-medium text-blue-700 hover:text-blue-800"
                   >
                     + Add Line Item
                   </button>
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-2 overflow-x-auto">
+                  <div className="grid grid-cols-12 gap-2 text-[11px] font-semibold text-slate-500 px-1 min-w-[640px]">
+                    <div className="col-span-4">PRODUCT</div>
+                    <div className="col-span-2">BATCH NO.</div>
+                    <div className="col-span-2">EXPIRY (MM/YY)</div>
+                    <div className="col-span-1 text-right">QTY</div>
+                    <div className="col-span-2 text-right">COST</div>
+                    <div className="col-span-1 text-right">DEL</div>
+                  </div>
                   {items.map((li, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center min-w-[640px]">
                       <select
                         value={li.productId}
                         onChange={(e) => {
                           const prod = products.find((p) => p.id === e.target.value);
                           const copy = [...items];
-                          copy[idx] = { productId: e.target.value, quantity: li.quantity, unitCost: prod ? prod.costPrice : li.unitCost };
+                          copy[idx] = {
+                            ...copy[idx],
+                            productId: e.target.value,
+                            unitCost: prod ? prod.costPrice : li.unitCost,
+                          };
                           setItems(copy);
                         }}
-                        className="col-span-6 px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                        className="col-span-4 px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
                       >
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>
                         ))}
                       </select>
-                      <input type="number" min={1} value={li.quantity} onChange={(e) => { const copy = [...items]; copy[idx].quantity = Math.max(1, Number(e.target.value) || 1); setItems(copy); }} className="col-span-2 px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-                      <input type="number" min={0} step="0.01" value={li.unitCost} onChange={(e) => { const copy = [...items]; copy[idx].unitCost = Math.max(0, Number(e.target.value) || 0); setItems(copy); }} className="col-span-3 px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
-                      <button type="button" onClick={() => setItems(items.filter((_, i) => i !== idx))} className="col-span-1 p-2 text-slate-400 hover:text-red-700">
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={li.batchNo}
+                        onChange={(e) => {
+                          const copy = [...items];
+                          copy[idx].batchNo = e.target.value.toUpperCase();
+                          setItems(copy);
+                        }}
+                        placeholder="DP5-002"
+                        className="col-span-2 px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={li.expiryDate}
+                        onChange={(e) => {
+                          const copy = [...items];
+                          copy[idx].expiryDate = e.target.value;
+                          setItems(copy);
+                        }}
+                        placeholder="09/27"
+                        className="col-span-2 px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        value={li.quantity}
+                        onChange={(e) => {
+                          const copy = [...items];
+                          copy[idx].quantity = Math.max(1, Number(e.target.value) || 1);
+                          setItems(copy);
+                        }}
+                        className="col-span-1 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={li.unitCost}
+                        onChange={(e) => {
+                          const copy = [...items];
+                          copy[idx].unitCost = Math.max(0, Number(e.target.value) || 0);
+                          setItems(copy);
+                        }}
+                        className="col-span-2 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                      />
+                      <button type="button" onClick={() => setItems(items.filter((_, i) => i !== idx))} className="col-span-1 p-2 text-slate-400 hover:text-red-700 justify-self-end">
                         <X className="w-4 h-4" />
                       </button>
                     </div>
@@ -794,6 +946,139 @@ export function ProcurementView({
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* PO Inspect / Receive Batch Lock Modal */}
+      {inspectPo && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <span>Purchase Order {inspectPo.poNumber}</span>
+                  {inspectPo.status === 'received' && (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-green-700">
+                      <Lock className="w-3.5 h-3.5" />
+                      Batch Locked in Stock
+                    </span>
+                  )}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {inspectPo.vendorName} · Order Date: {inspectPo.orderDate} · Status: {PO_STATUS_META[inspectPo.status].label}
+                </p>
+              </div>
+              <button type="button" onClick={() => setInspectPo(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingPoItems ? (
+              <div className="py-10 text-center text-sm text-slate-500">Loading purchase items...</div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-2.5 px-3">SKU &amp; Product</th>
+                      <th className="py-2.5 px-3">Batch No.</th>
+                      <th className="py-2.5 px-3">Expiry (MM/YY)</th>
+                      <th className="py-2.5 px-3 text-right">Qty</th>
+                      <th className="py-2.5 px-3 text-right">Unit Cost</th>
+                      <th className="py-2.5 px-3 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {inspectPoItems.map((it, idx) => {
+                      const canEditBatch = rbac.canApprovePO(role) && inspectPo.status === 'approved';
+                      return (
+                        <tr key={it.id}>
+                          <td className="py-2 px-3">
+                            <div className="font-medium text-slate-900">{it.productName}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{it.sku}</div>
+                          </td>
+                          <td className="py-2 px-3">
+                            {canEditBatch ? (
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={it.batchNo || ''}
+                                onChange={(e) => {
+                                  const copy = [...inspectPoItems];
+                                  copy[idx] = { ...copy[idx], batchNo: e.target.value.toUpperCase() };
+                                  setInspectPoItems(copy);
+                                }}
+                                placeholder="DP5-002"
+                                className="w-28 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                              />
+                            ) : (
+                              <span className="font-mono text-slate-800">{it.batchNo || '—'}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3">
+                            {canEditBatch ? (
+                              <input
+                                type="text"
+                                maxLength={20}
+                                value={it.expiryDate || ''}
+                                onChange={(e) => {
+                                  const copy = [...inspectPoItems];
+                                  copy[idx] = { ...copy[idx], expiryDate: e.target.value };
+                                  setInspectPoItems(copy);
+                                }}
+                                placeholder="09/27"
+                                className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                              />
+                            ) : (
+                              <span className="font-mono text-slate-800">{it.expiryDate || '—'}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono">{it.quantity}</td>
+                          <td className="py-2 px-3 text-right font-mono">{formatMoney(it.unitCost, currency)}</td>
+                          <td className="py-2 px-3 text-right font-mono font-medium">{formatMoney(it.lineTotal, currency)}</td>
+                        </tr>
+                      );
+                    })}
+                    {inspectPoItems.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                          No line items found for this purchase order.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
+              <div className="text-xs text-slate-600">
+                {rbac.canApprovePO(role) && inspectPo.status === 'approved'
+                  ? 'Verify Batch No. and Expiry before receiving. Once received, these values are locked into Invoices.'
+                  : `Order Total: ${formatMoney(inspectPo.totalAmount, currency)}`}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInspectPo(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Close
+                </button>
+                {rbac.canApprovePO(role) && inspectPo.status === 'approved' && (
+                  <button
+                    type="button"
+                    disabled={busy || loadingPoItems}
+                    onClick={handleConfirmReceiveWithBatches}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white rounded-lg"
+                  >
+                    <PackagePlus className="w-3.5 h-3.5" />
+                    <span>{busy ? 'Receiving...' : 'Receive Stock & Lock Batch'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

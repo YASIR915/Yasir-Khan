@@ -1,4 +1,5 @@
-import {
+import { PRINCIPAL_COMPANIES } from '../types/erp.ts';
+import type {
   CCVDocument,
   CCVInvoiceItemLine,
   CCVInvoiceLock,
@@ -10,11 +11,10 @@ import {
   Invoice,
   InvoiceItem,
   ItemNetRate,
-  PRINCIPAL_COMPANIES,
   Product,
   UserRole,
-} from '../types/erp';
-import { hasCcvPermission } from './rbac';
+} from '../types/erp.ts';
+import { hasCcvPermission } from './rbac.ts';
 
 export const CCV_STATUS_ORDER: CCVStatus[] = [
   'Draft',

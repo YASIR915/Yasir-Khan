@@ -1999,6 +1999,7 @@ function ErpWorkspace() {
               distributionSales={distributionSales}
               invoices={invoices}
               products={products}
+              stockBatches={stockBatches}
               salesReps={salesReps}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}

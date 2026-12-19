@@ -251,6 +251,8 @@ export interface Product {
   stockQty: number;
   reorderLevel: number;
   warehouseLocation?: string;
+  batchNo?: string;
+  expiryDate?: string;
   status: 'active' | 'discontinued';
   createdBy: string;
   createdAt?: unknown;
@@ -359,6 +361,8 @@ export interface PurchaseOrderItem {
   productId: string;
   sku: string;
   productName: string;
+  batchNo?: string;
+  expiryDate?: string;
   quantity: number;
   unitCost: number;
   lineTotal: number;
@@ -465,6 +469,7 @@ export interface StockBatch {
   prodCode: string;
   prodName?: string;
   batchCode: string;
+  expiryDate?: string;
   batchPrice: number;
   closingUnits: number;
   closingBonus: number;
