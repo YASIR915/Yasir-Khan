@@ -50,7 +50,7 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Install Capacitor CLI & Android platform (build-time only)
-        run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Build offline web bundle (dist/)
         env:

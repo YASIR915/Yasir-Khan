@@ -36,7 +36,7 @@ Requirements: **Node.js 22**, **Java 21**, **Android Studio**.
 npm install --legacy-peer-deps
 
 # 2. Build-time Capacitor packages install karein
-npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
 # 3. Offline bundle build karein (live server URL ke saath)
 # PowerShell (Windows):
