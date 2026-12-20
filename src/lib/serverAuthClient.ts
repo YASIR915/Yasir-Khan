@@ -87,6 +87,15 @@ export async function getActiveBearerToken(): Promise<string | null> {
   return null;
 }
 
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '';
+const API_BASE_URL = RAW_API_BASE.trim().replace(/\/+$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const token = await getActiveBearerToken();
   const headers = new Headers(init.headers || {});
@@ -96,7 +105,7 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(resolveApiUrl(url), { ...init, headers });
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
   try {
@@ -112,7 +121,7 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
 
 export async function fetchPublicBranding(): Promise<ServerBranding> {
   try {
-    const res = await fetch('/api/branding');
+    const res = await fetch(resolveApiUrl('/api/branding'));
     if (!res.ok) return { erpName: APP_SOFTWARE_NAME, companyName: APP_COMPANY_NAME };
     return (await res.json()) as ServerBranding;
   } catch {
@@ -124,7 +133,7 @@ export async function staffUsernameLogin(
   username: string,
   password: string
 ): Promise<{ token: string; user: StaffCredentialView }> {
-  const res = await fetch('/api/auth/login', {
+  const res = await fetch(resolveApiUrl('/api/auth/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
@@ -241,7 +250,7 @@ export interface ServerBackupInfo {
 
 export async function fetchAppVersion(): Promise<ServerAppVersionInfo | null> {
   try {
-    const res = await fetch('/api/app-version', { cache: 'no-store' });
+    const res = await fetch(resolveApiUrl('/api/app-version'), { cache: 'no-store' });
     if (!res.ok) return null;
     return (await res.json()) as ServerAppVersionInfo;
   } catch {
@@ -283,7 +292,7 @@ export async function downloadServerBackupJson(fileName: string): Promise<void> 
   const token = await getActiveBearerToken();
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const res = await fetch('/api/erp/backups/' + encodeURIComponent(fileName), { headers });
+  const res = await fetch(resolveApiUrl('/api/erp/backups/' + encodeURIComponent(fileName)), { headers });
   if (!res.ok) {
     throw new Error('Failed to download server backup file.');
   }

@@ -28,7 +28,7 @@ import {
   validateCcvTransition,
 } from './ccvEngine';
 import { ActorContext, isStaffServerSession, shouldQueueOfflineLocally } from './erpService';
-import { getActiveBearerToken } from './serverAuthClient';
+import { getActiveBearerToken, resolveApiUrl } from './serverAuthClient';
 
 function clampText(value: string | undefined, maxLen: number): string {
   return (value ?? '').trim().slice(0, maxLen);
@@ -71,7 +71,7 @@ async function callStaffCcvServerAction<T>(body: Record<string, unknown>): Promi
   const token = await getActiveBearerToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch('/api/erp/ccv/action', {
+  const res = await fetch(resolveApiUrl('/api/erp/ccv/action'), {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
