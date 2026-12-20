@@ -1393,15 +1393,28 @@ export async function createInvoiceWithItems(
     }
     currentWritePath = `customers/${customerId}`;
     let custExistsOnServer = false;
+    let custCheckSource: 'server' | 'cache_fallback' = 'server';
+    let custServerErr: string | null = null;
+    let custOrgId: string | null = null;
     try {
       const custSnap = await getDocFromServer(doc(db, 'customers', customerId));
       custExistsOnServer = custSnap.exists();
+      if (custExistsOnServer) {
+        const cd = custSnap.data() as { orgId?: unknown };
+        custOrgId = typeof cd.orgId === 'string' ? cd.orgId : String(cd.orgId ?? null);
+      }
     } catch (custErr) {
       if (isLikelyOfflineError(custErr)) {
         throw custErr;
       }
+      custCheckSource = 'cache_fallback';
+      custServerErr = custErr instanceof Error ? custErr.message.slice(0, 120) : String(custErr).slice(0, 120);
       const custSnap = await getDoc(doc(db, 'customers', customerId));
       custExistsOnServer = custSnap.exists();
+      if (custExistsOnServer) {
+        const cd = custSnap.data() as { orgId?: unknown };
+        custOrgId = typeof cd.orgId === 'string' ? cd.orgId : String(cd.orgId ?? null);
+      }
     }
     if (!custExistsOnServer) {
       isValidationError = true;
@@ -1656,23 +1669,69 @@ export async function createInvoiceWithItems(
         currentWritePath = `${path} [isolated:invoice_only]`;
         await setDoc(invoiceRef, attempt.finalPayload);
       } catch (invOnlyErr) {
-        // Invoice document itself is denied — nothing was written; report exact payload metadata
+        // Invoice document itself is denied — log a compact, untruncated probe before throwing
+        const allowedKeys = new Set([
+          'orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv',
+          'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn',
+          'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry',
+          'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode',
+          'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate',
+          'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits',
+          'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount',
+          'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId',
+          'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress',
+          'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo',
+          'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry',
+          'createdBy', 'approvedBy', 'createdAt', 'updatedAt',
+        ]);
+        const requiredKeys = [
+          'orgId', 'invoiceNumber', 'customerId', 'customerName', 'status',
+          'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount',
+          'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt',
+        ];
+        const p = attempt.finalPayload;
+        const extraKeys = Object.keys(p).filter((k) => !allowedKeys.has(k));
+        const missingKeys = requiredKeys.filter((k) => !(k in p));
+        const badNums = Object.entries(p)
+          .filter(([, v]) => typeof v === 'number' && (!Number.isFinite(v) || v < 0))
+          .map(([k, v]) => `${k}=${v}`);
+        let tokEmail: string | null = null;
+        let tokVerified: boolean | null = null;
+        try {
+          const tok = await auth.currentUser?.getIdTokenResult();
+          tokEmail = typeof tok?.claims?.email === 'string' ? tok.claims.email : null;
+          tokVerified = typeof tok?.claims?.email_verified === 'boolean' ? tok.claims.email_verified : null;
+        } catch {
+          // ignore token inspection error
+        }
+        const probe = {
+          code: (invOnlyErr as { code?: string })?.code || 'unknown',
+          invId: invoiceId,
+          invIdOk: FIELD_LIMITS.ID_REGEX.test(invoiceId) && invoiceId.length <= 128,
+          invNum: p.invoiceNumber,
+          org: p.orgId,
+          st: p.status,
+          acct: p.accountOn,
+          custId: customerId,
+          custSrc: custCheckSource,
+          custOrg: custOrgId,
+          custErr: custServerErr,
+          smLen: typeof p.salesmanName === 'string' ? p.salesmanName.length : -1,
+          yr: p.invoiceYear,
+          seq: p.invoiceSequence,
+          wht: p.whtRate,
+          cbEq: p.createdBy === auth.currentUser?.uid,
+          abEq: !('approvedBy' in p) || p.approvedBy === auth.currentUser?.uid,
+          tokEmail,
+          tokVer: tokVerified,
+          extra: extraKeys,
+          miss: missingKeys,
+          badNums,
+        };
+        console.error('INV_RULE_PROBE:', JSON.stringify(probe));
         debugMeta = {
-          ...debugMeta,
-          isolatedFailedDoc: path,
-          invoiceIdOk: FIELD_LIMITS.ID_REGEX.test(invoiceId) && invoiceId.length <= 128,
-          customerIdOk: FIELD_LIMITS.ID_REGEX.test(customerId) && customerId.length <= 128,
-          orgId: attempt.finalPayload.orgId,
-          status: attempt.finalPayload.status,
-          issueDate: attempt.finalPayload.issueDate,
-          dueDate: attempt.finalPayload.dueDate,
-          invoiceNumber: attempt.finalPayload.invoiceNumber,
-          invoiceYear: attempt.finalPayload.invoiceYear,
-          invoiceSequence: attempt.finalPayload.invoiceSequence,
-          salesmanCode: attempt.finalPayload.salesmanCode || null,
-          bookerCode: attempt.finalPayload.bookerCode || null,
-          createdByMatchesAuth: attempt.finalPayload.createdBy === auth.currentUser?.uid,
-          approvedByMatchesAuth: attempt.finalPayload.approvedBy === auth.currentUser?.uid,
+          ...probe,
+          step: 'isolated_invoice_only_denied',
           invOnlyErr: invOnlyErr instanceof Error ? invOnlyErr.message : String(invOnlyErr),
         };
         throw invOnlyErr;

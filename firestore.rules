@@ -277,9 +277,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidInvoice(data) {
+    function isValidInvoiceKeys(data) {
       return data.keys().hasAll(['orgId', 'invoiceNumber', 'customerId', 'customerName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
+        && data.keys()
+          .removeAll(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount'])
+          .removeAll(['whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
+          .size() == 0;
+    }
+
+    function isValidInvoice(data) {
+      return isValidInvoiceKeys(data)
         && isValidInvoiceCore(data)
         && isValidInvoiceParty(data)
         && isValidInvoiceTotals(data)
@@ -1181,11 +1188,26 @@ service cloud.firestore {
       allow list: if isAdmin() && resource.data.orgId == 'atlas-hq';
       allow create: if isAdmin()
         && isValidId(invoiceId)
-        && isValidInvoice(incoming())
-        && 'salesmanName' in incoming()
-        && incoming().salesmanName is string
-        && incoming().salesmanName.size() >= 1
-        && incoming().salesmanName.size() <= 100
+        && isOrgData(incoming())
+        && incoming().keys().size() <= 53
+        && incoming().invoiceNumber is string && incoming().invoiceNumber.size() >= 3 && incoming().invoiceNumber.size() <= 32
+        && isValidId(incoming().customerId)
+        && incoming().customerName is string && incoming().customerName.size() >= 1 && incoming().customerName.size() <= 120
+        && incoming().salesmanName is string && incoming().salesmanName.size() >= 1 && incoming().salesmanName.size() <= 100
+        && incoming().status in ['draft', 'issued', 'paid', 'overdue', 'void']
+        && incoming().issueDate is string && incoming().issueDate.size() >= 4 && incoming().issueDate.size() <= 20
+        && incoming().dueDate is string && incoming().dueDate.size() >= 4 && incoming().dueDate.size() <= 20
+        && incoming().subtotal is number && incoming().subtotal >= 0
+        && incoming().taxRate is number && incoming().taxRate >= 0 && incoming().taxRate <= 100
+        && incoming().taxAmount is number && incoming().taxAmount >= 0
+        && incoming().totalAmount is number && incoming().totalAmount >= 0
+        && incoming().itemCount is number && incoming().itemCount >= 0
+        && (!('whtRate' in incoming()) || (incoming().whtRate is number && incoming().whtRate >= 0 && incoming().whtRate <= 100))
+        && (!('whtAmount' in incoming()) || (incoming().whtAmount is number && incoming().whtAmount >= 0))
+        && (!('invoiceYear' in incoming()) || (incoming().invoiceYear is number && incoming().invoiceYear >= 2000 && incoming().invoiceYear <= 2100))
+        && (!('invoiceSequence' in incoming()) || (incoming().invoiceSequence is number && incoming().invoiceSequence >= 1))
+        && (!('accountOn' in incoming()) || incoming().accountOn in ['normal', 'fake'])
+        && (!('approvedBy' in incoming()) || isValidId(incoming().approvedBy))
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
