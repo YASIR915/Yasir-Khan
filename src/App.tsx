@@ -49,6 +49,8 @@ import { MRTargetsView } from './components/modules/MRTargetsView';
 import { MRSalesView } from './components/modules/MRSalesView';
 import { InvestmentsView } from './components/modules/InvestmentsView';
 import { CashBookView } from './components/modules/CashBookView';
+import { PaymentOutView } from './components/modules/PaymentOutView';
+import { BanksView } from './components/modules/BanksView';
 import { ProfitView } from './components/modules/ProfitView';
 import { ItemListView } from './components/modules/ItemListView';
 import { SalesView } from './components/modules/SalesView';
@@ -63,22 +65,29 @@ import { AuditTrailView, OrgSettingsView } from './components/modules/AuditSetti
 import { BackupCenterView } from './components/modules/BackupCenterView';
 import { PartyLedgerView } from './components/modules/PartyLedgerView';
 import { CashReceiptSingleView } from './components/modules/CashReceiptSingleView';
+import { InvoiceCashReceiptView } from './components/modules/InvoiceCashReceiptView';
 import { CashSummaryMultipleView } from './components/modules/CashSummaryMultipleView';
 import { RecoveryReportsView } from './components/modules/RecoveryReportsView';
 import { MRSalarySlipView } from './components/modules/MRSalarySlipView';
 import { CCVModuleView } from './components/modules/CCVModuleView';
 import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
 import { SalesmanView } from './components/modules/SalesmanView';
+import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
+import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
 import { fetchSalesmen } from './lib/salesmanService';
+import { fetchClaims, fetchClaimSettlements } from './lib/claimsService';
 import {
   ALL_MODULES_META,
   AttendanceLog,
+  BankAccount,
   BookerOrder,
   CashBookEntry,
   CCVDocument,
   CCVInvoiceLock,
   CCVNotification,
+  ClaimSettlement,
   Customer,
+  CustomerClaim,
   CustomerTarget,
   DistributionSale,
   Expense,
@@ -105,6 +114,7 @@ import {
   ActorContext,
   DEFAULT_SETTINGS,
   fetchAttendanceLogsForActor,
+  fetchBanks,
   fetchBookerOrders,
   fetchCashBookEntries,
   fetchCustomers,
@@ -190,8 +200,13 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   mr_sales: 'Area, Party & Custom Date Sales',
   investments: 'Doctor & Pharmacy Investments (%)',
   cashbook: 'Cash Book Ledger',
+  payment_out: 'Payment Out (Cash & Bank Only)',
+  banks: 'Banks & Ledgers',
+  claims: 'Customer Discount Claims (20–30 Day Tracker)',
+  claim_settlements: 'Claim Settlement (Credit Note / Cash / Stock)',
   party_ledger: 'Party Balance Ledger & Under Salesman',
   cash_receipt: 'Cash Receipt — Single Party',
+  invoice_receipt: 'Invoice-Wise Cash Receipt',
   cash_summary_multi: 'CASH SUMMARY MULTIPLE',
   recovery_reports: 'Recovery, Balance & Collection Reports',
   salary_slips: 'MR Salary Slip & Payroll',
@@ -257,6 +272,10 @@ function ErpWorkspace() {
   const [customerTargets, setCustomerTargets] = useState<CustomerTarget[]>([]);
   const [investments, setInvestments] = useState<Investment[]>([]);
   const [cashBookEntries, setCashBookEntries] = useState<CashBookEntry[]>([]);
+  const [banks, setBanks] = useState<BankAccount[]>([]);
+  const [claims, setClaims] = useState<CustomerClaim[]>([]);
+  const [claimSettlements, setClaimSettlements] = useState<ClaimSettlement[]>([]);
+  const [pendingSettleClaimId, setPendingSettleClaimId] = useState<string | null>(null);
   const [salesReps, setSalesReps] = useState<SalesRep[]>([]);
   const [salesRepTargets, setSalesRepTargets] = useState<SalesRepTarget[]>([]);
   const [bookerOrders, setBookerOrders] = useState<BookerOrder[]>([]);
@@ -381,6 +400,11 @@ function ErpWorkspace() {
       setItemRates(restrictedMR ? [] : ds.itemRates || []);
       setInvestments(restrictedMR ? [] : ds.investments || []);
       setCashBookEntries(restrictedMR ? [] : ds.cashBookEntries || []);
+      if (restrictedMR) {
+        setBanks([]);
+        setClaims([]);
+        setClaimSettlements([]);
+      }
       setSalesReps(ds.salesReps || []);
       setSalesRepTargets(ds.salesRepTargets || []);
       setBookerOrders(ds.bookerOrders || []);
@@ -534,6 +558,9 @@ function ErpWorkspace() {
         ccvLockList,
         ccvNotifList,
         salesmenList,
+        bankList,
+        claimList,
+        claimSettlementList,
       ] = await Promise.all([
         fetchOrgSettings(),
         fetchCustomers(),
@@ -560,7 +587,15 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as CCVInvoiceLock[]) : fetchCCVInvoiceLocks(),
         isRestrictedMR ? Promise.resolve([] as CCVNotification[]) : fetchCCVNotifications(),
         isRestrictedMR ? Promise.resolve([] as SalesmanDocument[]) : fetchSalesmen(),
+        isRestrictedMR ? Promise.resolve([] as BankAccount[]) : fetchBanks().catch(() => [] as BankAccount[]),
+        isRestrictedMR ? Promise.resolve([] as CustomerClaim[]) : fetchClaims().catch(() => [] as CustomerClaim[]),
+        isRestrictedMR ? Promise.resolve([] as ClaimSettlement[]) : fetchClaimSettlements().catch(() => [] as ClaimSettlement[]),
       ]);
+      if (!isRestrictedMR) {
+        setBanks(bankList);
+        setClaims(claimList);
+        setClaimSettlements(claimSettlementList);
+      }
       const fullDataset: ErpBackupDataset = {
         settings: cfg,
         customers: custList,
@@ -1853,9 +1888,80 @@ function ErpWorkspace() {
               companyName={settings.companyName}
               companies={effectiveCompanies}
               customers={customers}
+              vendors={vendors}
+              distributionSales={distributionSales}
+              entries={cashBookEntries}
+              banks={banks}
+              onReload={loadWorkspaceData}
+              onOpenBanks={() => setActiveModule('banks')}
+            />
+          )}
+
+          {activeModule === 'payment_out' && canAccessModule(effectiveRole, 'payment_out', customModules) && (
+            <PaymentOutView
+              role={effectiveRole}
+              actor={actor}
+              settings={settings}
+              companies={effectiveCompanies}
+              vendors={vendors}
+              purchaseOrders={purchaseOrders}
+              banks={banks}
+              customers={customers}
               distributionSales={distributionSales}
               entries={cashBookEntries}
               onReload={loadWorkspaceData}
+              onOpenBanks={() => setActiveModule('banks')}
+            />
+          )}
+
+          {activeModule === 'banks' && canAccessModule(effectiveRole, 'banks', customModules) && (
+            <BanksView
+              role={effectiveRole}
+              actor={actor}
+              settings={settings}
+              banks={banks}
+              cashBookEntries={cashBookEntries}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'claims' && canAccessModule(effectiveRole, 'claims', customModules) && (
+            <CustomerClaimsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              salesReps={salesReps}
+              claims={claims}
+              settlements={claimSettlements}
+              onReload={loadWorkspaceData}
+              onOpenSettlementForClaim={(claimId) => {
+                setPendingSettleClaimId(claimId);
+                setActiveModule('claim_settlements');
+              }}
+            />
+          )}
+
+          {activeModule === 'claim_settlements' && canAccessModule(effectiveRole, 'claim_settlements', customModules) && (
+            <ClaimSettlementsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              claims={claims}
+              settlements={claimSettlements}
+              products={products}
+              banks={banks}
+              cashBookEntries={cashBookEntries}
+              initialClaimId={pendingSettleClaimId}
+              onClearInitialClaim={() => setPendingSettleClaimId(null)}
+              onReload={loadWorkspaceData}
+              onOpenBanks={() => setActiveModule('banks')}
             />
           )}
 
@@ -1889,6 +1995,24 @@ function ErpWorkspace() {
               cashBookEntries={cashBookEntries}
               salesReps={salesReps}
               onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'invoice_receipt' && canAccessModule(effectiveRole, 'invoice_receipt', customModules) && (
+            <InvoiceCashReceiptView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              recoveryVouchers={recoveryVouchers}
+              cashBookEntries={cashBookEntries}
+              banks={banks}
+              salesReps={salesReps}
+              onReload={loadWorkspaceData}
+              onOpenBanks={() => setActiveModule('banks')}
             />
           )}
 
@@ -2161,6 +2285,7 @@ function ErpWorkspace() {
               distributionSales={distributionSales}
               vendors={vendors}
               purchaseOrders={purchaseOrders}
+              cashBookEntries={cashBookEntries}
               products={products}
               onReload={loadWorkspaceData}
             />
@@ -2268,6 +2393,7 @@ function ErpWorkspace() {
           invoices={invoices}
           salesReps={salesReps}
           products={products}
+          vendors={vendors}
           distributionSales={distributionSales}
           ccvs={ccvs}
           onSelectModule={(mod) => setActiveModule(mod)}

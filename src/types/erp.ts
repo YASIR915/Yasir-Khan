@@ -26,6 +26,7 @@ export type ModuleId =
   | 'settings'
   | 'party_ledger'
   | 'cash_receipt'
+  | 'invoice_receipt'
   | 'cash_summary_multi'
   | 'recovery_reports'
   | 'salary_slips'
@@ -39,7 +40,11 @@ export type ModuleId =
   | 'salesman_new'
   | 'salesman_list'
   | 'salesman_reports'
-  | 'tax_register';
+  | 'tax_register'
+  | 'payment_out'
+  | 'banks'
+  | 'claims'
+  | 'claim_settlements';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -89,6 +94,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_reports', label: 'CCV Reports', category: 'Reports' },
   { id: 'party_ledger', label: 'Party Balance Ledger', category: 'Operations' },
   { id: 'cash_receipt', label: 'Cash Receipt Single', category: 'Operations' },
+  { id: 'invoice_receipt', label: 'Invoice-Wise Cash Receipt', category: 'Operations' },
   { id: 'cash_summary_multi', label: 'Cash Summary Multiple', category: 'Operations' },
   { id: 'salary_slips', label: 'MR Salary Slip', category: 'Operations' },
   { id: 'ccv_new', label: 'New CCV', category: 'Operations' },
@@ -102,6 +108,10 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },
   { id: 'investments', label: 'Investments & Doctors', category: 'Operations' },
   { id: 'cashbook', label: 'Cash Book Ledger', category: 'Operations' },
+  { id: 'payment_out', label: 'Payment Out (Cash / Bank)', category: 'Operations' },
+  { id: 'banks', label: 'Banks & Ledgers', category: 'Operations' },
+  { id: 'claims', label: 'Customer Claims (Discount)', category: 'Operations' },
+  { id: 'claim_settlements', label: 'Claim Settlement (Adjust / Stock)', category: 'Operations' },
   { id: 'profit', label: 'Profit & Loss (Bonus Net Cost)', category: 'Operations' },
   { id: 'items', label: 'Item List (Code/TP/Cost/%)', category: 'Operations' },
   { id: 'sales', label: 'Sales & Invoices (Admin Only)', category: 'Operations' },
@@ -604,6 +614,24 @@ export type CashBookCategory =
   | 'Staff Advance'
   | 'Other';
 
+export type PaymentMethod = 'cash' | 'bank';
+
+export interface BankAccount {
+  id: string;
+  orgId: typeof ORG_ID;
+  bankName: string;
+  accountTitle: string;
+  accountNumber: string;
+  branchName?: string;
+  iban?: string;
+  openingBalance: number;
+  status: 'active' | 'inactive';
+  notes?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface CashBookEntry {
   id: string;
   orgId: typeof ORG_ID;
@@ -613,6 +641,10 @@ export interface CashBookEntry {
   partyName: string;
   company?: string;
   amount: number;
+  paymentMethod?: PaymentMethod;
+  bankId?: string;
+  bankName?: string;
+  chequeOrRefNo?: string;
   linkedInvestmentId?: string;
   linkedInvoiceId?: string;
   accountOn?: AccountOnMode;
@@ -1128,3 +1160,87 @@ export interface ErpCounter {
   updatedBy: string;
   updatedAt?: unknown;
 }
+
+export type ClaimType =
+  | 'discount_claim'
+  | 'special_rate_diff'
+  | 'scheme_promo'
+  | 'expiry_return'
+  | 'bonus_claim'
+  | 'other';
+
+export type ClaimStatus =
+  | 'pending'
+  | 'sent_to_company'
+  | 'partial'
+  | 'settled'
+  | 'rejected';
+
+export type ClaimSettlementType =
+  | 'cash_refund'
+  | 'bank_refund'
+  | 'credit_note'
+  | 'replacement_stock';
+
+export interface CustomerClaim {
+  id: string;
+  orgId: typeof ORG_ID;
+  claimNumber: string;
+  claimDate: string;
+  expectedSettleDate: string;
+  waitingDays: number;
+  customerId?: string;
+  customerCode?: string;
+  customerName: string;
+  company: string;
+  claimType: ClaimType;
+  linkedInvoiceNo?: string;
+  partyRefNo?: string;
+  salesmanName?: string;
+  itemCode?: string;
+  itemName?: string;
+  qty?: number;
+  rate?: number;
+  discountPct?: number;
+  claimAmount: number;
+  settledAmount: number;
+  remainingAmount: number;
+  status: ClaimStatus;
+  companyRefNo?: string;
+  sentToCompanyDate?: string;
+  lastSettledDate?: string;
+  remarks?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ClaimSettlement {
+  id: string;
+  orgId: typeof ORG_ID;
+  settlementNumber: string;
+  claimId: string;
+  claimNumber: string;
+  customerName: string;
+  company: string;
+  settlementDate: string;
+  settlementType: ClaimSettlementType;
+  amount: number;
+  refNo?: string;
+  bankId?: string;
+  bankName?: string;
+  cashBookEntryId?: string;
+  productId?: string;
+  productCode?: string;
+  productName?: string;
+  batchCode?: string;
+  expiryDate?: string;
+  stockQty?: number;
+  stockUnitRate?: number;
+  stockBatchId?: string;
+  remarks?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

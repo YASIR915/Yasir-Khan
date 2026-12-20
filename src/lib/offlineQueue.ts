@@ -3,6 +3,7 @@ import {
   BookerOrderLine,
   CashBookCategory,
   CashBookEntry,
+  PaymentMethod,
   Customer,
   ExpenseStatus,
   InvestmentReferenceType,
@@ -172,6 +173,10 @@ export type OfflineOutboxAction =
         partyName: string;
         company?: string;
         amount: number;
+        paymentMethod?: PaymentMethod;
+        bankId?: string;
+        bankName?: string;
+        chequeOrRefNo?: string;
         notes?: string;
         linkedInvoiceId?: string;
         accountOn?: AccountOnMode;
@@ -1129,6 +1134,10 @@ export function applyOutboxOverlayToDataset(
               partyName: p.partyName,
               company: p.company,
               amount: p.amount,
+              paymentMethod: p.paymentMethod,
+              bankId: p.bankId,
+              bankName: p.bankName,
+              chequeOrRefNo: p.chequeOrRefNo,
               linkedInvoiceId: p.linkedInvoiceId,
               accountOn: p.accountOn,
               originalPartyId: p.originalPartyId,

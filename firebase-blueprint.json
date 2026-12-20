@@ -461,6 +461,10 @@
         "partyName": { "type": "string", "minLength": 1, "maxLength": 140 },
         "company": { "type": "string", "maxLength": 60 },
         "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "bank"] },
+        "bankId": { "type": "string", "maxLength": 128 },
+        "bankName": { "type": "string", "maxLength": 140 },
+        "chequeOrRefNo": { "type": "string", "maxLength": 80 },
         "linkedInvestmentId": { "type": "string", "maxLength": 128 },
         "linkedInvoiceId": { "type": "string", "maxLength": 128 },
         "accountOn": { "type": "string", "enum": ["normal", "fake"] },
@@ -905,6 +909,96 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "invoiceNumber", "invoiceYear", "invoiceSequence", "invoiceId", "lockedByUid", "createdAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Company bank account master record for Payment Out transfers and bank ledger tracking.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "bankName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "accountTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "accountNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "branchName": { "type": "string", "maxLength": 100 },
+        "iban": { "type": "string", "maxLength": 50 },
+        "openingBalance": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "bankName", "accountTitle", "accountNumber", "openingBalance", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CustomerClaim": {
+      "title": "CustomerClaim",
+      "description": "Customer discount claim tracked across a 20-30 day waiting period for company adjustment or replacement stock.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "claimNumber": { "type": "string", "minLength": 7, "maxLength": 32, "pattern": "^CLM-[0-9]{4}-[0-9]{4,}$" },
+        "claimDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "expectedSettleDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "waitingDays": { "type": "integer" },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerCode": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "claimType": { "type": "string", "enum": ["discount_claim", "special_rate_diff", "scheme_promo", "expiry_return", "bonus_claim", "other"] },
+        "linkedInvoiceNo": { "type": "string", "maxLength": 60 },
+        "partyRefNo": { "type": "string", "maxLength": 60 },
+        "salesmanName": { "type": "string", "maxLength": 120 },
+        "itemCode": { "type": "string", "maxLength": 40 },
+        "itemName": { "type": "string", "maxLength": 140 },
+        "qty": { "type": "number" },
+        "rate": { "type": "number" },
+        "discountPct": { "type": "number" },
+        "claimAmount": { "type": "number" },
+        "settledAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "sent_to_company", "partial", "settled", "rejected"] },
+        "companyRefNo": { "type": "string", "maxLength": 60 },
+        "sentToCompanyDate": { "type": "string", "maxLength": 20 },
+        "lastSettledDate": { "type": "string", "maxLength": 20 },
+        "remarks": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "claimNumber", "claimDate", "expectedSettleDate", "waitingDays", "customerName", "company", "claimType", "claimAmount", "settledAmount", "remainingAmount", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ClaimSettlement": {
+      "title": "ClaimSettlement",
+      "description": "Company claim settlement record via cash refund, bank transfer, credit note adjustment, or replacement stock.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "settlementNumber": { "type": "string", "minLength": 7, "maxLength": 32, "pattern": "^STL-[0-9]{4}-[0-9]{4,}$" },
+        "claimId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "claimNumber": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "settlementDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "settlementType": { "type": "string", "enum": ["cash_refund", "bank_refund", "credit_note", "replacement_stock"] },
+        "amount": { "type": "number" },
+        "refNo": { "type": "string", "maxLength": 80 },
+        "bankId": { "type": "string", "maxLength": 128 },
+        "bankName": { "type": "string", "maxLength": 140 },
+        "cashBookEntryId": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 40 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "batchCode": { "type": "string", "maxLength": 40 },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "stockQty": { "type": "number" },
+        "stockUnitRate": { "type": "number" },
+        "stockBatchId": { "type": "string", "maxLength": 128 },
+        "remarks": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "settlementNumber", "claimId", "claimNumber", "customerName", "company", "settlementDate", "settlementType", "amount", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1047,6 +1141,18 @@
     "/erpCounters/{counterId}": {
       "schema": { "$ref": "#/entities/ErpCounter" },
       "description": "Atomic sequence counters for ERP auto-generated codes (SM-0001 and annual invoice_YYYY)."
+    },
+    "/banks/{bankId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Company bank accounts used for outgoing bank payments and bank ledger balances."
+    },
+    "/claims/{claimId}": {
+      "schema": { "$ref": "#/entities/CustomerClaim" },
+      "description": "Customer discount claims tracked for 20-30 day company settlement."
+    },
+    "/claimSettlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/ClaimSettlement" },
+      "description": "Company claim settlements via cash, bank transfer, credit note, or free replacement stock."
     }
   }
 }

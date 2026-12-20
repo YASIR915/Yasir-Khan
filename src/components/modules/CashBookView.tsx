@@ -1,14 +1,18 @@
 import { useMemo, useState } from 'react';
-import { BookOpen, Download, FileText, MessageCircle, Plus, Search, Trash2 } from 'lucide-react';
+import { Banknote, BookOpen, Building2, Download, FileText, MessageCircle, Plus, Search, Trash2 } from 'lucide-react';
 import {
   AccountOnMode,
+  BankAccount,
   CashBookCategory,
   CashBookEntry,
   Customer,
   DistributionSale,
+  PaymentMethod,
   PRINCIPAL_COMPANIES,
   UserRole,
+  Vendor,
 } from '../../types/erp';
+import { buildBankBalanceMap, formatBankLabel } from '../../lib/bankLedgerEngine';
 import { formatMoney, rbac } from '../../lib/rbac';
 import {
   buildUnifiedPartyList,
@@ -30,9 +34,12 @@ interface CashBookViewProps {
   companyName: string;
   companies?: string[];
   customers?: Customer[];
+  vendors?: Vendor[];
+  banks?: BankAccount[];
   distributionSales?: DistributionSale[];
   entries: CashBookEntry[];
   onReload: () => Promise<void>;
+  onOpenBanks?: () => void;
 }
 
 const CATEGORIES: CashBookCategory[] = [
@@ -51,9 +58,12 @@ export function CashBookView({
   companyName,
   companies,
   customers = [],
+  vendors = [],
+  banks = [],
   distributionSales = [],
   entries,
   onReload,
+  onOpenBanks,
 }: CashBookViewProps) {
   const { openWhatsAppPdf } = useWhatsAppShare();
   const canManage = rbac.canManageCashBook(role);
@@ -84,6 +94,9 @@ export function CashBookView({
 
   // Add Entry Form
   const [entryType, setEntryType] = useState<'in' | 'out'>('in');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [selectedBankId, setSelectedBankId] = useState('');
+  const [chequeOrRefNo, setChequeOrRefNo] = useState('');
   const [entryDate, setEntryDate] = useState(new Date().toISOString().slice(0, 10));
   const [category, setCategory] = useState<CashBookCategory>('Customer Receipt');
   const [selectedOriginalPartyId, setSelectedOriginalPartyId] = useState('');
@@ -94,6 +107,9 @@ export function CashBookView({
   const [amount, setAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const activeBanks = useMemo(() => banks.filter((b) => b.status === 'active'), [banks]);
+  const bankBalanceMap = useMemo(() => buildBankBalanceMap(banks, entries), [banks, entries]);
 
   useUnsavedWorkGuard(
     'cashbook_view',
@@ -167,7 +183,7 @@ export function CashBookView({
           return false;
         }
         if (q) {
-          const hay = `${r.partyName} ${r.resolvedParties.originalPartyName} ${r.resolvedParties.settlementPartyName} ${r.category} ${r.company || ''} ${r.notes || ''}`.toLowerCase();
+          const hay = `${r.partyName} ${r.resolvedParties.originalPartyName} ${r.resolvedParties.settlementPartyName} ${r.category} ${r.bankName || ''} ${r.chequeOrRefNo || ''} ${r.company || ''} ${r.notes || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -177,6 +193,18 @@ export function CashBookView({
 
   const handleSelectErpParty = (partyId: string) => {
     setSelectedOriginalPartyId(partyId);
+    const chosenVendor = vendors.find((v) => v.id === partyId);
+    if (chosenVendor) {
+      setPartyName(chosenVendor.company);
+      if (chosenVendor.accountOn === 'fake' && chosenVendor.settlementPartyName) {
+        setEntryAccountOn('fake');
+        setSettlementPartyId(chosenVendor.settlementPartyId || '');
+      } else {
+        setEntryAccountOn('normal');
+        setSettlementPartyId('');
+      }
+      return;
+    }
     const chosen = unifiedParties.find((p) => p.id === partyId);
     if (!chosen) return;
     setPartyName(chosen.company);
@@ -193,10 +221,12 @@ export function CashBookView({
     e.preventDefault();
     setFeedback(null);
     const num = Number(amount);
+    const originalVendor = vendors.find((v) => v.id === selectedOriginalPartyId);
     const originalParty = unifiedParties.find((p) => p.id === selectedOriginalPartyId);
     const settlementParty =
       entryAccountOn === 'fake'
-        ? unifiedParties.find((p) => p.id === settlementPartyId)
+        ? unifiedParties.find((p) => p.id === settlementPartyId) ||
+          vendors.find((v) => v.id === settlementPartyId)
         : undefined;
 
     if (entryAccountOn === 'fake' && !settlementParty) {
@@ -207,7 +237,12 @@ export function CashBookView({
       return;
     }
 
-    const effectiveOriginalName = (partyName.trim() || originalParty?.company || '').trim();
+    const effectiveOriginalName = (
+      partyName.trim() ||
+      originalVendor?.company ||
+      originalParty?.company ||
+      ''
+    ).trim();
     const effectiveSettlementName =
       entryAccountOn === 'fake' && settlementParty ? settlementParty.company : effectiveOriginalName;
 
@@ -216,8 +251,27 @@ export function CashBookView({
       return;
     }
 
+    const selectedBank = paymentMethod === 'bank' ? banks.find((b) => b.id === selectedBankId) : undefined;
+    if (paymentMethod === 'bank' && !selectedBank) {
+      setFeedback({
+        kind: 'error',
+        text: activeBanks.length === 0
+          ? 'No active bank account found. Add a bank from Banks & Ledgers first.'
+          : 'Please select a Bank Account for Bank Transfer / Deposit.',
+      });
+      return;
+    }
+
     setSaving(true);
     try {
+      const origId = originalVendor?.id || originalParty?.id;
+      const origCode = originalVendor ? 'VENDOR' : originalParty?.custCode;
+      const settleCode =
+        settlementParty && 'custCode' in settlementParty
+          ? settlementParty.custCode
+          : settlementParty
+          ? 'VENDOR'
+          : undefined;
       await createCashBookEntry(actor, {
         entryDate,
         type: entryType,
@@ -225,12 +279,16 @@ export function CashBookView({
         partyName: effectiveSettlementName,
         company,
         amount: num,
+        paymentMethod,
+        bankId: selectedBank?.id,
+        bankName: selectedBank ? formatBankLabel(selectedBank) : undefined,
+        chequeOrRefNo: paymentMethod === 'bank' ? chequeOrRefNo.trim() || undefined : undefined,
         accountOn: selectedOriginalPartyId || entryAccountOn === 'fake' ? entryAccountOn : undefined,
-        originalPartyId: originalParty?.id,
-        originalPartyCode: originalParty?.custCode,
+        originalPartyId: origId,
+        originalPartyCode: origCode,
         originalPartyName: effectiveOriginalName,
-        settlementPartyId: entryAccountOn === 'fake' ? settlementParty?.id : originalParty?.id,
-        settlementPartyCode: entryAccountOn === 'fake' ? settlementParty?.custCode : originalParty?.custCode,
+        settlementPartyId: entryAccountOn === 'fake' ? settlementParty?.id : origId,
+        settlementPartyCode: entryAccountOn === 'fake' ? settleCode : origCode,
         settlementPartyName: effectiveSettlementName,
         notes: notes.trim(),
       });
@@ -239,13 +297,14 @@ export function CashBookView({
         text:
           entryAccountOn === 'fake'
             ? `Recorded ${entryType === 'in' ? 'Cash In' : 'Cash Out'} of ${formatMoney(num, 'PKR')} settled to ${effectiveSettlementName} (Original: ${effectiveOriginalName}).`
-            : `Recorded ${entryType === 'in' ? 'Cash In' : 'Cash Out'} of ${formatMoney(num, 'PKR')} for ${effectiveSettlementName}.`,
+            : `Recorded ${entryType === 'in' ? 'Cash In' : 'Cash Out'} of ${formatMoney(num, 'PKR')} for ${effectiveSettlementName}${selectedBank ? ` via ${selectedBank.bankName}` : ' via Cash'}.`,
       });
       setSelectedOriginalPartyId('');
       setEntryAccountOn('normal');
       setSettlementPartyId('');
       setPartyName('');
       setAmount('');
+      setChequeOrRefNo('');
       setNotes('');
       await onReload();
     } catch (err) {
@@ -275,6 +334,7 @@ export function CashBookView({
       'Settlement / Payment Party',
       'Original Party (Sales)',
       'Account On',
+      'Mode / Bank',
       'Company',
       'Cash In (PKR)',
       'Cash Out (PKR)',
@@ -288,6 +348,9 @@ export function CashBookView({
       r.resolvedParties.settlementPartyName,
       r.resolvedParties.originalPartyName,
       r.resolvedParties.isFake ? 'Fake' : 'Normal',
+      r.paymentMethod === 'bank'
+        ? `Bank${r.bankName ? `: ${r.bankName}` : ''}${r.chequeOrRefNo ? ` (Ref: ${r.chequeOrRefNo})` : ''}`
+        : 'Cash',
       r.company || 'General',
       r.type === 'in' ? Math.round(r.amount) : 0,
       r.type === 'out' ? Math.round(r.amount) : 0,
@@ -407,6 +470,88 @@ export function CashBookView({
                 </button>
               </div>
 
+              {/* Payment Mode: Cash vs Bank */}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mode (Cash / Bank)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('cash');
+                      setSelectedBankId('');
+                      setChequeOrRefNo('');
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                      paymentMethod === 'cash'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>Cash</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('bank')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                      paymentMethod === 'bank'
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>Bank</span>
+                  </button>
+                </div>
+              </div>
+
+              {paymentMethod === 'bank' && (
+                <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-blue-900">
+                      Select Bank Account *
+                    </label>
+                    {onOpenBanks && (
+                      <button
+                        type="button"
+                        onClick={onOpenBanks}
+                        className="text-[11px] font-semibold text-blue-700 hover:underline"
+                      >
+                        + Manage Banks
+                      </button>
+                    )}
+                  </div>
+                  {activeBanks.length > 0 ? (
+                    <select
+                      required
+                      value={selectedBankId}
+                      onChange={(e) => setSelectedBankId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-300 rounded-lg text-slate-900"
+                    >
+                      <option value="">-- Choose Bank Account --</option>
+                      {activeBanks.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {formatBankLabel(b)} · Bal: {formatMoney(bankBalanceMap.get(b.id) ?? b.openingBalance, 'PKR')}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+                      No active bank account yet. Click <strong>+ Manage Banks</strong> to add one.
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    value={chequeOrRefNo}
+                    onChange={(e) => setChequeOrRefNo(e.target.value)}
+                    placeholder="Cheque / Deposit Slip / Ref # (optional)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-blue-200 rounded-lg"
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
@@ -452,7 +597,7 @@ export function CashBookView({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Select ERP Party (Optional — Auto-fills Dual Account)
+                  Select Vendor / ERP Party (Optional — Auto-fills Dual Account)
                 </label>
                 <select
                   value={selectedOriginalPartyId}
@@ -460,13 +605,25 @@ export function CashBookView({
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
                 >
                   <option value="">-- Manual / Free-Text Party Below --</option>
-                  {unifiedParties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.custCode ? `[${p.custCode}] ` : ''}
-                      {p.company}
-                      {p.accountOn === 'fake' && p.settlementPartyName ? ` (Fake -> ${p.settlementPartyName})` : ''}
-                    </option>
-                  ))}
+                  {vendors.length > 0 && (
+                    <optgroup label={`Vendors / Suppliers (${vendors.length})`}>
+                      {vendors.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          [VENDOR] {v.company}
+                          {v.name && v.name !== v.company ? ` — ${v.name}` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label={`Customers / Parties (${unifiedParties.length})`}>
+                    {unifiedParties.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.custCode ? `[${p.custCode}] ` : ''}
+                        {p.company}
+                        {p.accountOn === 'fake' && p.settlementPartyName ? ` (Fake -> ${p.settlementPartyName})` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
 
@@ -695,9 +852,26 @@ export function CashBookView({
                         <div className="font-medium text-slate-900">
                           {row.resolvedParties.settlementPartyName}
                         </div>
-                        <div className="text-xs text-slate-500">
-                          {row.category}
-                          {row.notes ? ` · ${row.notes}` : ''}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-0.5">
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                              row.paymentMethod === 'bank'
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {row.paymentMethod === 'bank' ? 'Bank' : 'Cash'}
+                          </span>
+                          {row.paymentMethod === 'bank' && row.bankName && (
+                            <span className="font-medium text-blue-700">
+                              {row.bankName}
+                              {row.chequeOrRefNo ? ` · #${row.chequeOrRefNo}` : ''}
+                            </span>
+                          )}
+                          <span>
+                            {row.category}
+                            {row.notes ? ` · ${row.notes}` : ''}
+                          </span>
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs">

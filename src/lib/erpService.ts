@@ -20,11 +20,13 @@ import {
   AccountOnMode,
   AttendanceLog,
   AuditLog,
+  BankAccount,
   BookerOrder,
   BookerOrderLine,
   BookerOrderStatus,
   CashBookCategory,
   CashBookEntry,
+  PaymentMethod,
   CCVMenuLabel,
   CCVPermissionKey,
   Customer,
@@ -4469,6 +4471,10 @@ export async function createCashBookEntry(
     partyName: string;
     company?: string;
     amount: number;
+    paymentMethod?: PaymentMethod;
+    bankId?: string;
+    bankName?: string;
+    chequeOrRefNo?: string;
     linkedInvoiceId?: string;
     accountOn?: AccountOnMode;
     originalPartyId?: string;
@@ -4489,6 +4495,11 @@ export async function createCashBookEntry(
       ? 'fake'
       : 'normal'
     : undefined;
+  const effectivePaymentMethod: PaymentMethod | undefined =
+    input.paymentMethod === 'bank' ? 'bank' : input.paymentMethod === 'cash' ? 'cash' : undefined;
+  const cleanBankId = effectivePaymentMethod === 'bank' && input.bankId?.trim() ? safeDocKey(input.bankId) : undefined;
+  const cleanBankName = effectivePaymentMethod === 'bank' && input.bankName?.trim() ? clampText(input.bankName, 140) : undefined;
+  const cleanChequeOrRefNo = input.chequeOrRefNo?.trim() ? clampText(input.chequeOrRefNo, 80) : undefined;
 
   const enqueueCbOffline = () =>
     enqueueOfflineAction({
@@ -4502,6 +4513,10 @@ export async function createCashBookEntry(
         partyName: clampText(input.partyName, 140),
         company: input.company?.trim() ? clampText(input.company, 60) : undefined,
         amount,
+        paymentMethod: effectivePaymentMethod,
+        bankId: cleanBankId,
+        bankName: cleanBankName,
+        chequeOrRefNo: cleanChequeOrRefNo,
         linkedInvoiceId: input.linkedInvoiceId?.trim() ? safeDocKey(input.linkedInvoiceId) : undefined,
         accountOn: effectiveAccountOn,
         originalPartyId: input.originalPartyId?.trim() ? safeDocKey(input.originalPartyId) : undefined,
@@ -4541,6 +4556,10 @@ export async function createCashBookEntry(
       updatedAt: serverTimestamp(),
     };
     if (input.company?.trim()) payload.company = clampText(input.company, 60);
+    if (effectivePaymentMethod) payload.paymentMethod = effectivePaymentMethod;
+    if (cleanBankId) payload.bankId = cleanBankId;
+    if (cleanBankName) payload.bankName = cleanBankName;
+    if (cleanChequeOrRefNo) payload.chequeOrRefNo = cleanChequeOrRefNo;
     if (input.linkedInvoiceId?.trim()) payload.linkedInvoiceId = safeDocKey(input.linkedInvoiceId);
     if (effectiveAccountOn) payload.accountOn = effectiveAccountOn;
     if (input.originalPartyId?.trim()) payload.originalPartyId = safeDocKey(input.originalPartyId);
@@ -4552,12 +4571,18 @@ export async function createCashBookEntry(
     if (input.notes?.trim()) payload.notes = clampText(input.notes, 300);
 
     await setDoc(ref, payload);
+    const modeTag =
+      effectivePaymentMethod === 'bank'
+        ? ` [BANK: ${cleanBankName || cleanBankId || 'Account'}${cleanChequeOrRefNo ? ` · Ref ${cleanChequeOrRefNo}` : ''}]`
+        : effectivePaymentMethod === 'cash'
+        ? ' [CASH]'
+        : '';
     await logAudit(
       actor,
       input.type === 'in' ? 'CASH_BOOK_IN' : 'CASH_BOOK_OUT',
-      'Cash Book',
+      input.type === 'out' ? 'Payment Out' : 'Cash Book',
       id,
-      `${input.type === 'in' ? 'Cash In' : 'Cash Out'} Rs. ${amount} · ${input.category} (${input.partyName})`
+      `${input.type === 'in' ? 'Cash In' : 'Payment Out'} Rs. ${amount} · ${input.category} (${input.partyName})${modeTag}`
     );
     return id;
   } catch (error) {
@@ -4574,6 +4599,105 @@ export async function deleteCashBookEntry(actor: ActorContext, entry: CashBookEn
   try {
     await deleteDoc(doc(db, 'cashBook', entry.id));
     await logAudit(actor, 'DELETE_CASH_ENTRY', 'Cash Book', entry.id, `Deleted cash book entry for ${entry.partyName}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Company Bank Accounts (Payment Out bank selection & Bank Ledgers)
+// ---------------------------------------------------------------------------
+export async function fetchBanks(): Promise<BankAccount[]> {
+  const path = 'banks';
+  try {
+    const q = query(collection(db, 'banks'), where('orgId', '==', ORG_ID), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<BankAccount, 'id'>) }))
+      .sort((a, b) => a.bankName.localeCompare(b.bankName) || a.accountTitle.localeCompare(b.accountTitle));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveBank(
+  actor: ActorContext,
+  input: {
+    id?: string;
+    bankName: string;
+    accountTitle: string;
+    accountNumber: string;
+    branchName?: string;
+    iban?: string;
+    openingBalance: number;
+    status: 'active' | 'inactive';
+    notes?: string;
+  }
+): Promise<string> {
+  const id = input.id ? safeDocKey(input.id) : makeDocId('bank');
+  const isUpdate = Boolean(input.id);
+  const path = `banks/${id}`;
+  const cleanBankName = clampText(input.bankName, 100);
+  const cleanTitle = clampText(input.accountTitle, 120);
+  const cleanAccountNo = clampText(input.accountNumber, 60);
+  const cleanOpening = Number.isFinite(Number(input.openingBalance)) ? Number(input.openingBalance) : 0;
+
+  if (!cleanBankName || !cleanTitle || !cleanAccountNo) {
+    throw new Error('Bank name, account title, and account number are required.');
+  }
+
+  try {
+    const ref = doc(db, 'banks', id);
+    const data: Record<string, unknown> = {
+      orgId: ORG_ID,
+      bankName: cleanBankName,
+      accountTitle: cleanTitle,
+      accountNumber: cleanAccountNo,
+      openingBalance: cleanOpening,
+      status: input.status,
+      updatedAt: serverTimestamp(),
+    };
+    if (input.branchName?.trim()) data.branchName = clampText(input.branchName, 100);
+    else if (isUpdate) data.branchName = deleteField();
+
+    if (input.iban?.trim()) data.iban = clampText(input.iban, 50);
+    else if (isUpdate) data.iban = deleteField();
+
+    if (input.notes?.trim()) data.notes = clampText(input.notes, 300);
+    else if (isUpdate) data.notes = deleteField();
+
+    if (isUpdate) {
+      await updateDoc(ref, {
+        bankName: data.bankName,
+        accountTitle: data.accountTitle,
+        accountNumber: data.accountNumber,
+        branchName: data.branchName,
+        iban: data.iban,
+        openingBalance: data.openingBalance,
+        status: data.status,
+        notes: data.notes,
+        updatedAt: serverTimestamp(),
+      });
+      await logAudit(actor, 'UPDATE_BANK', 'Banks', id, `Updated bank ${cleanBankName} — ${cleanTitle}`);
+    } else {
+      await setDoc(ref, {
+        ...data,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logAudit(actor, 'CREATE_BANK', 'Banks', id, `Added bank ${cleanBankName} — ${cleanTitle} (${cleanAccountNo})`);
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteBank(actor: ActorContext, bank: BankAccount): Promise<void> {
+  const path = `banks/${bank.id}`;
+  try {
+    await deleteDoc(doc(db, 'banks', bank.id));
+    await logAudit(actor, 'DELETE_BANK', 'Banks', bank.id, `Deleted bank ${bank.bankName} — ${bank.accountTitle}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -7456,6 +7580,9 @@ export async function postRecoveryVoucher(
     accountType: RecoveryAccountType;
     accountName: string;
     paymentMethod: RecoveryPaymentMethod;
+    bankId?: string;
+    bankName?: string;
+    linkedInvoiceId?: string;
     referenceNo?: string;
     remarks?: string;
     allowAdvance: boolean;
@@ -7562,6 +7689,11 @@ export async function postRecoveryVoucher(
     300
   );
 
+  const cleanBankId = input.accountType === 'bank' && input.bankId?.trim() ? safeDocKey(input.bankId) : undefined;
+  const cleanBankName = input.accountType === 'bank' && input.bankName?.trim() ? clampText(input.bankName, 140) : undefined;
+  const cleanLinkedInvId = input.linkedInvoiceId?.trim() ? safeDocKey(input.linkedInvoiceId) : undefined;
+  const cbPayMethod: PaymentMethod = input.accountType === 'bank' ? 'bank' : 'cash';
+
   const offlineCashBookEntry: Omit<CashBookEntry, 'createdAt' | 'updatedAt'> = {
     id: cashBookEntryId,
     orgId: ORG_ID,
@@ -7570,6 +7702,11 @@ export async function postRecoveryVoucher(
     category: 'Customer Receipt',
     partyName: cashBookPartyName,
     amount: totalAmount,
+    paymentMethod: cbPayMethod,
+    ...(cleanBankId ? { bankId: cleanBankId } : {}),
+    ...(cleanBankName ? { bankName: cleanBankName } : {}),
+    ...(cleanRefNo ? { chequeOrRefNo: cleanRefNo } : {}),
+    ...(cleanLinkedInvId ? { linkedInvoiceId: cleanLinkedInvId } : {}),
     notes: cbNotes,
     createdBy: actor.uid,
     ...(singleParty && singleAlloc
@@ -7708,11 +7845,16 @@ export async function postRecoveryVoucher(
       category: 'Customer Receipt',
       partyName: cashBookPartyName,
       amount: totalAmount,
+      paymentMethod: cbPayMethod,
       notes: cbNotes,
       createdBy: actor.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (cleanBankId) cbPayload.bankId = cleanBankId;
+    if (cleanBankName) cbPayload.bankName = cleanBankName;
+    if (cleanRefNo) cbPayload.chequeOrRefNo = cleanRefNo;
+    if (cleanLinkedInvId) cbPayload.linkedInvoiceId = cleanLinkedInvId;
     if (singleParty && singleAlloc) {
       cbPayload.accountOn = singleParty.accountOn;
       cbPayload.originalPartyCode = clampText(singleAlloc.custCode, 40);

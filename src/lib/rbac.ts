@@ -105,8 +105,13 @@ export function canAccessModule(
     case 'mr_targets':
     case 'investments':
     case 'cashbook':
+    case 'payment_out':
+    case 'banks':
+    case 'claims':
+    case 'claim_settlements':
     case 'party_ledger':
     case 'cash_receipt':
+    case 'invoice_receipt':
     case 'cash_summary_multi':
     case 'recovery_reports':
     case 'salary_slips':

@@ -8,6 +8,7 @@ import {
   Product,
   SalesRep,
   UserRole,
+  Vendor,
 } from '../types/erp';
 import { canAccessModule } from './rbac';
 
@@ -118,6 +119,20 @@ const MODULE_RICH_META: Record<
       'partial payment',
       'invoice allocation',
       'r2',
+    ],
+  },
+  invoice_receipt: {
+    subtitle: 'Enter an Invoice # to view full details, payment history, remaining balance & receive Cash/Bank payment',
+    keywords: [
+      'invoice wise cash receipt',
+      'invoice receipt',
+      'invoice payment',
+      'check invoice payment',
+      'invoice lookup',
+      'invoice balance',
+      'bank deposit',
+      'wasooli',
+      'r6',
     ],
   },
   cash_summary_multi: {
@@ -256,6 +271,22 @@ const MODULE_RICH_META: Record<
     subtitle: 'Daily Cash Book In/Out ledger, cash/bank entries & PDF statement',
     keywords: ['cash book', 'cashbook', 'roznamcha', 'cash in', 'cash out', 'bank book', 'a2'],
   },
+  payment_out: {
+    subtitle: 'Dedicated outgoing payments only (Cash / Bank Transfer / Cheque) for vendors & expenses',
+    keywords: ['payment out', 'cash out', 'supplier payment', 'vendor payment', 'bank payment', 'cheque', 'payout', 'outgoing', 'p2'],
+  },
+  banks: {
+    subtitle: 'Company bank accounts master, bank balances & running bank statement ledger',
+    keywords: ['banks', 'bank', 'bank account', 'bank ledger', 'bank statement', 'hbl', 'meezan', 'mcb', 'ubl', 'iban', 'cheque', 'b2'],
+  },
+  claims: {
+    subtitle: 'Customer discount claims with 20–30 day waiting tracker, aging & company/party reports',
+    keywords: ['claim', 'claims', 'customer claim', 'discount claim', 'scheme claim', 'rate difference', 'pending claim', '20 30 days', 'k1'],
+  },
+  claim_settlements: {
+    subtitle: 'Settle pending claims via Credit Note, Cash/Bank refund, or Free Replacement Stock (updates inventory)',
+    keywords: ['claim settlement', 'claim adjust', 'company stock', 'replacement stock', 'free stock', 'credit note', 'claim refund', 'k2'],
+  },
   profit: {
     subtitle: 'Profit & Loss calculator including Bonus Net Cost, Doctor % & net margin',
     keywords: ['profit and loss', 'profit', 'loss', 'p&l', 'munafa', 'bonus net cost', 'margin', 'l1'],
@@ -290,8 +321,8 @@ const MODULE_RICH_META: Record<
     keywords: ['inventory', 'stock', 'warehouse', 'sku', 'batch', 'expiry', 'i2'],
   },
   procurement: {
-    subtitle: 'Purchases, Auto GRN, Company Inv Tracking, WHT 236G, Sales Tax & Carton Adjustment',
-    keywords: ['procurement', 'purchase', 'purchase order', 'grn', 'company invoice', 'wht', '236g', 'sales tax', 'gst', 'carton adjustment', 'remarks', 'vendor', 'supplier', 'po', 'p1'],
+    subtitle: 'Purchases, Auto GRN, Company Inv Tracking, WHT 236G, Sales Tax, Carton Adj & Vendor Ledger',
+    keywords: ['procurement', 'purchase', 'purchase order', 'grn', 'company invoice', 'wht', '236g', 'sales tax', 'gst', 'carton adjustment', 'remarks', 'vendor', 'supplier', 'vendor ledger', 'supplier ledger', 'payable', 'vendor statement', 'ledger report', 'po', 'p1'],
   },
   finance: {
     subtitle: 'Operating expenses & financial transactions',
@@ -471,6 +502,7 @@ export function buildFeatureSearchResults(params: {
   invoices?: Invoice[];
   salesReps?: SalesRep[];
   products?: Product[];
+  vendors?: Vendor[];
   distributionSales?: DistributionSale[];
   ccvs?: CCVDocument[];
   maxResults?: number;
@@ -484,6 +516,7 @@ export function buildFeatureSearchResults(params: {
     invoices = [],
     salesReps = [],
     products = [],
+    vendors = [],
     distributionSales = [],
     ccvs = [],
     maxResults = 24,
@@ -533,12 +566,18 @@ export function buildFeatureSearchResults(params: {
       'action:new_invoice',
       'mod:party_ledger',
       'mod:cash_receipt',
+      'mod:invoice_receipt',
       'mod:cash_summary_multi',
       'mod:recovery_reports',
       'mod:salary_slips',
       'mod:distribution',
       'mod:items',
       'mod:cashbook',
+      'mod:payment_out',
+      'mod:banks',
+      'mod:claims',
+      'mod:claim_settlements',
+      'mod:procurement',
       'mod:mr_targets',
       'mod:backup',
     ];
@@ -698,7 +737,34 @@ export function buildFeatureSearchResults(params: {
         }
       }
     }
-    // 5. CCV Vouchers
+    // 5. Vendors / Suppliers
+    const canSeeProcurement = canAccessModule(role, 'procurement', customModules);
+    const canSeePayOut = canAccessModule(role, 'payment_out', customModules);
+    if ((canSeeProcurement || canSeePayOut) && vendors.length > 0) {
+      const targetMod: ModuleId = canSeeProcurement ? 'procurement' : 'payment_out';
+      let count = 0;
+      for (const v of vendors) {
+        if (count >= 6) break;
+        const hay = `${v.company} ${v.name} ${v.phone || ''} ${v.email || ''} ${v.category || ''}`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          count += 1;
+          scored.push({
+            item: {
+              id: `rec:vendor:${v.id}`,
+              title: `Vendor: ${v.company}${v.name && v.name !== v.company ? ` (${v.name})` : ''}`,
+              subtitle: `${v.category || 'Supplier'}${v.phone ? ` · ${v.phone}` : ''} · Open Purchases, Ledger & Payment Out`,
+              category: 'Live Records',
+              moduleId: targetMod,
+              keywords: [v.company, v.name, 'vendor', 'supplier'],
+              badgeText: v.status === 'active' ? 'Vendor' : 'Inactive',
+            },
+            score: v.company.toLowerCase() === q ? 930 : 300,
+          });
+        }
+      }
+    }
+
+    // 6. CCV Vouchers
     if (canAccessModule(role, 'ccv_list', customModules) && ccvs.length > 0) {
       let count = 0;
       for (const ccv of ccvs) {

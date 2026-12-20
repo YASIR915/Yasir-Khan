@@ -37,6 +37,8 @@ import {
   Wifi,
   WifiOff,
   RefreshCw,
+  ArrowUpRight,
+  Building2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -79,8 +81,11 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'mr_targets', label: 'MR & Rep Targets', icon: UserCheck, group: 'Operations' },
   { id: 'investments', label: 'Investments & Doctors', icon: Stethoscope, group: 'Operations' },
   { id: 'cashbook', label: 'Cash Book', icon: BookOpen, group: 'Operations' },
+  { id: 'payment_out', label: 'Payment Out', icon: ArrowUpRight, group: 'Operations' },
+  { id: 'banks', label: 'Banks & Ledgers', icon: Building2, group: 'Operations' },
   { id: 'party_ledger', label: 'Party Balance Ledger', icon: Landmark, group: 'Operations' },
   { id: 'cash_receipt', label: 'Cash Receipt Single', icon: Receipt, group: 'Operations' },
+  { id: 'invoice_receipt', label: 'Invoice Cash Receipt', icon: Receipt, group: 'Operations' },
   { id: 'cash_summary_multi', label: 'CASH SUMMARY MULTIPLE', icon: Layers, group: 'Operations' },
   { id: 'recovery_reports', label: 'Recovery & Balance Reports', icon: BarChart3, group: 'Operations' },
   { id: 'salary_slips', label: 'MR Salary Slip', icon: FileCheck2, group: 'Operations' },
@@ -92,6 +97,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin, group: 'Operations' },
   { id: 'inventory', label: 'Inventory', icon: Package, group: 'Operations' },
   { id: 'procurement', label: 'Purchases & GRN', icon: Truck, group: 'Operations' },
+  { id: 'claims', label: 'Customer Claims', icon: FileCheck2, group: 'Operations' },
+  { id: 'claim_settlements', label: 'Claim Settlement / Stock', icon: PackageCheck, group: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
   { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
   { id: 'audit', label: 'Audit Trail', icon: ShieldAlert, group: 'Governance' },

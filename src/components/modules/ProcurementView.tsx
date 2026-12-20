@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   AccountOnMode,
+  CashBookEntry,
   Customer,
   DistributionSale,
   OrgSettings,
@@ -31,6 +32,7 @@ import {
   UserRole,
   Vendor,
 } from '../../types/erp';
+import { VendorLedgerView } from './VendorLedgerView';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
 import {
   buildUnifiedPartyList,
@@ -68,6 +70,7 @@ interface ProcurementViewProps {
   distributionSales?: DistributionSale[];
   vendors: Vendor[];
   purchaseOrders: PurchaseOrder[];
+  cashBookEntries?: CashBookEntry[];
   products: Product[];
   onReload: () => Promise<void>;
 }
@@ -103,10 +106,11 @@ export function ProcurementView({
   distributionSales = [],
   vendors,
   purchaseOrders,
+  cashBookEntries = [],
   products,
   onReload,
 }: ProcurementViewProps) {
-  const [tab, setTab] = useState<'orders' | 'tax_summary' | 'vendors'>('orders');
+  const [tab, setTab] = useState<'orders' | 'tax_summary' | 'vendor_ledger' | 'vendors'>('orders');
   const [search, setSearch] = useState('');
   const [accountOnFilter, setAccountOnFilter] = useState<'ALL' | 'normal' | 'fake'>('ALL');
   const [originalPartyFilter, setOriginalPartyFilter] = useState('');
@@ -842,6 +846,15 @@ export function ProcurementView({
           </button>
           <button
             type="button"
+            onClick={() => setTab('vendor_ledger')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'vendor_ledger' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Vendor Ledger
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('vendors')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               tab === 'vendors' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
@@ -852,20 +865,22 @@ export function ProcurementView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                tab === 'vendors'
-                  ? 'Search supplier or category...'
-                  : 'Search GRN #, PO #, Comp Inv #...'
-              }
-              className="pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
+          {tab !== 'vendor_ledger' && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  tab === 'vendors'
+                    ? 'Search supplier or category...'
+                    : 'Search GRN #, PO #, Comp Inv #...'
+                }
+                className="pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          )}
 
           {tab === 'orders' && (
             <button
@@ -914,73 +929,75 @@ export function ProcurementView({
       </div>
 
       {/* Filters */}
-      {tab !== 'tax_summary' ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
-          <select
-            value={accountOnFilter}
-            onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
-            className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
-          >
-            <option value="ALL">Account On: All</option>
-            <option value="normal">Normal Only</option>
-            <option value="fake">Fake (Dual Configured)</option>
-          </select>
-          <input
-            type="text"
-            value={originalPartyFilter}
-            onChange={(e) => setOriginalPartyFilter(e.target.value)}
-            placeholder="Filter Original Vendor..."
-            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
-          />
-          <input
-            type="text"
-            value={settlementPartyFilter}
-            onChange={(e) => setSettlementPartyFilter(e.target.value)}
-            placeholder="Filter Settlement Party..."
-            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
-          />
-        </div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3">
-          <label className="text-xs text-slate-600 flex items-center gap-1.5">
-            From
+      {tab !== 'vendor_ledger' && (
+        tab !== 'tax_summary' ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
+            <select
+              value={accountOnFilter}
+              onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
+              className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+            >
+              <option value="ALL">Account On: All</option>
+              <option value="normal">Normal Only</option>
+              <option value="fake">Fake (Dual Configured)</option>
+            </select>
             <input
-              type="date"
-              value={taxFromDate}
-              onChange={(e) => setTaxFromDate(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+              type="text"
+              value={originalPartyFilter}
+              onChange={(e) => setOriginalPartyFilter(e.target.value)}
+              placeholder="Filter Original Vendor..."
+              className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
             />
-          </label>
-          <label className="text-xs text-slate-600 flex items-center gap-1.5">
-            To
             <input
-              type="date"
-              value={taxToDate}
-              onChange={(e) => setTaxToDate(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+              type="text"
+              value={settlementPartyFilter}
+              onChange={(e) => setSettlementPartyFilter(e.target.value)}
+              placeholder="Filter Settlement Party..."
+              className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
             />
-          </label>
-          <select
-            value={taxVendorFilter}
-            onChange={(e) => setTaxVendorFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
-          >
-            <option value="">All Vendors</option>
-            {vendors.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.company}
-              </option>
-            ))}
-          </select>
-          <label className="text-xs text-slate-600 inline-flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeCancelledTax}
-              onChange={(e) => setIncludeCancelledTax(e.target.checked)}
-            />
-            Include Cancelled
-          </label>
-        </div>
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3">
+            <label className="text-xs text-slate-600 flex items-center gap-1.5">
+              From
+              <input
+                type="date"
+                value={taxFromDate}
+                onChange={(e) => setTaxFromDate(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+              />
+            </label>
+            <label className="text-xs text-slate-600 flex items-center gap-1.5">
+              To
+              <input
+                type="date"
+                value={taxToDate}
+                onChange={(e) => setTaxToDate(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+              />
+            </label>
+            <select
+              value={taxVendorFilter}
+              onChange={(e) => setTaxVendorFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+            >
+              <option value="">All Vendors</option>
+              {vendors.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.company}
+                </option>
+              ))}
+            </select>
+            <label className="text-xs text-slate-600 inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeCancelledTax}
+                onChange={(e) => setIncludeCancelledTax(e.target.checked)}
+              />
+              Include Cancelled
+            </label>
+          </div>
+        )
       )}
 
       {noticeMsg && (
@@ -1299,6 +1316,16 @@ export function ProcurementView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Vendor Ledger Report Tab */}
+      {tab === 'vendor_ledger' && (
+        <VendorLedgerView
+          settings={settings}
+          vendors={vendors}
+          purchaseOrders={purchaseOrders}
+          cashBookEntries={cashBookEntries}
+        />
       )}
 
       {/* Vendors Tab */}

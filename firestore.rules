@@ -541,9 +541,90 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidBankAccount(data) {
+      return data.keys().hasAll(['orgId', 'bankName', 'accountTitle', 'accountNumber', 'openingBalance', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'bankName', 'accountTitle', 'accountNumber', 'branchName', 'iban', 'openingBalance', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100
+        && data.accountTitle is string && data.accountTitle.size() >= 1 && data.accountTitle.size() <= 120
+        && data.accountNumber is string && data.accountNumber.size() >= 1 && data.accountNumber.size() <= 60
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 100))
+        && (!('iban' in data) || (data.iban is string && data.iban.size() <= 50))
+        && data.openingBalance is number
+        && data.status in ['active', 'inactive']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerClaim(data) {
+      return data.keys().hasAll(['orgId', 'claimNumber', 'claimDate', 'expectedSettleDate', 'waitingDays', 'customerName', 'company', 'claimType', 'claimAmount', 'settledAmount', 'remainingAmount', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'claimNumber', 'claimDate', 'expectedSettleDate', 'waitingDays', 'customerId', 'customerCode', 'customerName', 'company', 'claimType', 'linkedInvoiceNo', 'partyRefNo', 'salesmanName', 'itemCode', 'itemName', 'qty', 'rate', 'discountPct', 'claimAmount', 'settledAmount', 'remainingAmount', 'status', 'companyRefNo', 'sentToCompanyDate', 'lastSettledDate', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.claimNumber is string && data.claimNumber.size() >= 7 && data.claimNumber.size() <= 32 && data.claimNumber.matches('^CLM-[0-9]{4}-[0-9]{4,}$')
+        && data.claimDate is string && data.claimDate.size() >= 4 && data.claimDate.size() <= 20
+        && data.expectedSettleDate is string && data.expectedSettleDate.size() >= 4 && data.expectedSettleDate.size() <= 20
+        && data.waitingDays is number && data.waitingDays >= 0 && data.waitingDays <= 365
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
+        && (!('customerCode' in data) || (data.customerCode is string && data.customerCode.size() <= 40))
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && data.claimType in ['discount_claim', 'special_rate_diff', 'scheme_promo', 'expiry_return', 'bonus_claim', 'other']
+        && (!('linkedInvoiceNo' in data) || (data.linkedInvoiceNo is string && data.linkedInvoiceNo.size() <= 60))
+        && (!('partyRefNo' in data) || (data.partyRefNo is string && data.partyRefNo.size() <= 60))
+        && (!('salesmanName' in data) || (data.salesmanName is string && data.salesmanName.size() <= 120))
+        && (!('itemCode' in data) || (data.itemCode is string && data.itemCode.size() <= 40))
+        && (!('itemName' in data) || (data.itemName is string && data.itemName.size() <= 140))
+        && (!('qty' in data) || (data.qty is number && data.qty >= 0))
+        && (!('rate' in data) || (data.rate is number && data.rate >= 0))
+        && (!('discountPct' in data) || (data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100))
+        && data.claimAmount is number && data.claimAmount > 0
+        && data.settledAmount is number && data.settledAmount >= 0
+        && data.remainingAmount is number && data.remainingAmount >= 0
+        && data.status in ['pending', 'sent_to_company', 'partial', 'settled', 'rejected']
+        && (!('companyRefNo' in data) || (data.companyRefNo is string && data.companyRefNo.size() <= 60))
+        && (!('sentToCompanyDate' in data) || (data.sentToCompanyDate is string && data.sentToCompanyDate.size() <= 20))
+        && (!('lastSettledDate' in data) || (data.lastSettledDate is string && data.lastSettledDate.size() <= 20))
+        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 400))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaimSettlement(data) {
+      return data.keys().hasAll(['orgId', 'settlementNumber', 'claimId', 'claimNumber', 'customerName', 'company', 'settlementDate', 'settlementType', 'amount', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'settlementNumber', 'claimId', 'claimNumber', 'customerName', 'company', 'settlementDate', 'settlementType', 'amount', 'refNo', 'bankId', 'bankName', 'cashBookEntryId', 'productId', 'productCode', 'productName', 'batchCode', 'expiryDate', 'stockQty', 'stockUnitRate', 'stockBatchId', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.settlementNumber is string && data.settlementNumber.size() >= 7 && data.settlementNumber.size() <= 32 && data.settlementNumber.matches('^STL-[0-9]{4}-[0-9]{4,}$')
+        && isValidId(data.claimId)
+        && data.claimNumber is string && data.claimNumber.size() >= 7 && data.claimNumber.size() <= 32
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && data.settlementDate is string && data.settlementDate.size() >= 4 && data.settlementDate.size() <= 20
+        && data.settlementType in ['cash_refund', 'bank_refund', 'credit_note', 'replacement_stock']
+        && data.amount is number && data.amount > 0
+        && (!('refNo' in data) || (data.refNo is string && data.refNo.size() <= 80))
+        && (!('bankId' in data) || (data.bankId is string && data.bankId.size() <= 128))
+        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 140))
+        && (!('cashBookEntryId' in data) || (data.cashBookEntryId is string && data.cashBookEntryId.size() <= 128))
+        && (!('productId' in data) || (data.productId is string && data.productId.size() <= 128))
+        && (!('productCode' in data) || (data.productCode is string && data.productCode.size() <= 40))
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 140))
+        && (!('batchCode' in data) || (data.batchCode is string && data.batchCode.size() <= 40))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
+        && (!('stockQty' in data) || (data.stockQty is number && data.stockQty >= 0))
+        && (!('stockUnitRate' in data) || (data.stockUnitRate is number && data.stockUnitRate >= 0))
+        && (!('stockBatchId' in data) || (data.stockBatchId is string && data.stockBatchId.size() <= 128))
+        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 400))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCashBookEntry(data) {
       return data.keys().hasAll(['orgId', 'entryDate', 'type', 'category', 'partyName', 'amount', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'entryDate', 'type', 'category', 'partyName', 'company', 'amount', 'linkedInvestmentId', 'linkedInvoiceId', 'accountOn', 'originalPartyId', 'originalPartyCode', 'originalPartyName', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'entryDate', 'type', 'category', 'partyName', 'company', 'amount', 'paymentMethod', 'bankId', 'bankName', 'chequeOrRefNo', 'linkedInvestmentId', 'linkedInvoiceId', 'accountOn', 'originalPartyId', 'originalPartyCode', 'originalPartyName', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.entryDate is string && data.entryDate.size() >= 4 && data.entryDate.size() <= 20
         && data.type in ['in', 'out']
@@ -551,6 +632,10 @@ service cloud.firestore {
         && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 140
         && (!('company' in data) || (data.company is string && data.company.size() <= 60))
         && data.amount is number && data.amount > 0
+        && (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'bank'])
+        && (!('bankId' in data) || isValidId(data.bankId))
+        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 140))
+        && (!('chequeOrRefNo' in data) || (data.chequeOrRefNo is string && data.chequeOrRefNo.size() <= 80))
         && (!('linkedInvestmentId' in data) || isValidId(data.linkedInvestmentId))
         && (!('linkedInvoiceId' in data) || isValidId(data.linkedInvoiceId))
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
@@ -1015,7 +1100,9 @@ service cloud.firestore {
     function isAuthorizedErpCounter(counterId) {
       return (counterId == 'salesman' && hasSalesmanPerm('salesman_create'))
         || (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
-        || (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff());
+        || (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff())
+        || (counterId.matches('^claim_[0-9]{4}$') && isManagerOrAdmin())
+        || (counterId.matches('^stl_[0-9]{4}$') && isManagerOrAdmin());
     }
 
     // -------------------------------------------------------------------------
@@ -1565,8 +1652,74 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['entryDate', 'type', 'category', 'partyName', 'company', 'amount', 'linkedInvoiceId', 'accountOn', 'originalPartyId', 'originalPartyCode', 'originalPartyName', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'notes', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['entryDate', 'type', 'category', 'partyName', 'company', 'amount', 'paymentMethod', 'bankId', 'bankName', 'chequeOrRefNo', 'linkedInvoiceId', 'accountOn', 'originalPartyId', 'originalPartyCode', 'originalPartyName', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'notes', 'updatedAt']);
       allow delete: if isManagerOrAdmin() && isValidId(entryId);
+    }
+
+    // Company bank accounts (for Payment Out bank selection & bank ledgers)
+    match /banks/{bankId} {
+      allow get: if isActiveStaff() && isValidId(bankId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(bankId)
+        && isValidBankAccount(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(bankId)
+        && isValidBankAccount(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['bankName', 'accountTitle', 'accountNumber', 'branchName', 'iban', 'openingBalance', 'status', 'notes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(bankId);
+    }
+
+    // Customer discount claims (20-30 day tracking before company adjustment / stock replacement)
+    match /claims/{claimId} {
+      allow get: if isActiveStaff() && isValidId(claimId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(claimId)
+        && isValidCustomerClaim(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(claimId)
+        && isValidCustomerClaim(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().claimNumber == existing().claimNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['claimDate', 'expectedSettleDate', 'waitingDays', 'customerId', 'customerCode', 'customerName', 'company', 'claimType', 'linkedInvoiceNo', 'partyRefNo', 'salesmanName', 'itemCode', 'itemName', 'qty', 'rate', 'discountPct', 'claimAmount', 'settledAmount', 'remainingAmount', 'status', 'companyRefNo', 'sentToCompanyDate', 'lastSettledDate', 'remarks', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(claimId);
+    }
+
+    // Company claim settlements (Cash/Bank refund, Credit Note, Replacement Stock)
+    match /claimSettlements/{settlementId} {
+      allow get: if isActiveStaff() && isValidId(settlementId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(settlementId)
+        && isValidClaimSettlement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(settlementId)
+        && isValidClaimSettlement(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().settlementNumber == existing().settlementNumber
+        && incoming().claimId == existing().claimId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['settlementDate', 'refNo', 'remarks', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(settlementId);
     }
 
     // Medical Sales Reps (MRs) directory & daily 5 PM report settings
