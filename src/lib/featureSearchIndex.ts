@@ -290,8 +290,8 @@ const MODULE_RICH_META: Record<
     keywords: ['inventory', 'stock', 'warehouse', 'sku', 'batch', 'expiry', 'i2'],
   },
   procurement: {
-    subtitle: 'Vendor directory & purchase orders management',
-    keywords: ['procurement', 'purchase', 'purchase order', 'vendor', 'supplier', 'po', 'p1'],
+    subtitle: 'Purchases, Auto GRN, Company Inv Tracking, WHT 236G, Sales Tax & Carton Adjustment',
+    keywords: ['procurement', 'purchase', 'purchase order', 'grn', 'company invoice', 'wht', '236g', 'sales tax', 'gst', 'carton adjustment', 'remarks', 'vendor', 'supplier', 'po', 'p1'],
   },
   finance: {
     subtitle: 'Operating expenses & financial transactions',

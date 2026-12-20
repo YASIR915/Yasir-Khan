@@ -317,21 +317,36 @@ service cloud.firestore {
 
     function isValidPurchaseOrder(data) {
       return data.keys().hasAll(['orgId', 'poNumber', 'vendorId', 'vendorName', 'status', 'orderDate', 'expectedDate', 'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'poNumber', 'vendorId', 'vendorName', 'status', 'orderDate', 'expectedDate', 'totalAmount', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'poNumber', 'grnNumber', 'grnYear', 'grnSequence', 'companyInvoiceNo', 'companyInvoiceDate', 'vendorId', 'vendorName', 'status', 'orderDate', 'expectedDate', 'subtotal', 'discountTotal', 'salesTaxRate', 'salesTaxAmount', 'wht236gRate', 'wht236gAmount', 'totalCartons', 'cartonAdjustmentTotal', 'cartonAdjustmentReason', 'totalAmount', 'itemCount', 'notes', 'remarks', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.poNumber is string && data.poNumber.size() >= 3 && data.poNumber.size() <= 32
+        && isOptStr(data, 'grnNumber', 32)
+        && (!('grnYear' in data) || (data.grnYear is number && data.grnYear >= 2000 && data.grnYear <= 2100))
+        && (!('grnSequence' in data) || (data.grnSequence is number && data.grnSequence >= 1))
+        && isOptStr(data, 'companyInvoiceNo', 60)
+        && isOptStr(data, 'companyInvoiceDate', 20)
         && isValidId(data.vendorId)
         && data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 120
         && data.status in ['draft', 'pending_approval', 'approved', 'received', 'cancelled']
         && data.orderDate is string && data.orderDate.size() >= 4 && data.orderDate.size() <= 20
         && data.expectedDate is string && data.expectedDate.size() >= 4 && data.expectedDate.size() <= 20
+        && isOptNonNeg(data, 'subtotal')
+        && isOptNonNeg(data, 'discountTotal')
+        && isOptPct(data, 'salesTaxRate')
+        && isOptNonNeg(data, 'salesTaxAmount')
+        && isOptPct(data, 'wht236gRate')
+        && isOptNonNeg(data, 'wht236gAmount')
+        && isOptNonNeg(data, 'totalCartons')
+        && (!('cartonAdjustmentTotal' in data) || data.cartonAdjustmentTotal is number)
+        && isOptStr(data, 'cartonAdjustmentReason', 200)
         && data.totalAmount is number && data.totalAmount >= 0
         && data.itemCount is number && data.itemCount >= 0
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && isOptStr(data, 'notes', 500)
+        && isOptStr(data, 'remarks', 500)
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
+        && isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
         && isValidId(data.createdBy)
         && (!('approvedBy' in data) || isValidId(data.approvedBy))
         && data.createdAt is timestamp
@@ -340,14 +355,21 @@ service cloud.firestore {
 
     function isValidPurchaseOrderItem(data) {
       return data.keys().hasAll(['productId', 'sku', 'productName', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['productId', 'sku', 'productName', 'batchNo', 'expiryDate', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'sku', 'productName', 'batchNo', 'expiryDate', 'unitsPerCarton', 'cartons', 'looseUnits', 'cartonAdjustment', 'adjustedQty', 'bonusQty', 'discountAmount', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
         && isValidId(data.productId)
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
-        && (!('batchNo' in data) || (data.batchNo is string && data.batchNo.size() <= 40))
-        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
-        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
-        && (!('tp' in data) || (data.tp is number && data.tp >= 0))
+        && isOptStr(data, 'batchNo', 40)
+        && isOptStr(data, 'expiryDate', 20)
+        && (!('unitsPerCarton' in data) || (data.unitsPerCarton is number && data.unitsPerCarton >= 1))
+        && isOptNonNeg(data, 'cartons')
+        && isOptNonNeg(data, 'looseUnits')
+        && (!('cartonAdjustment' in data) || data.cartonAdjustment is number)
+        && (!('adjustedQty' in data) || data.adjustedQty is number)
+        && isOptNonNeg(data, 'bonusQty')
+        && isOptNonNeg(data, 'discountAmount')
+        && isOptNonNeg(data, 'mrp')
+        && isOptNonNeg(data, 'tp')
         && data.quantity is number && data.quantity > 0
         && data.unitCost is number && data.unitCost >= 0
         && data.lineTotal is number && data.lineTotal >= 0
@@ -978,9 +1000,22 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidGrnCodeLock(data) {
+      return data.keys().hasAll(['orgId', 'grnNumber', 'grnYear', 'grnSequence', 'poId', 'lockedByUid', 'createdAt'])
+        && data.keys().hasOnly(['orgId', 'grnNumber', 'grnYear', 'grnSequence', 'poId', 'lockedByUid', 'createdAt'])
+        && isOrgData(data)
+        && data.grnNumber is string && data.grnNumber.size() >= 7 && data.grnNumber.size() <= 32 && data.grnNumber.matches('^GRN-[0-9]{4}-[0-9]{4,}$')
+        && data.grnYear is number && data.grnYear >= 2000 && data.grnYear <= 2100
+        && data.grnSequence is number && data.grnSequence >= 1
+        && isValidId(data.poId)
+        && isValidId(data.lockedByUid)
+        && data.createdAt is timestamp;
+    }
+
     function isAuthorizedErpCounter(counterId) {
       return (counterId == 'salesman' && hasSalesmanPerm('salesman_create'))
-        || (counterId.matches('^invoice_[0-9]{4}$') && isAdmin());
+        || (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
+        || (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff());
     }
 
     // -------------------------------------------------------------------------
@@ -1273,18 +1308,18 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'status', 'orderDate', 'expectedDate', 'totalAmount', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'approvedBy', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'companyInvoiceNo', 'companyInvoiceDate', 'status', 'orderDate', 'expectedDate', 'subtotal', 'discountTotal', 'salesTaxRate', 'salesTaxAmount', 'wht236gRate', 'wht236gAmount', 'totalCartons', 'cartonAdjustmentTotal', 'cartonAdjustmentReason', 'totalAmount', 'itemCount', 'notes', 'remarks', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'approvedBy', 'updatedAt'])
           ) ||
           (
             isManagerOrAdmin()
             && !(existing().status in ['received', 'cancelled'])
-            && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'status', 'orderDate', 'expectedDate', 'totalAmount', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'approvedBy', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'companyInvoiceNo', 'companyInvoiceDate', 'status', 'orderDate', 'expectedDate', 'subtotal', 'discountTotal', 'salesTaxRate', 'salesTaxAmount', 'wht236gRate', 'wht236gAmount', 'totalCartons', 'cartonAdjustmentTotal', 'cartonAdjustmentReason', 'totalAmount', 'itemCount', 'notes', 'remarks', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'approvedBy', 'updatedAt'])
           ) ||
           (
             existing().createdBy == request.auth.uid
             && existing().status in ['draft', 'pending_approval']
             && incoming().status in ['draft', 'pending_approval']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'status', 'orderDate', 'expectedDate', 'totalAmount', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'companyInvoiceNo', 'companyInvoiceDate', 'status', 'orderDate', 'expectedDate', 'subtotal', 'discountTotal', 'salesTaxRate', 'salesTaxAmount', 'wht236gRate', 'wht236gAmount', 'totalCartons', 'cartonAdjustmentTotal', 'cartonAdjustmentReason', 'totalAmount', 'itemCount', 'notes', 'remarks', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'updatedAt'])
           )
         );
       allow delete: if isAdmin() && isValidId(poId);
@@ -1314,7 +1349,7 @@ service cloud.firestore {
           && isValidPurchaseOrderItem(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['batchNo', 'expiryDate', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['batchNo', 'expiryDate', 'unitsPerCarton', 'cartons', 'looseUnits', 'cartonAdjustment', 'adjustedQty', 'bonusQty', 'discountAmount', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'updatedAt'])
           && exists(/databases/$(database)/documents/purchaseOrders/$(poId))
           && (
             isManagerOrAdmin() ||
@@ -1950,9 +1985,25 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Concurrency-Safe Monotonic ERP Auto-Code Counters (SM-0001 & Annual Invoice INV-YYYY-0001)
+    // Permanent Unique GRN Number Locks (Never Reused Across Deletes/Cancels)
+    match /grnCodeLocks/{lockId} {
+      allow get: if isActiveStaff() && isValidId(lockId);
+      allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create: if isActiveStaff()
+        && isValidId(lockId)
+        && isValidGrnCodeLock(incoming())
+        && lockId == incoming().grnNumber
+        && incoming().lockedByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Concurrency-Safe Monotonic ERP Auto-Code Counters (SM-0001, INV-YYYY-0001, GRN-YYYY-0001)
     match /erpCounters/{counterId} {
-      allow get: if isManagerOrAdmin() && isValidId(counterId);
+      allow get: if isValidId(counterId) && (
+        isManagerOrAdmin() ||
+        (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff())
+      );
       allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
       allow create: if isValidId(counterId)
         && isAuthorizedErpCounter(counterId)

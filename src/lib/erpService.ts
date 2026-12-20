@@ -100,6 +100,15 @@ import {
   resolveWhtRateForParty,
 } from './taxEngine';
 import {
+  computePurchaseLine,
+  computePurchaseTotals,
+  formatAnnualGrnNumber,
+  formatGrnPrefix,
+  getGrnCounterDocId,
+  getGrnYearFromDate,
+  normalizeCompanyInvoiceNo,
+} from './purchaseEngine';
+import {
   ackServerPendingMutations,
   fetchServerPendingMutations,
   getMemoryStaffToken,
@@ -1999,11 +2008,21 @@ export async function createPurchaseOrderWithItems(
   input: {
     clientDocId?: string;
     poNumber: string;
+    grnNumber?: string;
+    grnYear?: number;
+    grnSequence?: number;
+    onAssignedGrnNumber?: (grnNumber: string, year: number, sequence: number) => void;
+    companyInvoiceNo?: string;
+    companyInvoiceDate?: string;
     vendor: Vendor;
     status: PurchaseOrderStatus;
     orderDate: string;
     expectedDate: string;
+    salesTaxRate?: number;
+    wht236gRate?: number;
+    cartonAdjustmentReason?: string;
     notes?: string;
+    remarks?: string;
     dualAccount?: {
       accountOn?: AccountOnMode;
       settlementPartyId?: string;
@@ -2018,14 +2037,33 @@ export async function createPurchaseOrderWithItems(
       expiryDate?: string;
       mrp?: number;
       tp?: number;
+      unitsPerCarton?: number;
+      cartons?: number;
+      looseUnits?: number;
+      cartonAdjustment?: number;
+      bonusQty?: number;
+      discountAmount?: number;
     }>;
   }
 ): Promise<string> {
   const poId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('po');
   const path = `purchaseOrders/${poId}`;
   const cleanLines = input.items.map((item) => {
-    const quantity = Math.max(1, Number(item.quantity) || 1);
-    const unitCost = Math.max(0, Number(item.unitCost) || 0);
+    const computed = computePurchaseLine({
+      unitsPerCarton: item.unitsPerCarton,
+      cartons: item.cartons,
+      looseUnits: item.looseUnits,
+      cartonAdjustment: item.cartonAdjustment,
+      bonusQty: item.bonusQty,
+      unitCost: item.unitCost,
+      discountAmount: item.discountAmount,
+      quantity: item.quantity,
+    });
+    if (computed.effectiveQty <= 0) {
+      throw new Error(
+        `Carton adjustment on "${item.product.name}" leaves 0 received units. Reduce the negative adjustment or remove the line.`
+      );
+    }
     const batchNo = normalizeBatchNo(item.batchNo) || undefined;
     const expiryDate = normalizeExpiry(item.expiryDate) || undefined;
     const pricing = resolveBatchPricing({
@@ -2040,16 +2078,30 @@ export async function createPurchaseOrderWithItems(
       productName: clampText(item.product.name, FIELD_LIMITS.MAX_PRODUCT_NAME),
       batchNo,
       expiryDate,
+      unitsPerCarton: computed.unitsPerCarton,
+      cartons: computed.cartons,
+      looseUnits: computed.looseUnits,
+      cartonAdjustment: computed.cartonAdjustment,
+      adjustedQty: computed.adjustedUnits,
+      bonusQty: computed.bonusQty,
+      discountAmount: computed.discountAmount,
       mrp: pricing.mrp > 0 ? pricing.mrp : undefined,
       tp: pricing.tp > 0 ? pricing.tp : undefined,
-      quantity,
-      unitCost,
-      lineTotal: Number((quantity * unitCost).toFixed(2)),
+      quantity: computed.effectiveQty,
+      unitCost: computed.unitCost,
+      lineTotal: computed.lineTotal,
+      _computed: computed,
     };
   });
-  const totalAmount = Number(
-    cleanLines.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2)
+
+  const totals = computePurchaseTotals(
+    cleanLines.map((l) => l._computed),
+    {
+      salesTaxRate: input.salesTaxRate ?? 0,
+      wht236gRate: input.wht236gRate ?? 0,
+    }
   );
+  const totalAmount = totals.grandTotal;
 
   const requestedMode = input.dualAccount?.accountOn ?? input.vendor.accountOn;
   const settName =
@@ -2073,8 +2125,22 @@ export async function createPurchaseOrderWithItems(
 
   const cleanPoNumber = clampText(input.poNumber, FIELD_LIMITS.MAX_DOC_NUMBER);
   const cleanVendorName = clampText(input.vendor.company || input.vendor.name, FIELD_LIMITS.MAX_COMPANY);
-  const cleanOrderDate = input.orderDate.slice(0, 20);
-  const cleanExpectedDate = input.expectedDate.slice(0, 20);
+  const cleanOrderDate = (input.orderDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
+  const cleanExpectedDate = (input.expectedDate || cleanOrderDate).slice(0, 20);
+  const cleanCompanyInvNo = normalizeCompanyInvoiceNo(input.companyInvoiceNo);
+  const cleanCompanyInvDate = (input.companyInvoiceDate || '').trim().slice(0, 20);
+  const cleanRemarks = (input.remarks ?? input.notes ?? '').trim();
+  const cleanNotes = (input.notes ?? input.remarks ?? '').trim();
+  const cleanAdjReason = (input.cartonAdjustmentReason || '').trim();
+  const grnYear =
+    Number.isInteger(input.grnYear) && Number(input.grnYear) >= 2000 && Number(input.grnYear) <= 2100
+      ? Number(input.grnYear)
+      : getGrnYearFromDate(cleanOrderDate);
+  const grnCounterId = getGrnCounterDocId(grnYear);
+  const fallbackGrnNumber =
+    input.grnNumber?.trim()
+      ? clampText(input.grnNumber, FIELD_LIMITS.MAX_DOC_NUMBER)
+      : formatAnnualGrnNumber(grnYear, Math.max(1, Number(input.grnSequence) || 1));
 
   const enqueuePoOffline = async () => {
     await enqueueOfflineAction({
@@ -2083,13 +2149,28 @@ export async function createPurchaseOrderWithItems(
       payload: {
         clientDocId: poId,
         poNumber: cleanPoNumber,
+        grnNumber: fallbackGrnNumber,
+        grnYear,
+        grnSequence: Math.max(1, Number(input.grnSequence) || 1),
+        companyInvoiceNo: cleanCompanyInvNo || undefined,
+        companyInvoiceDate: cleanCompanyInvDate || undefined,
         vendorId: input.vendor.id,
         vendorName: cleanVendorName,
         status: input.status,
         orderDate: cleanOrderDate,
         expectedDate: cleanExpectedDate,
+        subtotal: totals.subtotal,
+        discountTotal: totals.discountTotal,
+        salesTaxRate: totals.salesTaxRate,
+        salesTaxAmount: totals.salesTaxAmount,
+        wht236gRate: totals.wht236gRate,
+        wht236gAmount: totals.wht236gAmount,
+        totalCartons: totals.totalCartons,
+        cartonAdjustmentTotal: totals.cartonAdjustmentTotal,
+        cartonAdjustmentReason: cleanAdjReason ? clampText(cleanAdjReason, 200) : undefined,
         totalAmount,
-        notes: input.notes?.trim() ? clampText(input.notes, FIELD_LIMITS.MAX_NOTES) : undefined,
+        notes: cleanNotes ? clampText(cleanNotes, FIELD_LIMITS.MAX_NOTES) : undefined,
+        remarks: cleanRemarks ? clampText(cleanRemarks, FIELD_LIMITS.MAX_NOTES) : undefined,
         ...(effectiveMode ? { accountOn: effectiveMode } : {}),
         ...(effectiveMode === 'fake'
           ? {
@@ -2098,24 +2179,34 @@ export async function createPurchaseOrderWithItems(
               ...(settCode.trim() ? { settlementPartyCode: clampText(settCode, 40) } : {}),
             }
           : {}),
-        items: cleanLines,
+        items: cleanLines.map(({ _computed, ...rest }) => rest),
       },
     });
   };
 
   if (shouldQueueOfflineLocally()) {
     await enqueuePoOffline();
+    input.onAssignedGrnNumber?.(fallbackGrnNumber, grnYear, Math.max(1, Number(input.grnSequence) || 1));
     return poId;
   }
 
   try {
+    const authUid = auth.currentUser?.uid || actor.uid;
     const poRef = doc(db, 'purchaseOrders', poId);
     const existing = await getDoc(poRef);
     if (existing.exists()) {
+      const existingData = existing.data() as { grnNumber?: string; grnYear?: number; grnSequence?: number };
+      if (existingData.grnNumber) {
+        input.onAssignedGrnNumber?.(
+          existingData.grnNumber,
+          Number(existingData.grnYear || grnYear),
+          Number(existingData.grnSequence || 1)
+        );
+      }
       return poId;
     }
 
-    const poPayload: Record<string, unknown> = {
+    const basePoPayload: Record<string, unknown> = {
       orgId: ORG_ID,
       poNumber: cleanPoNumber,
       vendorId: input.vendor.id,
@@ -2123,22 +2214,84 @@ export async function createPurchaseOrderWithItems(
       status: input.status,
       orderDate: cleanOrderDate,
       expectedDate: cleanExpectedDate,
+      subtotal: totals.subtotal,
+      discountTotal: totals.discountTotal,
+      salesTaxRate: totals.salesTaxRate,
+      salesTaxAmount: totals.salesTaxAmount,
+      wht236gRate: totals.wht236gRate,
+      wht236gAmount: totals.wht236gAmount,
+      totalCartons: totals.totalCartons,
+      cartonAdjustmentTotal: totals.cartonAdjustmentTotal,
       totalAmount,
       itemCount: cleanLines.length,
-      createdBy: actor.uid,
+      createdBy: authUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (effectiveMode) poPayload.accountOn = effectiveMode;
+    if (cleanCompanyInvNo) basePoPayload.companyInvoiceNo = cleanCompanyInvNo;
+    if (cleanCompanyInvDate) basePoPayload.companyInvoiceDate = cleanCompanyInvDate;
+    if (cleanAdjReason) basePoPayload.cartonAdjustmentReason = clampText(cleanAdjReason, 200);
+    if (effectiveMode) basePoPayload.accountOn = effectiveMode;
     if (effectiveMode === 'fake') {
-      poPayload.settlementPartyName = clampText(settName, 140);
-      if (settId.trim()) poPayload.settlementPartyId = safeDocKey(settId);
-      if (settCode.trim()) poPayload.settlementPartyCode = clampText(settCode, 40);
+      basePoPayload.settlementPartyName = clampText(settName, 140);
+      if (settId.trim()) basePoPayload.settlementPartyId = safeDocKey(settId);
+      if (settCode.trim()) basePoPayload.settlementPartyCode = clampText(settCode, 40);
     }
-    if (input.notes?.trim()) poPayload.notes = clampText(input.notes, FIELD_LIMITS.MAX_NOTES);
-    if (input.status === 'approved' || input.status === 'received') poPayload.approvedBy = actor.uid;
+    if (cleanNotes) basePoPayload.notes = clampText(cleanNotes, FIELD_LIMITS.MAX_NOTES);
+    if (cleanRemarks) basePoPayload.remarks = clampText(cleanRemarks, FIELD_LIMITS.MAX_NOTES);
+    if (input.status === 'approved' || input.status === 'received') basePoPayload.approvedBy = authUid;
 
-    await setDoc(poRef, poPayload);
+    // Atomic yearly GRN counter (erpCounters/grn_YYYY -> resets to 1 every calendar year)
+    // + permanent lock (grnCodeLocks/{GRN-YYYY-XXXX}) + purchaseOrders/{poId}
+    const counterRef = doc(db, 'erpCounters', grnCounterId);
+    const txResult = await runTransaction(db, async (tx) => {
+      const counterSnap = await tx.get(counterRef);
+      const nextSeq = counterSnap.exists()
+        ? Math.max(1, Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0) + 1)
+        : 1;
+      const assignedGrn = formatAnnualGrnNumber(grnYear, nextSeq);
+      const lockRef = doc(db, 'grnCodeLocks', assignedGrn);
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists()) {
+        throw new Error(`GRN number collision detected (${assignedGrn}). Please retry saving.`);
+      }
+
+      if (counterSnap.exists()) {
+        tx.update(counterRef, {
+          lastSequence: nextSeq,
+          updatedBy: authUid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(counterRef, {
+          orgId: ORG_ID,
+          counterKey: grnCounterId,
+          prefix: formatGrnPrefix(grnYear),
+          lastSequence: nextSeq,
+          updatedBy: authUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      tx.set(lockRef, {
+        orgId: ORG_ID,
+        grnNumber: assignedGrn,
+        grnYear,
+        grnSequence: nextSeq,
+        poId,
+        lockedByUid: authUid,
+        createdAt: serverTimestamp(),
+      });
+      tx.set(poRef, {
+        ...basePoPayload,
+        grnNumber: assignedGrn,
+        grnYear,
+        grnSequence: nextSeq,
+      });
+      return { assignedGrn, nextSeq };
+    });
+
+    const assignedGrnNumber = txResult.assignedGrn;
+    input.onAssignedGrnNumber?.(assignedGrnNumber, grnYear, txResult.nextSeq);
 
     const batch = writeBatch(db);
     for (const item of cleanLines) {
@@ -2147,6 +2300,13 @@ export async function createPurchaseOrderWithItems(
         productId: item.productId,
         sku: item.sku,
         productName: item.productName,
+        unitsPerCarton: item.unitsPerCarton,
+        cartons: item.cartons,
+        looseUnits: item.looseUnits,
+        cartonAdjustment: item.cartonAdjustment,
+        adjustedQty: item.adjustedQty,
+        bonusQty: item.bonusQty,
+        discountAmount: item.discountAmount,
         quantity: item.quantity,
         unitCost: item.unitCost,
         lineTotal: item.lineTotal,
@@ -2169,7 +2329,7 @@ export async function createPurchaseOrderWithItems(
           vendorName: cleanVendorName,
           orderDate: cleanOrderDate,
         },
-        cleanLines,
+        cleanLines.map(({ _computed, ...rest }) => rest),
         input.items.map((x) => x.product)
       );
     }
@@ -2179,12 +2339,13 @@ export async function createPurchaseOrderWithItems(
       'CREATE_PO',
       'Procurement',
       poId,
-      `Created ${poPayload.poNumber} (${input.status}) with ${poPayload.vendorName}`
+      `Created ${assignedGrnNumber} / ${cleanPoNumber} (${input.status}) with ${cleanVendorName}${cleanCompanyInvNo ? ` · Comp Inv: ${cleanCompanyInvNo}` : ''}`
     );
     return poId;
   } catch (error) {
     if (isLikelyOfflineError(error)) {
       await enqueuePoOffline();
+      input.onAssignedGrnNumber?.(fallbackGrnNumber, grnYear, Math.max(1, Number(input.grnSequence) || 1));
       return poId;
     }
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -2204,6 +2365,7 @@ async function applyReceivedPoItemsToStock(
     expiryDate?: string;
     mrp?: number;
     tp?: number;
+    bonusQty?: number;
     quantity: number;
   }>,
   products: Product[]
@@ -2212,6 +2374,7 @@ async function applyReceivedPoItemsToStock(
     const prod = products.find((p) => p.id === item.productId);
     const cleanBatch = normalizeBatchNo(item.batchNo);
     const cleanExp = normalizeExpiry(item.expiryDate);
+    const bonusUnits = Math.max(0, Number(item.bonusQty) || 0);
     const pricing = resolveBatchPricing({
       mrp: item.mrp,
       tp: item.tp,
@@ -2221,7 +2384,7 @@ async function applyReceivedPoItemsToStock(
 
     if (prod) {
       const prodUpdate: Record<string, unknown> = {
-        stockQty: prod.stockQty + item.quantity,
+        stockQty: prod.stockQty + item.quantity + bonusUnits,
         updatedAt: serverTimestamp(),
       };
       // Lock once entered: only fill product batch/expiry/mrp/tp if not already set on the SKU
@@ -2260,7 +2423,7 @@ async function applyReceivedPoItemsToStock(
           prodName,
           batchPrice: Number(prev.batchPrice) > 0 ? Number(prev.batchPrice) : lockedTp,
           closingUnits: (Number(prev.closingUnits) || 0) + item.quantity,
-          closingBonus: Number(prev.closingBonus) || 0,
+          closingBonus: (Number(prev.closingBonus) || 0) + bonusUnits,
           date: cleanDate,
           supplier: cleanSupplier,
           updatedAt: serverTimestamp(),
@@ -2278,7 +2441,7 @@ async function applyReceivedPoItemsToStock(
           batchCode: cleanBatch,
           batchPrice: effectiveTp,
           closingUnits: item.quantity,
-          closingBonus: 0,
+          closingBonus: bonusUnits,
           date: cleanDate,
           supplier: cleanSupplier,
           createdBy: actor.uid,
@@ -2291,6 +2454,48 @@ async function applyReceivedPoItemsToStock(
         await setDoc(stockRef, payload);
       }
     }
+  }
+}
+
+export async function updatePurchaseOrderMeta(
+  actor: ActorContext,
+  po: PurchaseOrder,
+  patch: {
+    companyInvoiceNo?: string;
+    companyInvoiceDate?: string;
+    remarks?: string;
+    cartonAdjustmentReason?: string;
+  }
+): Promise<void> {
+  const path = `purchaseOrders/${po.id}`;
+  try {
+    const upd: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.companyInvoiceNo !== undefined) {
+      upd.companyInvoiceNo = normalizeCompanyInvoiceNo(patch.companyInvoiceNo);
+    }
+    if (patch.companyInvoiceDate !== undefined) {
+      upd.companyInvoiceDate = patch.companyInvoiceDate.trim().slice(0, 20);
+    }
+    if (patch.remarks !== undefined) {
+      const r = clampText(patch.remarks, FIELD_LIMITS.MAX_NOTES);
+      upd.remarks = r;
+      upd.notes = r;
+    }
+    if (patch.cartonAdjustmentReason !== undefined) {
+      upd.cartonAdjustmentReason = clampText(patch.cartonAdjustmentReason, 200);
+    }
+    await updateDoc(doc(db, 'purchaseOrders', po.id), upd);
+    await logAudit(
+      actor,
+      'UPDATE_PO_META',
+      'Procurement',
+      po.id,
+      `Updated tracking/remarks on ${po.grnNumber || po.poNumber}`
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2349,6 +2554,7 @@ export async function updatePurchaseOrderStatus(
     expiryDate?: string;
     mrp?: number;
     tp?: number;
+    bonusQty?: number;
     quantity: number;
   }>
 ): Promise<void> {
@@ -2369,6 +2575,7 @@ export async function updatePurchaseOrderStatus(
           expiryDate: normalizeExpiry(it.expiryDate) || undefined,
           mrp: it.mrp,
           tp: it.tp,
+          bonusQty: it.bonusQty,
           quantity: it.quantity,
         };
       });
@@ -2412,7 +2619,7 @@ export async function updatePurchaseOrderStatus(
       'UPDATE_PO_STATUS',
       'Procurement',
       po.id,
-      `Moved ${po.poNumber} from ${po.status} to ${newStatus}`
+      `Moved ${po.grnNumber || po.poNumber} from ${po.status} to ${newStatus}`
     );
   } catch (error) {
     if (isLikelyOfflineError(error)) {
@@ -7032,11 +7239,20 @@ export async function flushOfflineOutbox(
         await createPurchaseOrderWithItems(actor, {
           clientDocId: p.clientDocId,
           poNumber: p.poNumber,
+          grnNumber: p.grnNumber,
+          grnYear: p.grnYear,
+          grnSequence: p.grnSequence,
+          companyInvoiceNo: p.companyInvoiceNo,
+          companyInvoiceDate: p.companyInvoiceDate,
           vendor: offlineVendor,
           status: p.status,
           orderDate: p.orderDate,
           expectedDate: p.expectedDate,
+          salesTaxRate: p.salesTaxRate,
+          wht236gRate: p.wht236gRate,
+          cartonAdjustmentReason: p.cartonAdjustmentReason,
           notes: p.notes,
+          remarks: p.remarks,
           dualAccount: p.accountOn
             ? {
                 accountOn: p.accountOn,
@@ -7067,6 +7283,12 @@ export async function flushOfflineOutbox(
             expiryDate: it.expiryDate,
             mrp: it.mrp,
             tp: it.tp,
+            unitsPerCarton: it.unitsPerCarton,
+            cartons: it.cartons,
+            looseUnits: it.looseUnits,
+            cartonAdjustment: it.cartonAdjustment,
+            bonusQty: it.bonusQty,
+            discountAmount: it.discountAmount,
           })),
         });
       } else if (item.kind === 'update_purchase_order_status') {

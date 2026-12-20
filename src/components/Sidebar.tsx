@@ -91,7 +91,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3, group: 'Operations' },
   { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin, group: 'Operations' },
   { id: 'inventory', label: 'Inventory', icon: Package, group: 'Operations' },
-  { id: 'procurement', label: 'Procurement', icon: Truck, group: 'Operations' },
+  { id: 'procurement', label: 'Purchases & GRN', icon: Truck, group: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
   { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
   { id: 'audit', label: 'Audit Trail', icon: ShieldAlert, group: 'Governance' },
