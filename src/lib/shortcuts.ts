@@ -37,6 +37,7 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   profit: 'L1',
   investments: 'V1',
   tracking: 'T1',
+  tax_register: 'T2',
   team: 'U1',
   audit: 'U2',
   backup: 'B1',

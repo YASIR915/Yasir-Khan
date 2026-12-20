@@ -86,6 +86,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'salary_slips', label: 'MR Salary Slip', icon: FileCheck2, group: 'Operations' },
   { id: 'profit', label: 'Profit & Loss (Bonus Net)', icon: Calculator, group: 'Operations' },
   { id: 'sales', label: 'Sales & Invoices', icon: FileSpreadsheet, group: 'Operations' },
+  { id: 'tax_register', label: 'Tax Register (WHT)', icon: Landmark, group: 'Operations' },
   { id: 'booker', label: 'My Targets & CP Hazri', icon: Smartphone, group: 'Operations' },
   { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3, group: 'Operations' },
   { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin, group: 'Operations' },

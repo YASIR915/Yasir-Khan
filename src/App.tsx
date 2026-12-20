@@ -52,6 +52,7 @@ import { CashBookView } from './components/modules/CashBookView';
 import { ProfitView } from './components/modules/ProfitView';
 import { ItemListView } from './components/modules/ItemListView';
 import { SalesView } from './components/modules/SalesView';
+import { TaxRegisterView } from './components/modules/TaxRegisterView';
 import { MobileBookerView } from './components/modules/MobileBookerView';
 import { FieldTrackingView } from './components/modules/FieldTrackingView';
 import { InventoryView } from './components/modules/InventoryView';
@@ -197,6 +198,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   profit: 'Profit & Loss (Bonus Net Cost & Dr %)',
   items: 'Item List (Code, Name, Comp, MRP, TP, Cost, %)',
   sales: 'Sales & Distribution Invoices (Admin Only)',
+  tax_register: 'Tax Register (WHT 0.55% NTN / 2.5% Non-NTN)',
   booker: 'My Targets & 9 AM / 5 PM CP Hazri',
   tracking: 'Live Field Map, Telemetry & Attendance Sheet',
   inventory: 'Inventory & Stock',
@@ -2078,6 +2080,15 @@ function ErpWorkspace() {
               salesmen={salesmen}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'tax_register' && effectiveRole === 'admin' && (
+            <TaxRegisterView
+              settings={settings}
+              invoices={invoices}
+              customers={customers}
+              salesmen={salesmen}
             />
           )}
 

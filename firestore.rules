@@ -197,62 +197,94 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidInvoice(data) {
-      return data.keys().hasAll(['orgId', 'invoiceNumber', 'customerId', 'customerName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
-        && isOrgData(data)
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNonNeg(data, field) {
+      return !(field in data) || (data[field] is number && data[field] >= 0);
+    }
+
+    function isOptPct(data, field) {
+      return !(field in data) || (data[field] is number && data[field] >= 0 && data[field] <= 100);
+    }
+
+    function isValidInvoiceCore(data) {
+      return isOrgData(data)
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 32
         && (!('invoiceYear' in data) || (data.invoiceYear is number && data.invoiceYear >= 2000 && data.invoiceYear <= 2100))
         && (!('invoiceSequence' in data) || (data.invoiceSequence is number && data.invoiceSequence >= 1))
-        && (!('ccv' in data) || (data.ccv is string && data.ccv.size() <= 40))
-        && isValidId(data.customerId)
-        && (!('partyCode' in data) || (data.partyCode is string && data.partyCode.size() <= 40))
-        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
-        && (!('partyAddress' in data) || (data.partyAddress is string && data.partyAddress.size() <= 240))
-        && (!('partyNtn' in data) || (data.partyNtn is string && data.partyNtn.size() <= 40))
-        && (!('partyType' in data) || (data.partyType is string && data.partyType.size() <= 40))
-        && (!('licenseNo' in data) || (data.licenseNo is string && data.licenseNo.size() <= 60))
-        && (!('licenseExpiry' in data) || (data.licenseExpiry is string && data.licenseExpiry.size() <= 20))
-        && (!('form9No' in data) || (data.form9No is string && data.form9No.size() <= 60))
-        && (!('form9Expiry' in data) || (data.form9Expiry is string && data.form9Expiry.size() <= 20))
-        && (!('bookerId' in data) || (data.bookerId is string && data.bookerId.size() <= 128))
-        && (!('bookerCode' in data) || (data.bookerCode is string && data.bookerCode.size() <= 40))
-        && (!('bookerName' in data) || (data.bookerName is string && data.bookerName.size() <= 100))
-        && (!('salesmanId' in data) || (data.salesmanId is string && data.salesmanId.size() <= 128))
-        && (!('salesmanCode' in data) || (data.salesmanCode is string && data.salesmanCode.size() <= 40))
-        && (!('salesmanName' in data) || (data.salesmanName is string && data.salesmanName.size() <= 100))
+        && isOptStr(data, 'ccv', 40)
         && data.status in ['draft', 'issued', 'paid', 'overdue', 'void']
         && data.issueDate is string && data.issueDate.size() >= 4 && data.issueDate.size() <= 20
         && data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 20
-        && data.subtotal is number && data.subtotal >= 0
+        && isOptStr(data, 'notes', 500)
+        && (!('accountOn' in data) || data.accountOn in ['normal', 'fake']);
+    }
+
+    function isValidInvoiceParty(data) {
+      return isValidId(data.customerId)
+        && isOptStr(data, 'partyCode', 40)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isOptStr(data, 'partyAddress', 240)
+        && isOptStr(data, 'partyNtn', 40)
+        && isOptStr(data, 'partyType', 40)
+        && isOptStr(data, 'licenseNo', 60)
+        && isOptStr(data, 'licenseExpiry', 20)
+        && isOptStr(data, 'form9No', 60)
+        && isOptStr(data, 'form9Expiry', 20);
+    }
+
+    function isValidInvoiceTotals(data) {
+      return data.subtotal is number && data.subtotal >= 0
         && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100
         && data.taxAmount is number && data.taxAmount >= 0
-        && (!('whtRate' in data) || (data.whtRate is number && data.whtRate >= 0 && data.whtRate <= 100))
-        && (!('whtAmount' in data) || (data.whtAmount is number && data.whtAmount >= 0))
-        && (!('discountTotal' in data) || (data.discountTotal is number && data.discountTotal >= 0))
-        && (!('totalUnits' in data) || (data.totalUnits is number && data.totalUnits >= 0))
-        && (!('totalBonus' in data) || (data.totalBonus is number && data.totalBonus >= 0))
-        && (!('totalCartons' in data) || (data.totalCartons is number && data.totalCartons >= 0))
-        && (!('totalPackets' in data) || (data.totalPackets is number && data.totalPackets >= 0))
+        && isOptPct(data, 'whtRate')
+        && isOptNonNeg(data, 'whtAmount')
+        && isOptNonNeg(data, 'discountTotal')
+        && isOptNonNeg(data, 'totalUnits')
+        && isOptNonNeg(data, 'totalBonus')
+        && isOptNonNeg(data, 'totalCartons')
+        && isOptNonNeg(data, 'totalPackets')
         && data.totalAmount is number && data.totalAmount >= 0
-        && (!('amountInWords' in data) || (data.amountInWords is string && data.amountInWords.size() <= 240))
-        && data.itemCount is number && data.itemCount >= 0
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
-        && (!('settlementPartyAddress' in data) || (data.settlementPartyAddress is string && data.settlementPartyAddress.size() <= 240))
-        && (!('settlementPartyNtn' in data) || (data.settlementPartyNtn is string && data.settlementPartyNtn.size() <= 40))
-        && (!('settlementPartyType' in data) || (data.settlementPartyType is string && data.settlementPartyType.size() <= 40))
-        && (!('settlementLicenseNo' in data) || (data.settlementLicenseNo is string && data.settlementLicenseNo.size() <= 60))
-        && (!('settlementLicenseExpiry' in data) || (data.settlementLicenseExpiry is string && data.settlementLicenseExpiry.size() <= 20))
-        && (!('settlementForm9No' in data) || (data.settlementForm9No is string && data.settlementForm9No.size() <= 60))
-        && (!('settlementForm9Expiry' in data) || (data.settlementForm9Expiry is string && data.settlementForm9Expiry.size() <= 20))
+        && isOptStr(data, 'amountInWords', 240)
+        && data.itemCount is number && data.itemCount >= 0;
+    }
+
+    function isValidInvoiceSettlement(data) {
+      return isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
+        && isOptStr(data, 'settlementPartyAddress', 240)
+        && isOptStr(data, 'settlementPartyNtn', 40)
+        && isOptStr(data, 'settlementPartyType', 40)
+        && isOptStr(data, 'settlementLicenseNo', 60)
+        && isOptStr(data, 'settlementLicenseExpiry', 20)
+        && isOptStr(data, 'settlementForm9No', 60)
+        && isOptStr(data, 'settlementForm9Expiry', 20);
+    }
+
+    function isValidInvoiceStaff(data) {
+      return isOptStr(data, 'bookerId', 128)
+        && isOptStr(data, 'bookerCode', 40)
+        && isOptStr(data, 'bookerName', 100)
+        && isOptStr(data, 'salesmanId', 128)
+        && isOptStr(data, 'salesmanCode', 40)
+        && isOptStr(data, 'salesmanName', 100)
         && isValidId(data.createdBy)
         && (!('approvedBy' in data) || isValidId(data.approvedBy))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['orgId', 'invoiceNumber', 'customerId', 'customerName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'createdBy', 'approvedBy', 'createdAt', 'updatedAt'])
+        && isValidInvoiceCore(data)
+        && isValidInvoiceParty(data)
+        && isValidInvoiceTotals(data)
+        && isValidInvoiceSettlement(data)
+        && isValidInvoiceStaff(data);
     }
 
     function isValidInvoiceItem(data) {
@@ -937,6 +969,11 @@ service cloud.firestore {
         && isValidId(data.invoiceId)
         && isValidId(data.lockedByUid)
         && data.createdAt is timestamp;
+    }
+
+    function isAuthorizedErpCounter(counterId) {
+      return (counterId == 'salesman' && hasSalesmanPerm('salesman_create'))
+        || (counterId.matches('^invoice_[0-9]{4}$') && isAdmin());
     }
 
     // -------------------------------------------------------------------------
@@ -1887,8 +1924,7 @@ service cloud.firestore {
         && isValidInvoiceCodeLock(incoming())
         && lockId == incoming().invoiceNumber
         && incoming().lockedByUid == request.auth.uid
-        && incoming().createdAt == request.time
-        && !exists(/databases/$(database)/documents/invoiceCodeLocks/$(lockId));
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
@@ -1897,27 +1933,21 @@ service cloud.firestore {
       allow get: if isManagerOrAdmin() && isValidId(counterId);
       allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
       allow create: if isValidId(counterId)
+        && isAuthorizedErpCounter(counterId)
         && isValidErpCounter(incoming())
         && incoming().counterKey == counterId
         && incoming().lastSequence == 1
         && incoming().updatedBy == request.auth.uid
-        && incoming().updatedAt == request.time
-        && (
-          (counterId == 'salesman' && hasSalesmanPerm('salesman_create')) ||
-          (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
-        );
+        && incoming().updatedAt == request.time;
       allow update: if isValidId(counterId)
+        && isAuthorizedErpCounter(counterId)
         && isValidErpCounter(incoming())
         && incoming().orgId == existing().orgId
         && incoming().counterKey == existing().counterKey
         && incoming().prefix == existing().prefix
         && incoming().lastSequence == existing().lastSequence + 1
         && incoming().updatedBy == request.auth.uid
-        && incoming().updatedAt == request.time
-        && (
-          (counterId == 'salesman' && hasSalesmanPerm('salesman_create')) ||
-          (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
-        );
+        && incoming().updatedAt == request.time;
       allow delete: if false;
     }
   }

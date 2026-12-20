@@ -71,6 +71,24 @@ const MODULE_RICH_META: Record<
       'a1',
     ],
   },
+  tax_register: {
+    subtitle: 'Auto-accumulated WHT tax ledger (0.55% NTN saved / 2.5% No NTN) & Excel/PDF reports',
+    keywords: [
+      'tax',
+      'tax register',
+      'wht',
+      'withholding tax',
+      '236h',
+      'ntn',
+      'filer',
+      'non filer',
+      '0.55',
+      '2.5',
+      'tax report',
+      't2',
+    ],
+    categoryOverride: 'Reports',
+  },
   party_ledger: {
     subtitle: 'Complete party account history, debit/credit notes, returns & under-salesman view',
     keywords: [

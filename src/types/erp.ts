@@ -38,7 +38,8 @@ export type ModuleId =
   | 'ccv_warehouse'
   | 'salesman_new'
   | 'salesman_list'
-  | 'salesman_reports';
+  | 'salesman_reports'
+  | 'tax_register';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -104,6 +105,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'profit', label: 'Profit & Loss (Bonus Net Cost)', category: 'Operations' },
   { id: 'items', label: 'Item List (Code/TP/Cost/%)', category: 'Operations' },
   { id: 'sales', label: 'Sales & Invoices (Admin Only)', category: 'Operations' },
+  { id: 'tax_register', label: 'Tax Register (WHT 0.55% / 2.5%)', category: 'Reports' },
   { id: 'booker', label: 'MR Targets & 9 AM / 5 PM CP', category: 'Operations' },
   { id: 'mr_sales', label: 'MR Sales (Area / Party / Date)', category: 'Operations' },
   { id: 'tracking', label: 'Live Field Map & Attendance Sheet', category: 'Operations' },

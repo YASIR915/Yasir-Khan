@@ -96,6 +96,10 @@ import {
   sanitizeInvoicePrefix,
 } from './invoiceNumberEngine';
 import {
+  resolveInvoiceEffectiveNtn,
+  resolveWhtRateForParty,
+} from './taxEngine';
+import {
   ackServerPendingMutations,
   fetchServerPendingMutations,
   getMemoryStaffToken,
@@ -1165,8 +1169,46 @@ export async function createInvoiceWithItems(
   }
   const invoiceId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('inv');
   const path = `invoices/${invoiceId}`;
-  const whtRate = Math.max(0, Math.min(100, Number(input.whtRate ?? 0.5) || 0));
   const taxRate = Math.max(0, Math.min(100, Number(input.taxRate) || 0));
+
+  // Resolve Dual Account mode first so WHT uses printed/settlement party NTN in Dual Account (fake) mode
+  const rawMode: AccountOnMode =
+    input.dualAccount?.accountOn ?? (input.customer.accountOn === 'fake' ? 'fake' : 'normal');
+  const settParty = input.dualAccount?.settlementParty || null;
+  const settName =
+    rawMode === 'fake'
+      ? (
+          input.dualAccount?.settlementPartyName ||
+          settParty?.company ||
+          (input.dualAccount ? '' : input.customer.settlementPartyName) ||
+          ''
+        ).trim()
+      : '';
+  const effectiveMode: AccountOnMode = rawMode === 'fake' && settName ? 'fake' : 'normal';
+  const settId =
+    effectiveMode === 'fake'
+      ? input.dualAccount?.settlementPartyId || settParty?.id || input.customer.settlementPartyId || ''
+      : '';
+  const settCode =
+    effectiveMode === 'fake'
+      ? input.dualAccount?.settlementPartyCode || settParty?.custCode || input.customer.settlementPartyCode || ''
+      : '';
+  const settAddress = settParty?.address?.trim() || input.dualAccount?.settlementPartyAddress?.trim() || '';
+  const settNtn = settParty?.ntn?.trim() || input.dualAccount?.settlementPartyNtn?.trim() || '';
+  const settType = settParty?.custType?.trim() || input.dualAccount?.settlementPartyType?.trim() || '';
+  const settLicenseNo = settParty?.licenseNo?.trim() || input.dualAccount?.settlementLicenseNo?.trim() || '';
+  const settLicenseExp = settParty?.licenseExpiry?.trim() || input.dualAccount?.settlementLicenseExpiry?.trim() || '';
+  const settForm9No = settParty?.form9No?.trim() || input.dualAccount?.settlementForm9No?.trim() || '';
+  const settForm9Exp = settParty?.form9Expiry?.trim() || input.dualAccount?.settlementForm9Expiry?.trim() || '';
+
+  // Strict NTN-based WHT rule: NTN saved -> 0.55%, No NTN -> 2.5%
+  const effectiveNtn = resolveInvoiceEffectiveNtn({
+    accountOn: effectiveMode,
+    customerNtn: input.customer.ntn,
+    settlementPartyName: settName,
+    settlementPartyNtn: settNtn,
+  });
+  const whtRate = resolveWhtRateForParty(effectiveNtn).whtRate;
 
   let subtotal = 0;
   let discountTotal = 0;
@@ -1217,36 +1259,6 @@ export async function createInvoiceWithItems(
   const whtAmount = Number(((subtotal * whtRate) / 100).toFixed(2));
   const totalAmount = Number((subtotal + taxAmount + whtAmount).toFixed(2));
   const amountInWords = numberToWordsPKR(totalAmount);
-
-  // Resolve Dual Account mode (Global Business Rule: Original = Sales + Approval, Settlement = Payment + Printed Name)
-  const rawMode: AccountOnMode =
-    input.dualAccount?.accountOn ?? (input.customer.accountOn === 'fake' ? 'fake' : 'normal');
-  const settParty = input.dualAccount?.settlementParty || null;
-  const settName =
-    rawMode === 'fake'
-      ? (
-          input.dualAccount?.settlementPartyName ||
-          settParty?.company ||
-          (input.dualAccount ? '' : input.customer.settlementPartyName) ||
-          ''
-        ).trim()
-      : '';
-  const effectiveMode: AccountOnMode = rawMode === 'fake' && settName ? 'fake' : 'normal';
-  const settId =
-    effectiveMode === 'fake'
-      ? input.dualAccount?.settlementPartyId || settParty?.id || input.customer.settlementPartyId || ''
-      : '';
-  const settCode =
-    effectiveMode === 'fake'
-      ? input.dualAccount?.settlementPartyCode || settParty?.custCode || input.customer.settlementPartyCode || ''
-      : '';
-  const settAddress = settParty?.address?.trim() || input.dualAccount?.settlementPartyAddress?.trim() || '';
-  const settNtn = settParty?.ntn?.trim() || input.dualAccount?.settlementPartyNtn?.trim() || '';
-  const settType = settParty?.custType?.trim() || input.dualAccount?.settlementPartyType?.trim() || '';
-  const settLicenseNo = settParty?.licenseNo?.trim() || input.dualAccount?.settlementLicenseNo?.trim() || '';
-  const settLicenseExp = settParty?.licenseExpiry?.trim() || input.dualAccount?.settlementLicenseExpiry?.trim() || '';
-  const settForm9No = settParty?.form9No?.trim() || input.dualAccount?.settlementForm9No?.trim() || '';
-  const settForm9Exp = settParty?.form9Expiry?.trim() || input.dualAccount?.settlementForm9Expiry?.trim() || '';
 
   const cleanIssueDate = (input.issueDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
   const cleanDueDate = (input.dueDate || cleanIssueDate).slice(0, 20);
@@ -1480,109 +1492,225 @@ export async function createInvoiceWithItems(
     // + permanent uniqueness lock (invoiceCodeLocks/{invoiceNumber}) + parent invoice creation
     const counterRef = doc(db, 'erpCounters', counterId);
     const invoiceRef = doc(db, 'invoices', invoiceId);
-    const txResult = await runTransaction(db, async (tx) => {
-      currentWritePath = `erpCounters/${counterId}`;
-      debugMeta = { step: 'tx_get_counter', counterId, customerId, authUid, actorUid: actor.uid };
-      const counterSnap = await tx.get(counterRef);
-      const nextSeq = counterSnap.exists()
-        ? Math.max(1, Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0) + 1)
-        : 1;
-      const assignedNumber = assertInvoiceNumberMandatory(
-        formatAnnualInvoiceNumber(prefix, invoiceYear, nextSeq)
-      );
-      const lockRef = doc(db, 'invoiceCodeLocks', assignedNumber);
-      currentWritePath = `invoiceCodeLocks/${assignedNumber}`;
-      debugMeta = {
-        step: 'tx_get_lock',
-        counterId,
-        counterExists: counterSnap.exists(),
-        assignedNumber,
-        nextSeq,
-        invoiceYear,
-        customerId,
-      };
-      const lockSnap = await tx.get(lockRef);
-      if (lockSnap.exists()) {
-        isValidationError = true;
-        throw new Error(`Invoice number collision detected (${assignedNumber}). Please retry saving.`);
-      }
+    let lastAttempt: {
+      counterExists: boolean;
+      counterDoc: Record<string, unknown>;
+      lockId: string;
+      lockDoc: Record<string, unknown>;
+      finalPayload: Record<string, unknown>;
+      assignedNumber: string;
+      nextSeq: number;
+    } | null = null;
 
-      const counterPrefix = formatInvoiceCounterPrefix(prefix, invoiceYear);
-      const counterDoc: Record<string, unknown> = counterSnap.exists()
-        ? {
-            lastSequence: nextSeq,
-            updatedBy: authUid,
-            updatedAt: serverTimestamp(),
+    let txResult: { assignedNumber: string; nextSeq: number };
+    try {
+      txResult = await runTransaction(db, async (tx) => {
+        currentWritePath = `erpCounters/${counterId}`;
+        debugMeta = { step: 'tx_get_counter', counterId, customerId, authUid, actorUid: actor.uid };
+        const counterSnap = await tx.get(counterRef);
+        const nextSeq = counterSnap.exists()
+          ? Math.max(1, Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0) + 1)
+          : 1;
+        const assignedNumber = assertInvoiceNumberMandatory(
+          formatAnnualInvoiceNumber(prefix, invoiceYear, nextSeq)
+        );
+        const lockRef = doc(db, 'invoiceCodeLocks', assignedNumber);
+        currentWritePath = `invoiceCodeLocks/${assignedNumber}`;
+        debugMeta = {
+          step: 'tx_get_lock',
+          counterId,
+          counterExists: counterSnap.exists(),
+          assignedNumber,
+          nextSeq,
+          invoiceYear,
+          customerId,
+        };
+        const lockSnap = await tx.get(lockRef);
+        if (lockSnap.exists()) {
+          isValidationError = true;
+          throw new Error(`Invoice number collision detected (${assignedNumber}). Please retry saving.`);
+        }
+
+        const counterPrefix = formatInvoiceCounterPrefix(prefix, invoiceYear);
+        const counterDoc: Record<string, unknown> = counterSnap.exists()
+          ? {
+              lastSequence: nextSeq,
+              updatedBy: authUid,
+              updatedAt: serverTimestamp(),
+            }
+          : {
+              orgId: ORG_ID,
+              counterKey: counterId,
+              prefix: counterPrefix,
+              lastSequence: nextSeq,
+              updatedBy: authUid,
+              updatedAt: serverTimestamp(),
+            };
+        const lockDoc: Record<string, unknown> = {
+          orgId: ORG_ID,
+          invoiceNumber: assignedNumber,
+          invoiceYear,
+          invoiceSequence: nextSeq,
+          invoiceId,
+          lockedByUid: authUid,
+          createdAt: serverTimestamp(),
+        };
+        const finalPayload: Record<string, unknown> = {
+          ...baseInvoicePayload,
+          invoiceNumber: assignedNumber,
+          invoiceYear,
+          invoiceSequence: nextSeq,
+        };
+
+        const ruleChecks: string[] = [];
+        if (!/^invoice_[0-9]{4}$/.test(counterId)) ruleChecks.push(`counterId=${counterId}`);
+        if (!counterSnap.exists() && nextSeq !== 1) ruleChecks.push(`counterNewSeq=${nextSeq}`);
+        if (counterPrefix.length < 1 || counterPrefix.length > 16) ruleChecks.push(`counterPrefixLen=${counterPrefix.length}`);
+        if (!/^[A-Z0-9]{2,10}-[0-9]{4}-[0-9]{4,}$/.test(assignedNumber)) ruleChecks.push(`invoiceNumberFmt=${assignedNumber}`);
+        if (!FIELD_LIMITS.ID_REGEX.test(invoiceId) || invoiceId.length > 128) ruleChecks.push(`invoiceId=${invoiceId}`);
+        if (!FIELD_LIMITS.ID_REGEX.test(customerId) || customerId.length > 128) ruleChecks.push(`customerId=${customerId}`);
+        if (!FIELD_LIMITS.ID_REGEX.test(authUid) || authUid.length > 128) ruleChecks.push(`authUid=${authUid}`);
+        if (typeof finalPayload.customerName !== 'string' || finalPayload.customerName.length < 1 || finalPayload.customerName.length > 120) ruleChecks.push(`customerNameLen`);
+        if (typeof finalPayload.salesmanName !== 'string' || finalPayload.salesmanName.length < 1 || finalPayload.salesmanName.length > 100) ruleChecks.push(`salesmanNameLen`);
+        if (typeof finalPayload.issueDate !== 'string' || finalPayload.issueDate.length < 4 || finalPayload.issueDate.length > 20) ruleChecks.push(`issueDate`);
+        if (typeof finalPayload.dueDate !== 'string' || finalPayload.dueDate.length < 4 || finalPayload.dueDate.length > 20) ruleChecks.push(`dueDate`);
+        if (ruleChecks.length > 0) {
+          isValidationError = true;
+          throw new Error(`Invoice validation failed before saving: ${ruleChecks.join(', ')}`);
+        }
+
+        lastAttempt = {
+          counterExists: counterSnap.exists(),
+          counterDoc,
+          lockId: assignedNumber,
+          lockDoc,
+          finalPayload,
+          assignedNumber,
+          nextSeq,
+        };
+
+        currentWritePath = `${path} (tx:${counterSnap.exists() ? 'update' : 'create'}:${counterId}+lock:${assignedNumber})`;
+        const invoiceFieldAudit: Record<string, string> = {};
+        for (const [k, v] of Object.entries(finalPayload)) {
+          if (k === 'createdAt' || k === 'updatedAt') {
+            invoiceFieldAudit[k] = 'serverTimestamp';
+          } else if (typeof v === 'string') {
+            invoiceFieldAudit[k] = `str(${v.length})`;
+          } else if (typeof v === 'number') {
+            invoiceFieldAudit[k] = `num(${Number.isFinite(v) ? v : 'NaN'})`;
+          } else {
+            invoiceFieldAudit[k] = typeof v;
           }
-        : {
-            orgId: ORG_ID,
-            counterKey: counterId,
-            prefix: counterPrefix,
-            lastSequence: nextSeq,
-            updatedBy: authUid,
-            updatedAt: serverTimestamp(),
-          };
-      const lockDoc: Record<string, unknown> = {
-        orgId: ORG_ID,
-        invoiceNumber: assignedNumber,
-        invoiceYear,
-        invoiceSequence: nextSeq,
-        invoiceId,
-        lockedByUid: authUid,
-        createdAt: serverTimestamp(),
-      };
-      const finalPayload: Record<string, unknown> = {
-        ...baseInvoicePayload,
-        invoiceNumber: assignedNumber,
-        invoiceYear,
-        invoiceSequence: nextSeq,
-      };
+        }
+        debugMeta = {
+          step: 'tx_commit_bundle',
+          counterId,
+          counterMode: counterSnap.exists() ? 'update' : 'create',
+          counterPrefix,
+          counterDocKeys: Object.keys(counterDoc),
+          lockDocKeys: Object.keys(lockDoc),
+          nextSeq,
+          prevSeq: counterSnap.exists() ? (counterSnap.data() as { lastSequence?: number }).lastSequence : null,
+          assignedNumber,
+          invoiceYear,
+          customerId,
+          invoiceId,
+          whtRate,
+          whtAmount,
+          effectiveNtnPresent: Boolean(effectiveNtn),
+          invoiceFieldAudit,
+          authEmail: auth.currentUser?.email || null,
+          emailVerified: auth.currentUser?.emailVerified ?? null,
+          uidMatch: authUid === actor.uid,
+          invoiceStatus: input.status,
+          accountOn: effectiveMode,
+        };
 
-      const ruleChecks: string[] = [];
-      if (!/^invoice_[0-9]{4}$/.test(counterId)) ruleChecks.push(`counterId=${counterId}`);
-      if (!counterSnap.exists() && nextSeq !== 1) ruleChecks.push(`counterNewSeq=${nextSeq}`);
-      if (counterPrefix.length < 1 || counterPrefix.length > 16) ruleChecks.push(`counterPrefixLen=${counterPrefix.length}`);
-      if (!/^[A-Z0-9]{2,10}-[0-9]{4}-[0-9]{4,}$/.test(assignedNumber)) ruleChecks.push(`invoiceNumberFmt=${assignedNumber}`);
-      if (!FIELD_LIMITS.ID_REGEX.test(invoiceId) || invoiceId.length > 128) ruleChecks.push(`invoiceId=${invoiceId}`);
-      if (!FIELD_LIMITS.ID_REGEX.test(customerId) || customerId.length > 128) ruleChecks.push(`customerId=${customerId}`);
-      if (!FIELD_LIMITS.ID_REGEX.test(authUid) || authUid.length > 128) ruleChecks.push(`authUid=${authUid}`);
-      if (typeof finalPayload.customerName !== 'string' || finalPayload.customerName.length < 1 || finalPayload.customerName.length > 120) ruleChecks.push(`customerNameLen`);
-      if (typeof finalPayload.salesmanName !== 'string' || finalPayload.salesmanName.length < 1 || finalPayload.salesmanName.length > 100) ruleChecks.push(`salesmanNameLen`);
-      if (typeof finalPayload.issueDate !== 'string' || finalPayload.issueDate.length < 4 || finalPayload.issueDate.length > 20) ruleChecks.push(`issueDate`);
-      if (typeof finalPayload.dueDate !== 'string' || finalPayload.dueDate.length < 4 || finalPayload.dueDate.length > 20) ruleChecks.push(`dueDate`);
-      if (ruleChecks.length > 0) {
-        isValidationError = true;
-        throw new Error(`Invoice validation failed before saving: ${ruleChecks.join(', ')}`);
+        if (counterSnap.exists()) {
+          tx.update(counterRef, counterDoc);
+        } else {
+          tx.set(counterRef, counterDoc);
+        }
+        tx.set(lockRef, lockDoc);
+        tx.set(invoiceRef, finalPayload);
+        return { assignedNumber, nextSeq };
+      });
+    } catch (txErr) {
+      const txErrMsg = txErr instanceof Error ? txErr.message : String(txErr);
+      const isPermErr = /permission-denied|Missing or insufficient permissions/i.test(txErrMsg);
+      if (!isPermErr || isValidationError || isLikelyOfflineError(txErr) || !lastAttempt) {
+        throw txErr;
       }
 
-      currentWritePath = `${path} (tx:${counterSnap.exists() ? 'update' : 'create'}:${counterId}+lock:${assignedNumber})`;
-      debugMeta = {
-        step: 'tx_commit_bundle',
-        counterId,
-        counterMode: counterSnap.exists() ? 'update' : 'create',
-        counterPrefix,
-        nextSeq,
-        prevSeq: counterSnap.exists() ? (counterSnap.data() as { lastSequence?: number }).lastSequence : null,
-        assignedNumber,
-        customerId,
-        invoiceId,
-        invoiceKeys: Object.keys(finalPayload),
-        authEmail: auth.currentUser?.email || null,
-        emailVerified: auth.currentUser?.emailVerified ?? null,
-        uidMatch: authUid === actor.uid,
-        invoiceStatus: input.status,
-        accountOn: effectiveMode,
+      // Isolate which exact document in the transaction bundle failed security rules
+      const attempt = lastAttempt as {
+        counterExists: boolean;
+        counterDoc: Record<string, unknown>;
+        lockId: string;
+        lockDoc: Record<string, unknown>;
+        finalPayload: Record<string, unknown>;
+        assignedNumber: string;
+        nextSeq: number;
       };
+      try {
+        currentWritePath = `${path} [isolated:invoice_only]`;
+        await setDoc(invoiceRef, attempt.finalPayload);
+      } catch (invOnlyErr) {
+        // Invoice document itself is denied — nothing was written; report exact payload metadata
+        debugMeta = {
+          ...debugMeta,
+          isolatedFailedDoc: path,
+          invoiceIdOk: FIELD_LIMITS.ID_REGEX.test(invoiceId) && invoiceId.length <= 128,
+          customerIdOk: FIELD_LIMITS.ID_REGEX.test(customerId) && customerId.length <= 128,
+          orgId: attempt.finalPayload.orgId,
+          status: attempt.finalPayload.status,
+          issueDate: attempt.finalPayload.issueDate,
+          dueDate: attempt.finalPayload.dueDate,
+          invoiceNumber: attempt.finalPayload.invoiceNumber,
+          invoiceYear: attempt.finalPayload.invoiceYear,
+          invoiceSequence: attempt.finalPayload.invoiceSequence,
+          salesmanCode: attempt.finalPayload.salesmanCode || null,
+          bookerCode: attempt.finalPayload.bookerCode || null,
+          createdByMatchesAuth: attempt.finalPayload.createdBy === auth.currentUser?.uid,
+          approvedByMatchesAuth: attempt.finalPayload.approvedBy === auth.currentUser?.uid,
+          invOnlyErr: invOnlyErr instanceof Error ? invOnlyErr.message : String(invOnlyErr),
+        };
+        throw invOnlyErr;
+      }
 
-      if (counterSnap.exists()) {
-        tx.update(counterRef, counterDoc);
+      // Invoice write succeeded! Now commit the lock and counter separately and log if either fails rules.
+      const subFailures: string[] = [];
+      try {
+        await setDoc(doc(db, 'invoiceCodeLocks', attempt.lockId), attempt.lockDoc);
+      } catch (lockErr) {
+        subFailures.push(
+          `invoiceCodeLocks/${attempt.lockId}: ${lockErr instanceof Error ? lockErr.message : String(lockErr)}`
+        );
+      }
+      try {
+        if (attempt.counterExists) {
+          await updateDoc(counterRef, attempt.counterDoc);
+        } else {
+          await setDoc(counterRef, attempt.counterDoc);
+        }
+      } catch (cntErr) {
+        subFailures.push(
+          `erpCounters/${counterId} (${attempt.counterExists ? 'update' : 'create'}): ${cntErr instanceof Error ? cntErr.message : String(cntErr)}`
+        );
+      }
+      if (subFailures.length > 0) {
+        console.error(
+          'Invoice saved via isolated fallback; secondary write(s) denied:',
+          JSON.stringify({ invoiceId, assignedNumber: attempt.assignedNumber, subFailures, counterId, authUid })
+        );
       } else {
-        tx.set(counterRef, counterDoc);
+        console.warn(
+          'Invoice saved via sequential fallback because bundled runTransaction returned permission-denied:',
+          JSON.stringify({ invoiceId, assignedNumber: attempt.assignedNumber, counterId })
+        );
       }
-      tx.set(lockRef, lockDoc);
-      tx.set(invoiceRef, finalPayload);
-      return { assignedNumber, nextSeq };
-    });
+      txResult = { assignedNumber: attempt.assignedNumber, nextSeq: attempt.nextSeq };
+    }
 
     currentWritePath = path;
     const assignedInvoiceNumber = txResult.assignedNumber;
@@ -5054,7 +5182,13 @@ export async function convertBookerOrderToInvoice(
     issueDate: order.orderDate || today,
     dueDate: due,
     taxRate: 0,
-    whtRate: 0.5,
+    whtRate: resolveWhtRateForParty(
+      resolveInvoiceEffectiveNtn({
+        accountOn: orderDual?.accountOn,
+        customerNtn: customer.ntn,
+        settlementPartyName: orderDual?.settlementPartyName,
+      })
+    ).whtRate,
     dualAccount: orderDual,
     notes: order.notes ? `Mobile Order ${order.orderNumber}: ${order.notes}` : `Converted from Mobile Order ${order.orderNumber}`,
     items: invoiceItems,

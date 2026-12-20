@@ -34,6 +34,10 @@ import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } fro
 import { resolveLockedBatchForProduct } from '../../lib/batchLock';
 import { previewNextInvoiceNumber } from '../../lib/invoiceNumberEngine';
 import {
+  resolveInvoiceEffectiveNtn,
+  resolveWhtRateForParty,
+} from '../../lib/taxEngine';
+import {
   buildUnifiedPartyList,
   matchesPartyFilter,
   resolveInvoiceParties,
@@ -159,7 +163,6 @@ export function SalesView({
   const [selectedSalesmanObj, setSelectedSalesmanObj] = useState<SalesmanDocument | null>(null);
   const [issueDate, setIssueDate] = useState(new Date().toISOString().slice(0, 10));
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
-  const [whtRate, setWhtRate] = useState(0.5);
   const [invoiceStatus, setInvoiceStatus] = useState<InvoiceStatus>('draft');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [lineItems, setLineItems] = useState<DraftInvoiceLine[]>([]);
@@ -330,7 +333,6 @@ export function SalesView({
     setSelectedBookerObj(null);
     setSalesmanName('');
     setSelectedSalesmanObj(null);
-    setWhtRate(0.5);
     setInvoiceStatus(rbac.canIssueOrPayInvoice(role) ? 'issued' : 'draft');
     setInvoiceNotes('');
     setLineItems(
@@ -436,7 +438,7 @@ export function SalesView({
         issueDate,
         dueDate,
         taxRate: settings.defaultTaxRate ?? 0,
-        whtRate,
+        whtRate: draftWhtMeta.whtRate,
         notes: invoiceNotes,
         dualAccount: {
           accountOn: draftAccountOn,
@@ -637,7 +639,19 @@ export function SalesView({
     return sum + Math.max(0, li.quantity * effectiveTp - li.discountAmount);
   }, 0);
   const draftTax = (draftSubtotal * (settings.defaultTaxRate ?? 0)) / 100;
-  const draftWht = (draftSubtotal * whtRate) / 100;
+  const draftCustomerObj = customers.find((c) => c.id === selectedCustomerId) || null;
+  const draftSettlementObj =
+    draftAccountOn === 'fake'
+      ? unifiedParties.find((p) => p.id === draftSettlementPartyId) || null
+      : null;
+  const draftEffectiveNtn = resolveInvoiceEffectiveNtn({
+    accountOn: draftAccountOn,
+    customerNtn: draftCustomerObj?.ntn,
+    settlementPartyName: draftSettlementObj?.company,
+    settlementPartyNtn: draftSettlementObj?.ntn,
+  });
+  const draftWhtMeta = resolveWhtRateForParty(draftEffectiveNtn);
+  const draftWht = (draftSubtotal * draftWhtMeta.whtRate) / 100;
   const draftGrandTotal = draftSubtotal + draftTax + draftWht;
 
   return (
@@ -1245,8 +1259,22 @@ export function SalesView({
                   <input type="date" required value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">236H WHT (%)</label>
-                  <input type="number" min={0} step="0.01" value={whtRate} onChange={(e) => setWhtRate(Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-slate-400" />
+                    Auto WHT (NTN Rule)
+                  </label>
+                  <div
+                    className={`w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border flex flex-col justify-center ${
+                      draftWhtMeta.hasNtn
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                    }`}
+                  >
+                    <span>{draftWhtMeta.whtRate.toFixed(2)}%</span>
+                    <span className="font-sans font-medium text-[10px] leading-tight">
+                      {draftWhtMeta.hasNtn ? `NTN: ${draftWhtMeta.ntn}` : 'No NTN Saved'}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1521,7 +1549,7 @@ export function SalesView({
               <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="text-xs text-slate-600 space-y-0.5">
                   <div>
-                    Net Subtotal (TP): <span className="font-mono text-slate-900">{formatMoney(draftSubtotal, currency)}</span> · WHT u/s 236H ({whtRate}%):{' '}
+                    Net Subtotal (TP): <span className="font-mono text-slate-900">{formatMoney(draftSubtotal, currency)}</span> · WHT u/s 236H ({draftWhtMeta.whtRate.toFixed(2)}% — {draftWhtMeta.hasNtn ? 'NTN Saved' : 'No NTN'}):{' '}
                     <span className="font-mono text-slate-900">{formatMoney(draftWht, currency)}</span>
                   </div>
                   <div className="text-sm font-semibold text-slate-900">
@@ -1768,7 +1796,23 @@ export function SalesView({
                         const pkt = it.packets ?? ttl;
                         const gross = it.grossAmount ?? qty * it.unitPrice;
                         const disc = it.discountAmount || 0;
-                        const lineWht = it.whtAmount ?? Number(((it.lineTotal * (inspectInvoice.whtRate ?? 0.5)) / 100).toFixed(2));
+                        const lineWht =
+                          it.whtAmount ??
+                          Number(
+                            (
+                              (it.lineTotal *
+                                (inspectInvoice.whtRate ??
+                                  resolveWhtRateForParty(
+                                    resolveInvoiceEffectiveNtn({
+                                      accountOn: inspectInvoice.accountOn,
+                                      customerNtn: inspectInvoice.partyNtn,
+                                      settlementPartyName: inspectInvoice.settlementPartyName,
+                                      settlementPartyNtn: inspectInvoice.settlementPartyNtn,
+                                    })
+                                  ).whtRate)) /
+                              100
+                            ).toFixed(2)
+                          );
                         return (
                           <tr key={it.id} className="font-mono">
                             <td className="border border-slate-400 px-2 py-1">{idx + 1}</td>
@@ -1837,11 +1881,39 @@ export function SalesView({
               <div className="pt-2 space-y-2">
                 <div className="flex justify-end items-center gap-6 font-mono text-xs">
                   <span>
-                    Withholding / Advance Tax u/s 236H On Net Total @ {(inspectInvoice.whtRate ?? 0.5).toFixed(2)}% on{' '}
-                    {Math.round(inspectInvoice.subtotal)}
+                    Withholding / Advance Tax u/s 236H On Net Total @{' '}
+                    {(
+                      inspectInvoice.whtRate ??
+                      resolveWhtRateForParty(
+                        resolveInvoiceEffectiveNtn({
+                          accountOn: inspectInvoice.accountOn,
+                          customerNtn: inspectInvoice.partyNtn,
+                          settlementPartyName: inspectInvoice.settlementPartyName,
+                          settlementPartyNtn: inspectInvoice.settlementPartyNtn,
+                        })
+                      ).whtRate
+                    ).toFixed(2)}
+                    % on {Math.round(inspectInvoice.subtotal)}
                   </span>
                   <span className="font-semibold">
-                    {(inspectInvoice.whtAmount ?? Number(((inspectInvoice.subtotal * 0.5) / 100).toFixed(2))).toFixed(2)}
+                    {(
+                      inspectInvoice.whtAmount ??
+                      Number(
+                        (
+                          (inspectInvoice.subtotal *
+                            (inspectInvoice.whtRate ??
+                              resolveWhtRateForParty(
+                                resolveInvoiceEffectiveNtn({
+                                  accountOn: inspectInvoice.accountOn,
+                                  customerNtn: inspectInvoice.partyNtn,
+                                  settlementPartyName: inspectInvoice.settlementPartyName,
+                                  settlementPartyNtn: inspectInvoice.settlementPartyNtn,
+                                })
+                              ).whtRate)) /
+                          100
+                        ).toFixed(2)
+                      )
+                    ).toFixed(2)}
                   </span>
                 </div>
 
@@ -1924,6 +1996,11 @@ export function SalesView({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">NTN</label>
                   <input maxLength={40} value={custForm.ntn} onChange={(e) => setCustForm({ ...custForm, ntn: e.target.value })} placeholder="7944576" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    {resolveWhtRateForParty(custForm.ntn).hasNtn
+                      ? 'Auto WHT on invoice: 0.55% (NTN Saved)'
+                      : 'Blank NTN → Auto WHT on invoice: 2.50%'}
+                  </div>
                 </div>
               </div>
 
