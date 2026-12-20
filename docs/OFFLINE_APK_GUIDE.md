@@ -6,7 +6,7 @@ Ye project ab **Standalone Offline Android APK** build ke liye ready hai. Comple
 
 ## Zaroori Tayyari (Ready Done)
 
-- `capacitor.config.ts` — App ID: `com.alharram.erp`, Name: `Al-Harram ERP`, `webDir: 'dist'`, HTTPS scheme.
+- `capacitor.config.json` — App ID: `com.alharram.erp`, Name: `Al-Harram ERP`, `webDir: 'dist'`, HTTPS scheme.
 - `.github/workflows/build-offline-apk.yml` — **Bina Android Studio install kiye** GitHub par direct `.apk` build karne ka workflow.
 - `src/lib/serverAuthClient.ts` & `src/lib/ccvService.ts` — `resolveApiUrl()` added, jo `VITE_API_BASE_URL` set hone par `/api/*` calls ko live server par bhejta hai (aur web par relative `/api/*` pehle ki tarah hi rehta hai).
 - `src/main.tsx` — Native Capacitor APK ke andar PWA Service Worker auto-skip hota hai taake double caching na ho.
