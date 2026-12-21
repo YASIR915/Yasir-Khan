@@ -35,6 +35,7 @@ export function InventoryView({
     costPrice: 0,
     mrp: 0,
     unitPrice: 0,
+    distributionPct: 0,
     stockQty: 0,
     reorderLevel: 10,
     warehouseLocation: '',
@@ -74,6 +75,7 @@ export function InventoryView({
         costPrice: prod.costPrice,
         mrp: mrpVal,
         unitPrice: prod.unitPrice,
+        distributionPct: prod.distributionPct ?? 0,
         stockQty: prod.stockQty,
         reorderLevel: prod.reorderLevel,
         warehouseLocation: prod.warehouseLocation || '',
@@ -91,6 +93,7 @@ export function InventoryView({
         costPrice: 0,
         mrp: 0,
         unitPrice: 0,
+        distributionPct: 0,
         stockQty: 0,
         reorderLevel: 10,
         warehouseLocation: 'Main Store',
@@ -209,6 +212,7 @@ export function InventoryView({
                 <th className="py-3 px-4 text-right">Net Cost</th>
                 <th className="py-3 px-4 text-right">MRP</th>
                 <th className="py-3 px-4 text-right">TP (-15%)</th>
+                <th className="py-3 px-4 text-right">Dist %</th>
                 <th className="py-3 px-4 text-right">On Hand</th>
                 <th className="py-3 px-4">Condition</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -240,6 +244,13 @@ export function InventoryView({
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-medium text-slate-900 tabular-nums">
                       {formatMoney(p.unitPrice, currency)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums">
+                      {p.distributionPct && p.distributionPct > 0 ? (
+                        <span className="font-semibold text-blue-700">{p.distributionPct}%</span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
                       {p.stockQty} <span className="text-xs font-normal text-slate-500">{p.unit}</span>
@@ -301,7 +312,7 @@ export function InventoryView({
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-sm text-slate-500">
+                  <td colSpan={11} className="py-12 text-center text-sm text-slate-500">
                     No inventory items match your filter.
                   </td>
                 </tr>
@@ -355,7 +366,7 @@ export function InventoryView({
                 <label className="block text-xs font-medium text-slate-700 mb-1">Product Name</label>
                 <input required maxLength={140} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">MRP (Retail)</label>
                   <input
@@ -391,6 +402,26 @@ export function InventoryView({
                   <input type="number" min={0} step="0.01" required value={form.costPrice} onChange={(e) => setForm({ ...form, costPrice: Number(e.target.value) || 0 })} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
                 <div>
+                  <label className="block text-xs font-medium text-blue-800 mb-1" title="Fixed default discount % auto-filled when purchasing this item">
+                    Dist % (Fixed)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.01"
+                    value={form.distributionPct}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        distributionPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                      })
+                    }
+                    placeholder="0"
+                    className="w-full px-3 py-2 text-sm font-mono border border-blue-300 bg-blue-50/40 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Stock Qty</label>
                   <input type="number" min={0} required value={form.stockQty} onChange={(e) => setForm({ ...form, stockQty: Number(e.target.value) || 0 })} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
@@ -399,6 +430,9 @@ export function InventoryView({
                   <input type="number" min={0} required value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: Number(e.target.value) || 0 })} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
               </div>
+              <p className="text-[11px] text-blue-700 -mt-1">
+                Distribution % saves on this item and auto-applies as the default Discount % whenever you create a Purchase / GRN.
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Unit</label>

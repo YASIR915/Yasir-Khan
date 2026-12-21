@@ -729,7 +729,7 @@ export function DashboardView({
 
           <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <span>Customers: <strong className="font-mono text-slate-800">{customers.length}</strong></span>
-            <span>Vendors: <strong className="font-mono text-slate-800">{vendors.length}</strong></span>
+            <span>Companies: <strong className="font-mono text-slate-800">{vendors.length}</strong></span>
             <button
               type="button"
               onClick={() => onNavigate('distribution')}

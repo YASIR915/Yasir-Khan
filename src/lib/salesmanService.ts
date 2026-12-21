@@ -15,7 +15,7 @@ import {
   SalesmanType,
 } from '../types/erp';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { ActorContext, shouldQueueOfflineLocally } from './erpService';
+import { ActorContext, logAudit, shouldQueueOfflineLocally } from './erpService';
 import {
   assertAutoCodeNotProvidedOnCreate,
   assertSalesmanCodeImmutable,
@@ -33,20 +33,6 @@ function makeSalesmanId(): string {
 
 function clamp(v: string | undefined, max: number): string {
   return (v ?? '').trim().slice(0, max);
-}
-
-function writeAuditPayload(actor: ActorContext, action: string, targetId: string, summary: string) {
-  return {
-    orgId: ORG_ID,
-    actorUid: actor.uid,
-    actorName: clamp(actor.displayName || 'Staff', 100),
-    actorRole: actor.role,
-    action: clamp(action, 80),
-    module: 'Salesman',
-    targetId: clamp(targetId, 128),
-    summary: clamp(summary, 238),
-    createdAt: serverTimestamp(),
-  };
 }
 
 export async function fetchSalesmen(): Promise<SalesmanDocument[]> {
@@ -92,19 +78,41 @@ export async function createSalesman(
   const type: SalesmanType = input.type || 'Salesman';
   const status: SalesmanStatus = input.status || 'active';
 
+  const authUser = auth.currentUser;
+  if (!authUser) {
+    throw new Error('You must be signed in to create a salesman.');
+  }
+  const authUid = authUser.uid;
   const salesmanId = makeSalesmanId();
   const counterRef = doc(db, 'erpCounters', SALESMAN_COUNTER_DOC_ID);
   const salesmanRef = doc(db, 'salesmen', salesmanId);
-  const auditRef = doc(collection(db, 'auditLogs'));
+  let debugContext: Record<string, unknown> = {
+    step: 'init',
+    salesmanId,
+    counterId: SALESMAN_COUNTER_DOC_ID,
+    authUid,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+  };
 
   try {
     const created = await runTransaction(db, async (tx) => {
+      debugContext = { ...debugContext, step: 'tx_get_counter' };
       const counterSnap = await tx.get(counterRef);
-      const nextSequence = counterSnap.exists()
-        ? Math.max(1, Number(counterSnap.data().lastSequence || 0) + 1)
-        : 1;
+      const prevSequence = counterSnap.exists()
+        ? Math.max(0, Math.floor(Number(counterSnap.data().lastSequence || 0)))
+        : 0;
+      const nextSequence = prevSequence + 1;
       const salesmanCode = formatSalesmanCode(nextSequence);
       const lockRef = doc(db, 'salesmanCodeLocks', salesmanCode);
+      debugContext = {
+        ...debugContext,
+        step: 'tx_get_lock',
+        counterExists: counterSnap.exists(),
+        prevSequence,
+        nextSequence,
+        salesmanCode,
+      };
       const lockSnap = await tx.get(lockRef);
       if (lockSnap.exists()) {
         throw new Error(`Salesman code collision detected (${salesmanCode}). Please retry.`);
@@ -113,7 +121,7 @@ export async function createSalesman(
       if (counterSnap.exists()) {
         tx.update(counterRef, {
           lastSequence: nextSequence,
-          updatedBy: actor.uid,
+          updatedBy: authUid,
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -122,7 +130,7 @@ export async function createSalesman(
           counterKey: SALESMAN_COUNTER_DOC_ID,
           prefix: SALESMAN_CODE_PREFIX,
           lastSequence: nextSequence,
-          updatedBy: actor.uid,
+          updatedBy: authUid,
           updatedAt: serverTimestamp(),
         });
       }
@@ -131,7 +139,7 @@ export async function createSalesman(
         orgId: ORG_ID,
         salesmanCode,
         salesmanId,
-        lockedByUid: actor.uid,
+        lockedByUid: authUid,
         createdAt: serverTimestamp(),
       });
 
@@ -144,8 +152,8 @@ export async function createSalesman(
         joiningDate,
         type,
         status,
-        createdBy: actor.uid,
-        createdByName: clamp(actor.displayName || 'Staff', 100),
+        createdBy: authUid,
+        createdByName: clamp(actor.displayName || authUser.displayName || 'Staff', 100),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -155,17 +163,12 @@ export async function createSalesman(
       if (clamp(input.remarks, 500)) payload.remarks = clamp(input.remarks, 500);
       if (clamp(input.legacyRepId, 128)) payload.legacyRepId = clamp(input.legacyRepId, 128);
 
+      debugContext = {
+        ...debugContext,
+        step: 'tx_commit_bundle',
+        payloadKeys: Object.keys(payload),
+      };
       tx.set(salesmanRef, payload);
-
-      tx.set(
-        auditRef,
-        writeAuditPayload(
-          actor,
-          'salesman.create',
-          salesmanId,
-          `Created ${salesmanCode} - ${name} (${type}, ${status})`
-        )
-      );
 
       return {
         id: salesmanId,
@@ -182,19 +185,32 @@ export async function createSalesman(
         status,
         remarks: clamp(input.remarks, 500) || undefined,
         legacyRepId: clamp(input.legacyRepId, 128) || undefined,
-        createdBy: actor.uid,
-        createdByName: clamp(actor.displayName || 'Staff', 100),
+        createdBy: authUid,
+        createdByName: clamp(actor.displayName || authUser.displayName || 'Staff', 100),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       } as SalesmanDocument;
     });
+
+    try {
+      await logAudit(
+        { ...actor, uid: authUid },
+        'salesman.create',
+        'Salesman',
+        created.id,
+        `Created ${created.salesmanCode} - ${created.name} (${created.type}, ${created.status})`
+      );
+    } catch (auditErr) {
+      console.warn('Salesman audit log skipped:', auditErr);
+    }
 
     return created;
   } catch (error) {
     if (error instanceof Error && /auto-generated|required|collision/i.test(error.message)) {
       throw error;
     }
-    handleFirestoreError(error, OperationType.WRITE, 'salesmen');
+    console.error('Salesman create debug context:', JSON.stringify(debugContext));
+    handleFirestoreError(error, OperationType.WRITE, `salesmen/${salesmanId}`);
   }
 }
 
@@ -224,8 +240,9 @@ export async function updateSalesman(
   if (!name) throw new Error('Salesman Name is required.');
   if (!mobile) throw new Error('Mobile number is required.');
 
+  const authUser = auth.currentUser;
+  if (!authUser) throw new Error('You must be signed in to update a salesman.');
   const salesmanRef = doc(db, 'salesmen', existing.id);
-  const auditRef = doc(collection(db, 'auditLogs'));
 
   const changes: string[] = [];
   if (name !== existing.name) changes.push(`name: ${existing.name}->${name}`);
@@ -236,11 +253,13 @@ export async function updateSalesman(
   }
 
   try {
+    let savedCode = existing.salesmanCode;
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(salesmanRef);
       if (!snap.exists()) throw new Error('Salesman record not found.');
       const current = snap.data() as SalesmanDocument;
       assertSalesmanCodeImmutable(current.salesmanCode, input.salesmanCode);
+      savedCode = current.salesmanCode;
 
       const nextData: Record<string, unknown> = {
         name,
@@ -256,16 +275,19 @@ export async function updateSalesman(
       if (clamp(input.legacyRepId, 128)) nextData.legacyRepId = clamp(input.legacyRepId, 128);
 
       tx.update(salesmanRef, nextData);
-      tx.set(
-        auditRef,
-        writeAuditPayload(
-          actor,
-          'salesman.update',
-          existing.id,
-          `Updated ${current.salesmanCode} (${changes.join('; ') || 'details refreshed'})`
-        )
-      );
     });
+
+    try {
+      await logAudit(
+        { ...actor, uid: authUser.uid },
+        'salesman.update',
+        'Salesman',
+        existing.id,
+        `Updated ${savedCode} (${changes.join('; ') || 'details refreshed'})`
+      );
+    } catch (auditErr) {
+      console.warn('Salesman audit log skipped:', auditErr);
+    }
   } catch (error) {
     if (error instanceof Error && /permanently locked|required|not found/i.test(error.message)) {
       throw error;
@@ -279,8 +301,9 @@ export async function setSalesmanStatus(
   nextStatus: SalesmanStatus,
   actor: ActorContext
 ): Promise<void> {
+  const authUser = auth.currentUser;
+  if (!authUser) throw new Error('You must be signed in to update salesman status.');
   const salesmanRef = doc(db, 'salesmen', existing.id);
-  const auditRef = doc(collection(db, 'auditLogs'));
   try {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(salesmanRef);
@@ -289,16 +312,18 @@ export async function setSalesmanStatus(
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
-      tx.set(
-        auditRef,
-        writeAuditPayload(
-          actor,
-          nextStatus === 'inactive' ? 'salesman.deactivate' : 'salesman.reactivate',
-          existing.id,
-          `${existing.salesmanCode} - ${existing.name}: ${existing.status} -> ${nextStatus}`
-        )
-      );
     });
+    try {
+      await logAudit(
+        { ...actor, uid: authUser.uid },
+        nextStatus === 'inactive' ? 'salesman.deactivate' : 'salesman.reactivate',
+        'Salesman',
+        existing.id,
+        `${existing.salesmanCode} - ${existing.name}: ${existing.status} -> ${nextStatus}`
+      );
+    } catch (auditErr) {
+      console.warn('Salesman audit log skipped:', auditErr);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `salesmen/${existing.id}`);
   }

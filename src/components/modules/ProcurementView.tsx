@@ -1,7 +1,27 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Trash2, CheckCircle2, PackagePlus, X, Ban, Eye, Lock } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
+import {
+  Plus,
+  Search,
+  Trash2,
+  CheckCircle2,
+  PackagePlus,
+  X,
+  Ban,
+  Eye,
+  Lock,
+  AlertTriangle,
+  FileSpreadsheet,
+  FileDown,
+  Save,
+  Boxes,
+  Receipt,
+} from 'lucide-react';
 import {
   AccountOnMode,
+  CashBookEntry,
   Customer,
   DistributionSale,
   OrgSettings,
@@ -12,12 +32,25 @@ import {
   UserRole,
   Vendor,
 } from '../../types/erp';
+import { VendorLedgerView } from './VendorLedgerView';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
 import {
   buildUnifiedPartyList,
   matchesPartyFilter,
   resolvePurchaseOrderParties,
 } from '../../lib/dualAccount';
+import {
+  computePurchaseLine,
+  computePurchaseTotals,
+  DEFAULT_SALES_TAX_RATE,
+  DEFAULT_WHT_236G_RATE,
+  discountAmountToPct,
+  findDuplicateCompanyInvoice,
+  previewNextGrnNumber,
+  SALES_TAX_PRESETS,
+  summarizePurchaseTax,
+  WHT_236G_PRESETS,
+} from '../../lib/purchaseEngine';
 import {
   ActorContext,
   createPurchaseOrderWithItems,
@@ -26,6 +59,7 @@ import {
   fetchPurchaseOrderItems,
   saveVendor,
   updatePurchaseOrderItemBatches,
+  updatePurchaseOrderMeta,
   updatePurchaseOrderStatus,
 } from '../../lib/erpService';
 
@@ -37,15 +71,34 @@ interface ProcurementViewProps {
   distributionSales?: DistributionSale[];
   vendors: Vendor[];
   purchaseOrders: PurchaseOrder[];
+  cashBookEntries?: CashBookEntry[];
   products: Product[];
   onReload: () => Promise<void>;
+}
+
+interface DraftPoLine {
+  productId: string;
+  batchNo: string;
+  expiryDate: string;
+  mrp: number;
+  tp: number;
+  unitsPerCarton: number;
+  cartons: number;
+  looseUnits: number;
+  cartonAdjustment: number;
+  bonusQty: number;
+  discountPct: number;
+  discountAmount: number;
+  discountMode: 'pct' | 'amt';
+  fixedDistPct?: number;
+  unitCost: number;
 }
 
 const PO_STATUS_META: Record<PurchaseOrderStatus, { label: string; colorClass: string }> = {
   draft: { label: 'Draft', colorClass: 'text-slate-600' },
   pending_approval: { label: 'Pending Approval', colorClass: 'text-amber-700 font-medium' },
   approved: { label: 'Approved', colorClass: 'text-blue-700 font-medium' },
-  received: { label: 'Received in Stock', colorClass: 'text-green-700 font-medium' },
+  received: { label: 'Received in Stock', colorClass: 'text-emerald-700 font-medium' },
   cancelled: { label: 'Cancelled', colorClass: 'text-slate-400 line-through' },
 };
 
@@ -57,18 +110,25 @@ export function ProcurementView({
   distributionSales = [],
   vendors,
   purchaseOrders,
+  cashBookEntries = [],
   products,
   onReload,
 }: ProcurementViewProps) {
-  const [tab, setTab] = useState<'orders' | 'vendors'>('orders');
+  const [tab, setTab] = useState<'orders' | 'tax_summary' | 'vendor_ledger' | 'vendors'>('orders');
   const [search, setSearch] = useState('');
   const [accountOnFilter, setAccountOnFilter] = useState<'ALL' | 'normal' | 'fake'>('ALL');
   const [originalPartyFilter, setOriginalPartyFilter] = useState('');
   const [settlementPartyFilter, setSettlementPartyFilter] = useState('');
+  const [taxFromDate, setTaxFromDate] = useState('');
+  const [taxToDate, setTaxToDate] = useState('');
+  const [taxVendorFilter, setTaxVendorFilter] = useState('');
+  const [includeCancelledTax, setIncludeCancelledTax] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
-  // PO modal
+  // PO / GRN modal
   const [showPoModal, setShowPoModal] = useState(false);
   const [vendorId, setVendorId] = useState('');
   const [poDualAccountOn, setPoDualAccountOn] = useState<AccountOnMode>('normal');
@@ -77,15 +137,22 @@ export function ProcurementView({
   const [orderDate, setOrderDate] = useState(new Date().toISOString().slice(0, 10));
   const [expectedDate, setExpectedDate] = useState(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   const [poStatus, setPoStatus] = useState<PurchaseOrderStatus>('pending_approval');
-  const [poNotes, setPoNotes] = useState('');
-  const [items, setItems] = useState<
-    Array<{ productId: string; batchNo: string; expiryDate: string; mrp: number; tp: number; quantity: number; unitCost: number }>
-  >([]);
+  const [companyInvoiceNo, setCompanyInvoiceNo] = useState('');
+  const [companyInvoiceDate, setCompanyInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
+  const [salesTaxRate, setSalesTaxRate] = useState<number>(DEFAULT_SALES_TAX_RATE);
+  const [wht236gRate, setWht236gRate] = useState<number>(DEFAULT_WHT_236G_RATE);
+  const [cartonAdjustmentReason, setCartonAdjustmentReason] = useState('');
+  const [poRemarks, setPoRemarks] = useState('');
+  const [items, setItems] = useState<DraftPoLine[]>([]);
 
-  // PO inspect / receive modal (verify & lock batch/expiry)
+  // PO inspect / receive / edit tracking modal
   const [inspectPo, setInspectPo] = useState<PurchaseOrder | null>(null);
   const [inspectPoItems, setInspectPoItems] = useState<PurchaseOrderItem[]>([]);
   const [loadingPoItems, setLoadingPoItems] = useState(false);
+  const [editCompInvNo, setEditCompInvNo] = useState('');
+  const [editCompInvDate, setEditCompInvDate] = useState('');
+  const [editAdjReason, setEditAdjReason] = useState('');
+  const [editRemarks, setEditRemarks] = useState('');
 
   // Vendor modal
   const [showVendorModal, setShowVendorModal] = useState(false);
@@ -103,7 +170,7 @@ export function ProcurementView({
     settlementPartyId: '',
   });
 
-  const currency = settings.currency || 'USD';
+  const currency = settings.currency || 'PKR';
   const unifiedParties = useMemo(
     () => buildUnifiedPartyList(customers, distributionSales),
     [customers, distributionSales]
@@ -126,6 +193,18 @@ export function ProcurementView({
     });
     return out;
   }, [vendors, unifiedParties]);
+
+  const nextGrnPreview = useMemo(
+    () => previewNextGrnNumber(purchaseOrders, orderDate),
+    [purchaseOrders, orderDate]
+  );
+
+  const duplicateCompInv = useMemo(
+    () => findDuplicateCompanyInvoice(purchaseOrders, vendorId, companyInvoiceNo),
+    [purchaseOrders, vendorId, companyInvoiceNo]
+  );
+
+  const overallSummary = useMemo(() => summarizePurchaseTax(purchaseOrders), [purchaseOrders]);
 
   const filteredPOs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -152,11 +231,37 @@ export function ProcurementView({
       if (!q) return true;
       return (
         po.poNumber.toLowerCase().includes(q) ||
+        (po.grnNumber || '').toLowerCase().includes(q) ||
+        (po.companyInvoiceNo || '').toLowerCase().includes(q) ||
         po.vendorName.toLowerCase().includes(q) ||
+        (po.remarks || po.notes || '').toLowerCase().includes(q) ||
         resolved.settlementPartyName.toLowerCase().includes(q)
       );
     });
   }, [purchaseOrders, vendors, search, accountOnFilter, originalPartyFilter, settlementPartyFilter]);
+
+  const filteredTaxPOs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return purchaseOrders.filter((po) => {
+      if (!includeCancelledTax && po.status === 'cancelled') return false;
+      if (taxVendorFilter && po.vendorId !== taxVendorFilter) return false;
+      if (taxFromDate && po.orderDate < taxFromDate) return false;
+      if (taxToDate && po.orderDate > taxToDate) return false;
+      if (!q) return true;
+      return (
+        po.poNumber.toLowerCase().includes(q) ||
+        (po.grnNumber || '').toLowerCase().includes(q) ||
+        (po.companyInvoiceNo || '').toLowerCase().includes(q) ||
+        po.vendorName.toLowerCase().includes(q) ||
+        (po.remarks || po.notes || '').toLowerCase().includes(q)
+      );
+    });
+  }, [purchaseOrders, includeCancelledTax, taxVendorFilter, taxFromDate, taxToDate, search]);
+
+  const filteredTaxSummary = useMemo(
+    () => summarizePurchaseTax(filteredTaxPOs),
+    [filteredTaxPOs]
+  );
 
   const filteredVendors = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -188,6 +293,32 @@ export function ProcurementView({
     });
   }, [vendors, search, accountOnFilter, originalPartyFilter, settlementPartyFilter]);
 
+  const computedDraftLines = useMemo(
+    () =>
+      items.map((li) =>
+        computePurchaseLine({
+          unitsPerCarton: li.unitsPerCarton,
+          cartons: li.cartons,
+          looseUnits: li.looseUnits,
+          cartonAdjustment: li.cartonAdjustment,
+          bonusQty: li.bonusQty,
+          discountPct: li.discountMode === 'pct' ? li.discountPct : undefined,
+          discountAmount: li.discountAmount,
+          unitCost: li.unitCost,
+        })
+      ),
+    [items]
+  );
+
+  const draftTotals = useMemo(
+    () =>
+      computePurchaseTotals(computedDraftLines, {
+        salesTaxRate,
+        wht236gRate,
+      }),
+    [computedDraftLines, salesTaxRate, wht236gRate]
+  );
+
   const syncPoDualFromVendor = (vId: string) => {
     const vend = vendors.find((x) => x.id === vId);
     if (vend?.accountOn === 'fake' && vend.settlementPartyName) {
@@ -201,30 +332,49 @@ export function ProcurementView({
     }
   };
 
+  const makeBlankLine = (p: Product): DraftPoLine => {
+    const fixedPct =
+      p.distributionPct !== undefined && Number(p.distributionPct) > 0
+        ? Math.max(0, Math.min(100, Number(p.distributionPct)))
+        : 0;
+    return {
+      productId: p.id,
+      batchNo: '',
+      expiryDate: '',
+      mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
+      tp: p.unitPrice || 0,
+      unitsPerCarton: 12,
+      cartons: 1,
+      looseUnits: 0,
+      cartonAdjustment: 0,
+      bonusQty: 0,
+      discountPct: fixedPct,
+      discountAmount: 0,
+      discountMode: fixedPct > 0 ? 'pct' : 'amt',
+      fixedDistPct: fixedPct > 0 ? fixedPct : undefined,
+      unitCost: p.costPrice,
+    };
+  };
+
   const openNewPoModal = () => {
     setErrorMsg(null);
+    setNoticeMsg(null);
     const v = vendors.find((x) => x.status === 'active') || vendors[0];
     const p = products.find((x) => x.status === 'active') || products[0];
+    const today = new Date().toISOString().slice(0, 10);
     const vId = v?.id || '';
     setVendorId(vId);
     syncPoDualFromVendor(vId);
+    setOrderDate(today);
+    setExpectedDate(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
     setPoStatus(rbac.canApprovePO(role) ? 'approved' : 'pending_approval');
-    setPoNotes('');
-    setItems(
-      p
-        ? [
-            {
-              productId: p.id,
-              batchNo: '',
-              expiryDate: '',
-              mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
-              tp: p.unitPrice || 0,
-              quantity: 10,
-              unitCost: p.costPrice,
-            },
-          ]
-        : []
-    );
+    setCompanyInvoiceNo('');
+    setCompanyInvoiceDate(today);
+    setSalesTaxRate(DEFAULT_SALES_TAX_RATE);
+    setWht236gRate(DEFAULT_WHT_236G_RATE);
+    setCartonAdjustmentReason('');
+    setPoRemarks('');
+    setItems(p ? [makeBlankLine(p)] : []);
     setShowPoModal(true);
   };
 
@@ -232,7 +382,7 @@ export function ProcurementView({
     e.preventDefault();
     const vendor = vendors.find((v) => v.id === vendorId);
     if (!vendor) {
-      setErrorMsg('Please select a vendor first.');
+      setErrorMsg('Please select a company first.');
       return;
     }
     const chosenSettlement =
@@ -243,20 +393,31 @@ export function ProcurementView({
       setErrorMsg('Select a Payment / Settlement Account when Purchase Dual Account = Fake.');
       return;
     }
+
     const validLines = items
-      .map((li) => {
+      .map((li, idx) => {
         const prod = products.find((p) => p.id === li.productId);
-        return prod
-          ? {
-              product: prod,
-              batchNo: li.batchNo.trim(),
-              expiryDate: li.expiryDate.trim(),
-              mrp: Math.max(0, li.mrp),
-              tp: Math.max(0, li.tp),
-              quantity: Math.max(1, li.quantity),
-              unitCost: Math.max(0, li.unitCost),
-            }
-          : null;
+        const calc = computedDraftLines[idx];
+        if (!prod || !calc) return null;
+        return {
+          product: prod,
+          batchNo: li.batchNo.trim(),
+          expiryDate: li.expiryDate.trim(),
+          mrp: Math.max(0, li.mrp),
+          tp: Math.max(0, li.tp),
+          unitsPerCarton: calc.unitsPerCarton,
+          cartons: calc.cartons,
+          looseUnits: calc.looseUnits,
+          cartonAdjustment: calc.cartonAdjustment,
+          bonusQty: calc.bonusQty,
+          discountPct:
+            li.discountMode === 'pct'
+              ? calc.discountPct
+              : discountAmountToPct(calc.grossAmount, calc.discountAmount),
+          discountAmount: calc.discountAmount,
+          quantity: calc.effectiveQty,
+          unitCost: calc.unitCost,
+        };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
@@ -264,19 +425,40 @@ export function ProcurementView({
       setErrorMsg('Add at least one SKU line item.');
       return;
     }
+    const zeroLine = validLines.find((l) => l.quantity <= 0);
+    if (zeroLine) {
+      setErrorMsg(
+        `Carton adjustment on "${zeroLine.product.name}" leaves 0 units. Adjust cartons or remove the line.`
+      );
+      return;
+    }
 
     setBusy(true);
     setErrorMsg(null);
+    setNoticeMsg(null);
     try {
-      const nextNum = `${settings.poPrefix || 'PO'}-${4001 + purchaseOrders.length}`;
+      const nextPoNum = `${settings.poPrefix || 'PO'}-${4001 + purchaseOrders.length}`;
       const enforcedStatus: PurchaseOrderStatus = rbac.canApprovePO(role) ? poStatus : 'pending_approval';
+      let assignedGrn = nextGrnPreview.grnNumber;
       await createPurchaseOrderWithItems(actor, {
-        poNumber: nextNum,
+        poNumber: nextPoNum,
+        grnNumber: nextGrnPreview.grnNumber,
+        grnYear: nextGrnPreview.year,
+        grnSequence: nextGrnPreview.sequence,
+        onAssignedGrnNumber: (num) => {
+          assignedGrn = num;
+        },
+        companyInvoiceNo,
+        companyInvoiceDate,
         vendor,
         status: enforcedStatus,
         orderDate,
         expectedDate,
-        notes: poNotes,
+        salesTaxRate,
+        wht236gRate,
+        cartonAdjustmentReason,
+        notes: poRemarks,
+        remarks: poRemarks,
         dualAccount: poConfigureDual
           ? {
               accountOn: poDualAccountOn,
@@ -289,8 +471,11 @@ export function ProcurementView({
       });
       setShowPoModal(false);
       await onReload();
+      setNoticeMsg(
+        `Purchase saved with auto-generated ${assignedGrn}${companyInvoiceNo.trim() ? ` (Comp Inv: ${companyInvoiceNo.trim()})` : ''}.`
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create purchase order.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create purchase/GRN.');
     } finally {
       setBusy(false);
     }
@@ -298,7 +483,12 @@ export function ProcurementView({
 
   const openPoInspect = async (po: PurchaseOrder) => {
     setErrorMsg(null);
+    setNoticeMsg(null);
     setInspectPo(po);
+    setEditCompInvNo(po.companyInvoiceNo || '');
+    setEditCompInvDate(po.companyInvoiceDate || '');
+    setEditAdjReason(po.cartonAdjustmentReason || '');
+    setEditRemarks(po.remarks || po.notes || '');
     setInspectPoItems([]);
     setLoadingPoItems(true);
     try {
@@ -307,7 +497,8 @@ export function ProcurementView({
         rows.map((it) => {
           const prod = products.find((p) => p.id === it.productId);
           const tpVal = it.tp && it.tp > 0 ? it.tp : prod?.unitPrice || 0;
-          const mrpVal = it.mrp && it.mrp > 0 ? it.mrp : prod?.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(tpVal);
+          const mrpVal =
+            it.mrp && it.mrp > 0 ? it.mrp : prod?.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(tpVal);
           return { ...it, mrp: mrpVal, tp: tpVal };
         })
       );
@@ -315,6 +506,34 @@ export function ProcurementView({
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load purchase order items.');
     } finally {
       setLoadingPoItems(false);
+    }
+  };
+
+  const handleSaveInspectMeta = async () => {
+    if (!inspectPo) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await updatePurchaseOrderMeta(actor, inspectPo, {
+        companyInvoiceNo: editCompInvNo,
+        companyInvoiceDate: editCompInvDate,
+        cartonAdjustmentReason: editAdjReason,
+        remarks: editRemarks,
+      });
+      setInspectPo({
+        ...inspectPo,
+        companyInvoiceNo: editCompInvNo.trim(),
+        companyInvoiceDate: editCompInvDate.trim(),
+        cartonAdjustmentReason: editAdjReason.trim(),
+        remarks: editRemarks.trim(),
+        notes: editRemarks.trim(),
+      });
+      await onReload();
+      setNoticeMsg(`Updated tracking & remarks on ${inspectPo.grnNumber || inspectPo.poNumber}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update tracking details.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -351,6 +570,7 @@ export function ProcurementView({
             expiryDate: it.expiryDate,
             mrp: it.mrp,
             tp: it.tp,
+            bonusQty: it.bonusQty || 0,
             quantity: it.quantity,
           };
         })
@@ -358,7 +578,7 @@ export function ProcurementView({
       setInspectPo(null);
       await onReload();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to receive PO and lock batches.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to receive stock and lock batches.');
     } finally {
       setBusy(false);
     }
@@ -379,6 +599,133 @@ export function ProcurementView({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDownloadGrnPdf = (po: PurchaseOrder, lines: PurchaseOrderItem[]) => {
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+    doc.setFontSize(15);
+    doc.text(`${settings.companyName || 'Al-Harram Enterprises'} — Goods Received Note (GRN)`, 40, 42);
+    doc.setFontSize(10);
+    doc.text(
+      `GRN #: ${po.grnNumber || '—'}   |   PO #: ${po.poNumber}   |   Date: ${po.orderDate}   |   Status: ${PO_STATUS_META[po.status].label}`,
+      40,
+      62
+    );
+    doc.text(
+      `Company: ${po.vendorName}   |   Company Inv #: ${po.companyInvoiceNo || '—'} (${po.companyInvoiceDate || '—'})`,
+      40,
+      78
+    );
+    if (po.remarks || po.notes) {
+      doc.text(`Remarks: ${po.remarks || po.notes}`, 40, 94);
+    }
+    autoTable(doc, {
+      startY: po.remarks || po.notes ? 110 : 96,
+      head: [['SKU / Product', 'Batch', 'Exp', 'MRP', 'TP', 'Pack', 'Ctn', 'Loose', 'Ctn Adj', 'Bonus', 'Eff. Qty', 'Cost', 'Disc %', 'Disc', 'Line Total']],
+      body: lines.map((it) => [
+        `${it.sku} - ${it.productName}`,
+        it.batchNo || '—',
+        it.expiryDate || '—',
+        it.mrp ? it.mrp.toFixed(2) : '—',
+        it.tp ? it.tp.toFixed(2) : '—',
+        String(it.unitsPerCarton ?? 1),
+        String(it.cartons ?? 0),
+        String(it.looseUnits ?? 0),
+        String(it.cartonAdjustment ?? 0),
+        String(it.bonusQty ?? 0),
+        String(it.quantity),
+        it.unitCost.toFixed(2),
+        it.discountPct ? `${it.discountPct}%` : '—',
+        it.discountAmount ? it.discountAmount.toFixed(2) : '0.00',
+        it.lineTotal.toFixed(2),
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+    const finalY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 220) + 20;
+    doc.setFontSize(10);
+    doc.text(
+      `Subtotal: ${formatMoney(po.subtotal ?? po.totalAmount, currency)}   |   Sales Tax (${po.salesTaxRate ?? 0}%): ${formatMoney(po.salesTaxAmount ?? 0, currency)}   |   WHT 236G (${po.wht236gRate ?? 0}%): ${formatMoney(po.wht236gAmount ?? 0, currency)}   |   Grand Total: ${formatMoney(po.totalAmount, currency)}`,
+      40,
+      finalY
+    );
+    if (po.cartonAdjustmentTotal) {
+      doc.text(
+        `Net Carton Adjustment: ${po.cartonAdjustmentTotal > 0 ? '+' : ''}${po.cartonAdjustmentTotal} ctn${po.cartonAdjustmentReason ? ` (${po.cartonAdjustmentReason})` : ''}`,
+        40,
+        finalY + 16
+      );
+    }
+    doc.save(`${po.grnNumber || po.poNumber}.pdf`);
+  };
+
+  const handleExportTaxExcel = () => {
+    const rows = filteredTaxPOs.map((po) => ({
+      'GRN #': po.grnNumber || '—',
+      'PO #': po.poNumber,
+      Date: po.orderDate,
+      Company: po.vendorName,
+      'Company Inv #': po.companyInvoiceNo || '',
+      'Company Inv Date': po.companyInvoiceDate || '',
+      Status: PO_STATUS_META[po.status].label,
+      Cartons: po.totalCartons ?? 0,
+      'Carton Adj': po.cartonAdjustmentTotal ?? 0,
+      'Adj Reason': po.cartonAdjustmentReason || '',
+      Subtotal: po.subtotal ?? po.totalAmount,
+      'Sales Tax %': po.salesTaxRate ?? 0,
+      'Sales Tax Amount': po.salesTaxAmount ?? 0,
+      'WHT 236G %': po.wht236gRate ?? 0,
+      'WHT 236G Amount': po.wht236gAmount ?? 0,
+      'Grand Total': po.totalAmount,
+      Remarks: po.remarks || po.notes || '',
+    }));
+    const vendorRows = filteredTaxSummary.byVendor.map((v) => ({
+      Company: v.vendorName,
+      'GRN Count': v.count,
+      Cartons: v.totalCartons,
+      'Carton Adj': v.cartonAdjustmentTotal,
+      Subtotal: v.subtotal,
+      'Sales Tax': v.salesTaxAmount,
+      'WHT 236G': v.wht236gAmount,
+      'Grand Total': v.grandTotal,
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Purchase Tax Ledger');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(vendorRows), 'Company Summary');
+    XLSX.writeFile(wb, `Purchase_GRN_Tax_236G_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const handleExportTaxPdf = () => {
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+    doc.setFontSize(14);
+    doc.text(`${settings.companyName || 'Al-Harram Enterprises'} — Purchase Tax Report (Sales Tax & WHT u/s 236G)`, 40, 40);
+    doc.setFontSize(9);
+    doc.text(
+      `Orders: ${filteredTaxSummary.count}  |  Subtotal: ${formatMoney(filteredTaxSummary.totalSubtotal, currency)}  |  Sales Tax: ${formatMoney(filteredTaxSummary.totalSalesTax, currency)}  |  WHT 236G: ${formatMoney(filteredTaxSummary.totalWht236g, currency)}  |  Grand Total: ${formatMoney(filteredTaxSummary.totalGrand, currency)}`,
+      40,
+      58
+    );
+    autoTable(doc, {
+      startY: 72,
+      head: [['GRN #', 'Date', 'Company', 'Comp Inv #', 'Ctn / Adj', 'Subtotal', 'ST %', 'Sales Tax', '236G %', 'WHT 236G', 'Total', 'Remarks']],
+      body: filteredTaxPOs.map((po) => [
+        po.grnNumber || po.poNumber,
+        po.orderDate,
+        po.vendorName,
+        po.companyInvoiceNo || '—',
+        `${po.totalCartons ?? 0} (${(po.cartonAdjustmentTotal ?? 0) >= 0 ? '+' : ''}${po.cartonAdjustmentTotal ?? 0})`,
+        (po.subtotal ?? po.totalAmount).toFixed(2),
+        `${po.salesTaxRate ?? 0}%`,
+        (po.salesTaxAmount ?? 0).toFixed(2),
+        `${po.wht236gRate ?? 0}%`,
+        (po.wht236gAmount ?? 0).toFixed(2),
+        po.totalAmount.toFixed(2),
+        (po.remarks || po.notes || '').slice(0, 28),
+      ]),
+      styles: { fontSize: 7.5 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+    doc.save(`Purchase_GRN_Tax_236G_${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
   const openVendorModal = (v?: Vendor) => {
@@ -445,12 +792,60 @@ export function ProcurementView({
     }
   };
 
-  const draftTotal = items.reduce((sum, i) => sum + i.quantity * i.unitCost, 0);
+  const canEditInspectMeta = Boolean(
+    inspectPo &&
+      (rbac.canApprovePO(role) ||
+        (inspectPo.createdBy === actor.uid &&
+          (inspectPo.status === 'draft' || inspectPo.status === 'pending_approval'))) &&
+      (inspectPo.status !== 'received' && inspectPo.status !== 'cancelled' || role === 'admin')
+  );
 
   return (
     <div className="space-y-5">
+      {/* KPI Overview Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Total Purchases / GRNs</div>
+          <div className="mt-1 text-xl font-bold font-mono text-slate-900 tabular-nums">
+            {formatMoney(overallSummary.totalGrand, currency)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {overallSummary.count} active orders · Next: <span className="font-mono font-semibold text-slate-700">{nextGrnPreview.grnNumber}</span>
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Sales Tax (GST)</div>
+          <div className="mt-1 text-xl font-bold font-mono text-blue-700 tabular-nums">
+            {formatMoney(overallSummary.totalSalesTax, currency)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            On subtotal {formatMoney(overallSummary.totalSubtotal, currency)}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">WHT u/s 236G</div>
+          <div className="mt-1 text-xl font-bold font-mono text-emerald-700 tabular-nums">
+            {formatMoney(overallSummary.totalWht236g, currency)}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            Advance tax (Subtotal + Sales Tax)
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Carton Adj. &amp; Inv Tracking</div>
+          <div className="mt-1 text-xl font-bold font-mono text-slate-900 tabular-nums">
+            {overallSummary.totalCartonAdj > 0 ? `+${overallSummary.totalCartonAdj}` : overallSummary.totalCartonAdj}{' '}
+            <span className="text-xs font-sans font-medium text-slate-500">ctn adj</span>
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {overallSummary.totalCartons} ctn · {overallSummary.withCompanyInvCount} Comp Inv # tracked
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs & Primary Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('orders')}
@@ -458,7 +853,25 @@ export function ProcurementView({
               tab === 'orders' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Purchase Orders ({purchaseOrders.length})
+            Purchases &amp; GRN ({purchaseOrders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('tax_summary')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'tax_summary' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            WHT 236G &amp; Sales Tax
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('vendor_ledger')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'vendor_ledger' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Company Ledger
           </button>
           <button
             type="button"
@@ -467,23 +880,29 @@ export function ProcurementView({
               tab === 'vendors' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Vendors ({vendors.length})
+            Companies ({vendors.length})
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={tab === 'orders' ? 'Search PO # or vendor...' : 'Search supplier or category...'}
-              className="pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg w-60 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {tab !== 'vendor_ledger' && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  tab === 'vendors'
+                    ? 'Search supplier or category...'
+                    : 'Search GRN #, PO #, Comp Inv #...'
+                }
+                className="pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          )}
 
-          {tab === 'orders' ? (
+          {tab === 'orders' && (
             <button
               type="button"
               onClick={openNewPoModal}
@@ -491,49 +910,124 @@ export function ProcurementView({
               className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>{rbac.canApprovePO(role) ? 'New Purchase Order' : 'Request Purchase Order'}</span>
+              <span>{rbac.canApprovePO(role) ? 'New Purchase / GRN' : 'Request Purchase'}</span>
             </button>
-          ) : (
-            rbac.canManageDirectory(role) && (
+          )}
+          {tab === 'tax_summary' && (
+            <>
               <button
                 type="button"
-                onClick={() => openVendorModal()}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={handleExportTaxExcel}
+                disabled={filteredTaxPOs.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg"
               >
-                <Plus className="w-4 h-4" />
-                <span>Add Vendor</span>
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
               </button>
-            )
+              <button
+                type="button"
+                onClick={handleExportTaxPdf}
+                disabled={filteredTaxPOs.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+            </>
+          )}
+          {tab === 'vendors' && rbac.canManageDirectory(role) && (
+            <button
+              type="button"
+              onClick={() => openVendorModal()}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Company</span>
+            </button>
           )}
         </div>
       </div>
 
-      {/* Dual Account Filter Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
-        <select
-          value={accountOnFilter}
-          onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
-          className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
-        >
-          <option value="ALL">Account On: All</option>
-          <option value="normal">Normal Only</option>
-          <option value="fake">Fake (Dual Configured)</option>
-        </select>
-        <input
-          type="text"
-          value={originalPartyFilter}
-          onChange={(e) => setOriginalPartyFilter(e.target.value)}
-          placeholder="Filter Original Vendor..."
-          className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
-        />
-        <input
-          type="text"
-          value={settlementPartyFilter}
-          onChange={(e) => setSettlementPartyFilter(e.target.value)}
-          placeholder="Filter Settlement Party..."
-          className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
-        />
-      </div>
+      {/* Filters */}
+      {tab !== 'vendor_ledger' && (
+        tab !== 'tax_summary' ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
+            <select
+              value={accountOnFilter}
+              onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
+              className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+            >
+              <option value="ALL">Account On: All</option>
+              <option value="normal">Normal Only</option>
+              <option value="fake">Fake (Dual Configured)</option>
+            </select>
+            <input
+              type="text"
+              value={originalPartyFilter}
+              onChange={(e) => setOriginalPartyFilter(e.target.value)}
+              placeholder="Filter Original Company..."
+              className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
+            />
+            <input
+              type="text"
+              value={settlementPartyFilter}
+              onChange={(e) => setSettlementPartyFilter(e.target.value)}
+              placeholder="Filter Settlement Party..."
+              className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
+            />
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3">
+            <label className="text-xs text-slate-600 flex items-center gap-1.5">
+              From
+              <input
+                type="date"
+                value={taxFromDate}
+                onChange={(e) => setTaxFromDate(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+              />
+            </label>
+            <label className="text-xs text-slate-600 flex items-center gap-1.5">
+              To
+              <input
+                type="date"
+                value={taxToDate}
+                onChange={(e) => setTaxToDate(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+              />
+            </label>
+            <select
+              value={taxVendorFilter}
+              onChange={(e) => setTaxVendorFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+            >
+              <option value="">All Companies</option>
+              {vendors.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.company}
+                </option>
+              ))}
+            </select>
+            <label className="text-xs text-slate-600 inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeCancelledTax}
+                onChange={(e) => setIncludeCancelledTax(e.target.checked)}
+              />
+              Include Cancelled
+            </label>
+          </div>
+        )
+      )}
+
+      {noticeMsg && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-800 flex items-center justify-between gap-2">
+          <span>{noticeMsg}</span>
+          <button type="button" onClick={() => setNoticeMsg(null)} className="text-emerald-700 hover:text-emerald-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
@@ -541,19 +1035,22 @@ export function ProcurementView({
         </div>
       )}
 
+      {/* Purchases & GRN List */}
       {tab === 'orders' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">PO #</th>
-                  <th className="py-3 px-4">Original Vendor (Purchase &amp; Approval)</th>
-                  <th className="py-3 px-4">Settlement Account (If Configured)</th>
-                  <th className="py-3 px-4">Order Date</th>
-                  <th className="py-3 px-4">Expected</th>
+                  <th className="py-3 px-4">GRN # / PO #</th>
+                  <th className="py-3 px-4">Company Inv #</th>
+                  <th className="py-3 px-4">Company</th>
+                  <th className="py-3 px-4">Date</th>
+                  <th className="py-3 px-4 text-right">Ctn / Adj</th>
+                  <th className="py-3 px-4 text-right">Sales Tax</th>
+                  <th className="py-3 px-4 text-right">WHT 236G</th>
+                  <th className="py-3 px-4 text-right">Grand Total</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Total</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -561,27 +1058,84 @@ export function ProcurementView({
                 {filteredPOs.map((po) => {
                   const meta = PO_STATUS_META[po.status];
                   const resolved = resolvePurchaseOrderParties(po, vendors);
-                  const canApprove = rbac.canApprovePO(role) && (po.status === 'draft' || po.status === 'pending_approval');
+                  const canApprove =
+                    rbac.canApprovePO(role) && (po.status === 'draft' || po.status === 'pending_approval');
                   const canReceive = rbac.canApprovePO(role) && po.status === 'approved';
+                  const adj = po.cartonAdjustmentTotal ?? 0;
                   return (
                     <tr key={po.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-4 font-mono text-xs font-semibold text-slate-900">{po.poNumber}</td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900">{po.vendorName}</td>
-                      <td className="py-2.5 px-4 text-xs">
-                        {resolved.isFake ? (
-                          <span className="font-semibold text-amber-800">{resolved.settlementPartyName}</span>
+                      <td className="py-2.5 px-4">
+                        <div className="font-mono text-xs font-bold text-slate-900">
+                          {po.grnNumber || 'Pending GRN'}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">{po.poNumber}</div>
+                      </td>
+                      <td className="py-2.5 px-4">
+                        {po.companyInvoiceNo ? (
+                          <>
+                            <div className="font-mono text-xs font-semibold text-blue-800">
+                              {po.companyInvoiceNo}
+                            </div>
+                            {po.companyInvoiceDate && (
+                              <div className="font-mono text-[11px] text-slate-500">
+                                {po.companyInvoiceDate}
+                              </div>
+                            )}
+                          </>
                         ) : (
-                          <span className="text-slate-400">Standard Vendor</span>
+                          <span className="text-xs text-slate-400">Not entered</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums">{po.orderDate}</td>
-                      <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums">{po.expectedDate}</td>
-                      <td className={`py-2.5 px-4 text-xs ${meta.colorClass}`}>{meta.label}</td>
-                      <td className="py-2.5 px-4 text-right font-mono font-medium text-slate-900 tabular-nums">
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-slate-900">{po.vendorName}</div>
+                        {resolved.isFake && (
+                          <div className="text-[11px] font-medium text-amber-800">
+                            Settlement: {resolved.settlementPartyName}
+                          </div>
+                        )}
+                        {(po.remarks || po.notes) && (
+                          <div className="text-[11px] text-slate-500 truncate max-w-[180px]" title={po.remarks || po.notes}>
+                            {po.remarks || po.notes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        {po.orderDate}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                        <span className="text-slate-700">{po.totalCartons ?? 0}</span>
+                        {adj !== 0 && (
+                          <span className={`ml-1 font-semibold ${adj < 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                            ({adj > 0 ? `+${adj}` : adj})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                        {po.salesTaxAmount ? (
+                          <div>
+                            <div>{formatMoney(po.salesTaxAmount, currency)}</div>
+                            <div className="text-[10px] text-slate-500">{po.salesTaxRate ?? 0}%</div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-xs text-emerald-800 tabular-nums whitespace-nowrap">
+                        {po.wht236gAmount ? (
+                          <div>
+                            <div>{formatMoney(po.wht236gAmount, currency)}</div>
+                            <div className="text-[10px] text-emerald-700">{po.wht236gRate ?? 0}%</div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                         {formatMoney(po.totalAmount, currency)}
                       </td>
+                      <td className={`py-2.5 px-4 text-xs whitespace-nowrap ${meta.colorClass}`}>{meta.label}</td>
                       <td className="py-2.5 px-4 text-right">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => openPoInspect(po)}
@@ -606,10 +1160,10 @@ export function ProcurementView({
                               type="button"
                               disabled={busy}
                               onClick={() => handlePoAction(po, 'received')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-green-700 hover:bg-green-50 rounded-md"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded-md"
                             >
                               <PackagePlus className="w-3.5 h-3.5" />
-                              <span>Receive Stock</span>
+                              <span>Receive</span>
                             </button>
                           )}
                           {rbac.canApprovePO(role) && po.status !== 'received' && po.status !== 'cancelled' && (
@@ -633,7 +1187,7 @@ export function ProcurementView({
                                 await onReload();
                                 setBusy(false);
                               }}
-                              aria-label={`Delete ${po.poNumber}`}
+                              aria-label={`Delete ${po.grnNumber || po.poNumber}`}
                               className="p-1 text-slate-400 hover:text-red-700 rounded-md"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -646,8 +1200,8 @@ export function ProcurementView({
                 })}
                 {filteredPOs.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-sm text-slate-500">
-                      No purchase orders recorded yet.
+                    <td colSpan={10} className="py-12 text-center text-sm text-slate-500">
+                      No purchases / GRNs recorded yet. Click &ldquo;New Purchase / GRN&rdquo; to begin.
                     </td>
                   </tr>
                 )}
@@ -657,6 +1211,144 @@ export function ProcurementView({
         </div>
       )}
 
+      {/* Tax Summary (WHT 236G & Sales Tax) Tab */}
+      {tab === 'tax_summary' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                <Receipt className="w-4 h-4 text-emerald-700" />
+                Company-Wise Purchase Tax Summary (Sales Tax &amp; WHT u/s 236G)
+              </h3>
+              <span className="text-xs font-mono text-slate-500">
+                Total: ST {formatMoney(filteredTaxSummary.totalSalesTax, currency)} · 236G{' '}
+                {formatMoney(filteredTaxSummary.totalWht236g, currency)}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
+                    <th className="py-2.5 px-4">Company</th>
+                    <th className="py-2.5 px-4 text-right">GRNs</th>
+                    <th className="py-2.5 px-4 text-right">Cartons</th>
+                    <th className="py-2.5 px-4 text-right">Ctn Adj</th>
+                    <th className="py-2.5 px-4 text-right">Subtotal</th>
+                    <th className="py-2.5 px-4 text-right">Sales Tax</th>
+                    <th className="py-2.5 px-4 text-right">WHT 236G</th>
+                    <th className="py-2.5 px-4 text-right">Grand Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredTaxSummary.byVendor.map((v) => (
+                    <tr key={v.vendorId} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-medium text-slate-900">{v.vendorName}</td>
+                      <td className="py-2.5 px-4 text-right font-mono">{v.count}</td>
+                      <td className="py-2.5 px-4 text-right font-mono">{v.totalCartons}</td>
+                      <td
+                        className={`py-2.5 px-4 text-right font-mono font-semibold ${
+                          v.cartonAdjustmentTotal < 0
+                            ? 'text-red-700'
+                            : v.cartonAdjustmentTotal > 0
+                            ? 'text-emerald-700'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {v.cartonAdjustmentTotal > 0 ? `+${v.cartonAdjustmentTotal}` : v.cartonAdjustmentTotal}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {formatMoney(v.subtotal, currency)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-blue-800 tabular-nums">
+                        {formatMoney(v.salesTaxAmount, currency)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-emerald-800 font-semibold tabular-nums">
+                        {formatMoney(v.wht236gAmount, currency)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        {formatMoney(v.grandTotal, currency)}
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredTaxSummary.byVendor.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-slate-500">
+                        No purchase tax records match the selected filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
+              <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                GRN Tax Ledger ({filteredTaxPOs.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
+                    <th className="py-2.5 px-3">GRN #</th>
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Company</th>
+                    <th className="py-2.5 px-3">Company Inv #</th>
+                    <th className="py-2.5 px-3 text-right">Subtotal</th>
+                    <th className="py-2.5 px-3 text-right">Sales Tax</th>
+                    <th className="py-2.5 px-3 text-right">WHT 236G</th>
+                    <th className="py-2.5 px-3 text-right">Grand Total</th>
+                    <th className="py-2.5 px-3">Remarks</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredTaxPOs.map((po) => (
+                    <tr key={po.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-mono font-semibold text-slate-900">
+                        {po.grnNumber || po.poNumber}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-slate-500">{po.orderDate}</td>
+                      <td className="py-2 px-3 text-slate-900">{po.vendorName}</td>
+                      <td className="py-2 px-3 font-mono text-blue-800">{po.companyInvoiceNo || '—'}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
+                        {formatMoney(po.subtotal ?? po.totalAmount, currency)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-blue-800 tabular-nums">
+                        {formatMoney(po.salesTaxAmount ?? 0, currency)}{' '}
+                        <span className="text-[10px] text-slate-500">({po.salesTaxRate ?? 0}%)</span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-emerald-800 font-semibold tabular-nums">
+                        {formatMoney(po.wht236gAmount ?? 0, currency)}{' '}
+                        <span className="text-[10px] text-emerald-700">({po.wht236gRate ?? 0}%)</span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-semibold tabular-nums">
+                        {formatMoney(po.totalAmount, currency)}
+                      </td>
+                      <td className="py-2 px-3 text-slate-500 max-w-[180px] truncate">
+                        {po.remarks || po.notes || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Vendor Ledger Report Tab */}
+      {tab === 'vendor_ledger' && (
+        <VendorLedgerView
+          settings={settings}
+          vendors={vendors}
+          purchaseOrders={purchaseOrders}
+          cashBookEntries={cashBookEntries}
+        />
+      )}
+
+      {/* Vendors Tab */}
       {tab === 'vendors' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
@@ -676,7 +1368,9 @@ export function ProcurementView({
                 {filteredVendors.map((v) => (
                   <tr key={v.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-4 font-medium text-slate-900">{v.company}</td>
-                    <td className="py-2.5 px-4 text-slate-700">{v.name} · <span className="text-xs text-slate-500">{v.email}</span></td>
+                    <td className="py-2.5 px-4 text-slate-700">
+                      {v.name} · <span className="text-xs text-slate-500">{v.email}</span>
+                    </td>
                     <td className="py-2.5 px-4 text-xs">
                       {v.accountOn === 'fake' && v.settlementPartyName ? (
                         <span className="font-semibold text-amber-800">Fake → {v.settlementPartyName}</span>
@@ -686,7 +1380,11 @@ export function ProcurementView({
                     </td>
                     <td className="py-2.5 px-4 text-xs text-slate-600">{v.category}</td>
                     <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{v.paymentTerms}</td>
-                    <td className={`py-2.5 px-4 text-xs ${v.status === 'active' ? 'text-green-700 font-medium' : 'text-slate-400'}`}>
+                    <td
+                      className={`py-2.5 px-4 text-xs ${
+                        v.status === 'active' ? 'text-emerald-700 font-medium' : 'text-slate-400'
+                      }`}
+                    >
                       {v.status === 'active' ? 'Active' : 'Inactive'}
                     </td>
                     <td className="py-2.5 px-4 text-right">
@@ -725,7 +1423,7 @@ export function ProcurementView({
                 {filteredVendors.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-sm text-slate-500">
-                      No vendors found.
+                      No companies found.
                     </td>
                   </tr>
                 )}
@@ -735,22 +1433,36 @@ export function ProcurementView({
         </div>
       )}
 
-      {/* PO Modal */}
+      {/* Create Purchase / GRN Modal */}
       {showPoModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[90vh] overflow-y-auto p-6">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-6xl max-h-[92vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-              <h3 className="text-base font-semibold text-slate-900">
-                {rbac.canApprovePO(role) ? 'Create Purchase Order' : 'Submit Purchase Request'}
-              </h3>
-              <button type="button" onClick={() => setShowPoModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2.5">
+                  <span>{rbac.canApprovePO(role) ? 'New Purchase / GRN' : 'Submit Purchase Request'}</span>
+                  <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                    Auto GRN: {nextGrnPreview.grnNumber}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  GRN number resets automatically to 0001 every calendar year (e.g. {nextGrnPreview.year + 1} starts at GRN-{nextGrnPreview.year + 1}-0001).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPoModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
             <form onSubmit={handleCreatePO} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Vendor, Status, Dates, Company Invoice Tracking */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Vendor</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Company *</label>
                   <select
                     required
                     value={vendorId}
@@ -761,7 +1473,9 @@ export function ProcurementView({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {vendors.map((v) => (
-                      <option key={v.id} value={v.id}>{v.company}</option>
+                      <option key={v.id} value={v.id}>
+                        {v.company}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -775,21 +1489,62 @@ export function ProcurementView({
                   >
                     <option value="pending_approval">Pending Approval</option>
                     {rbac.canApprovePO(role) && <option value="approved">Approved</option>}
-                    {rbac.canApprovePO(role) && <option value="received">Received in Stock (Lock Batch)</option>}
+                    {rbac.canApprovePO(role) && (
+                      <option value="received">Received in Stock (Lock Batch)</option>
+                    )}
                     <option value="draft">Draft</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Order Date</label>
-                  <input type="date" required value={orderDate} onChange={(e) => setOrderDate(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Auto GRN Number (Locked)</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={nextGrnPreview.grnNumber}
+                    className="w-full px-3 py-2 text-sm font-mono font-semibold bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Expected Delivery</label>
-                  <input type="date" required value={expectedDate} onChange={(e) => setExpectedDate(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Purchase / GRN Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={orderDate}
+                    onChange={(e) => setOrderDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Company Invoice # (Tracking)</label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={companyInvoiceNo}
+                    onChange={(e) => setCompanyInvoiceNo(e.target.value)}
+                    placeholder="e.g. LKO-INV-2026-8841"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                  {duplicateCompInv && (
+                    <div className="mt-1 text-[11px] font-medium text-amber-800 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span>
+                        Already used on {duplicateCompInv.grnNumber || duplicateCompInv.poNumber} for this vendor.
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Company Invoice Date</label>
+                  <input
+                    type="date"
+                    value={companyInvoiceDate}
+                    onChange={(e) => setCompanyInvoiceDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
               </div>
 
-              {/* Dual Account Routing on PO (Only if Configured) */}
+              {/* Dual Account Routing */}
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                   <input
@@ -804,7 +1559,7 @@ export function ProcurementView({
                       }
                     }}
                   />
-                  <span>Configure Dual Settlement Account on this PO (Optional)</span>
+                  <span>Configure Dual Settlement Account (Optional)</span>
                 </label>
 
                 {poConfigureDual && (
@@ -851,196 +1606,564 @@ export function ProcurementView({
                 )}
               </div>
 
+              {/* Line Items with Carton Adjustment */}
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold text-slate-700">
-                    Order Items (Batch, Expiry, MRP &amp; TP entered here are locked into Invoices)
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                    <Boxes className="w-4 h-4 text-slate-600" />
+                    Items &amp; Carton Adjustment (Eff. Qty = Cartons × Pack + Loose + Ctn Adj × Pack)
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       const p = products[0];
-                      if (p) {
-                        setItems([
-                          ...items,
-                          {
-                            productId: p.id,
-                            batchNo: '',
-                            expiryDate: '',
-                            mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
-                            tp: p.unitPrice || 0,
-                            quantity: 10,
-                            unitCost: p.costPrice,
-                          },
-                        ]);
-                      }
+                      if (p) setItems([...items, makeBlankLine(p)]);
                     }}
-                    className="text-xs font-medium text-blue-700 hover:text-blue-800"
+                    className="text-xs font-semibold text-blue-700 hover:text-blue-800"
                   >
                     + Add Line Item
                   </button>
                 </div>
-                <div className="space-y-2 overflow-x-auto">
-                  <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[760px]">
-                    <div className="col-span-3">PRODUCT</div>
-                    <div className="col-span-2">BATCH NO.</div>
-                    <div className="col-span-1">EXPIRY</div>
-                    <div className="col-span-1 text-right">MRP</div>
-                    <div className="col-span-2 text-right">TP (-15%)</div>
-                    <div className="col-span-1 text-right">QTY</div>
-                    <div className="col-span-1 text-right">COST</div>
-                    <div className="col-span-1 text-right">DEL</div>
-                  </div>
-                  {items.map((li, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center min-w-[760px]">
-                      <select
-                        value={li.productId}
-                        onChange={(e) => {
-                          const prod = products.find((p) => p.id === e.target.value);
-                          const copy = [...items];
-                          const nextTp = prod ? prod.unitPrice : li.tp;
-                          const nextMrp = prod ? (prod.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(prod.unitPrice)) : li.mrp;
-                          copy[idx] = {
-                            ...copy[idx],
-                            productId: e.target.value,
-                            mrp: nextMrp,
-                            tp: nextTp,
-                            unitCost: prod ? prod.costPrice : li.unitCost,
-                          };
-                          setItems(copy);
-                        }}
-                        className="col-span-3 px-2 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-                      >
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left border-collapse text-[11px] min-w-[1150px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <th className="py-2 px-2 w-[190px]">Product</th>
+                        <th className="py-2 px-1.5 w-[90px]">Batch</th>
+                        <th className="py-2 px-1.5 w-[64px]">Exp</th>
+                        <th className="py-2 px-1.5 w-[66px] text-right">MRP</th>
+                        <th className="py-2 px-1.5 w-[66px] text-right">TP</th>
+                        <th className="py-2 px-1.5 w-[56px] text-right">Pack</th>
+                        <th className="py-2 px-1.5 w-[58px] text-right">Ctn</th>
+                        <th className="py-2 px-1.5 w-[56px] text-right">Loose</th>
+                        <th className="py-2 px-1.5 w-[64px] text-right text-amber-800">Ctn Adj</th>
+                        <th className="py-2 px-1.5 w-[56px] text-right">Bonus</th>
+                        <th className="py-2 px-1.5 w-[58px] text-right">Eff. Qty</th>
+                        <th className="py-2 px-1.5 w-[72px] text-right">Cost</th>
+                        <th className="py-2 px-1.5 w-[68px] text-right text-blue-800">Disc %</th>
+                        <th className="py-2 px-1.5 w-[68px] text-right">Disc PKR</th>
+                        <th className="py-2 px-2 w-[82px] text-right">Line Total</th>
+                        <th className="py-2 px-1 w-[28px]"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {items.map((li, idx) => {
+                        const calc = computedDraftLines[idx];
+                        return (
+                          <tr key={idx}>
+                            <td className="p-1.5">
+                              <select
+                                value={li.productId}
+                                onChange={(e) => {
+                                  const prod = products.find((p) => p.id === e.target.value);
+                                  const copy = [...items];
+                                  const nextTp = prod ? prod.unitPrice : li.tp;
+                                  const nextMrp = prod
+                                    ? prod.mrp && prod.mrp > 0
+                                      ? prod.mrp
+                                      : calcMrpFromTp(prod.unitPrice)
+                                    : li.mrp;
+                                  const nextFixedDist =
+                                    prod?.distributionPct !== undefined && Number(prod.distributionPct) > 0
+                                      ? Math.max(0, Math.min(100, Number(prod.distributionPct)))
+                                      : 0;
+                                  copy[idx] = {
+                                    ...copy[idx],
+                                    productId: e.target.value,
+                                    mrp: nextMrp,
+                                    tp: nextTp,
+                                    unitCost: prod ? prod.costPrice : li.unitCost,
+                                    discountPct: nextFixedDist,
+                                    discountAmount: 0,
+                                    discountMode: nextFixedDist > 0 ? 'pct' : 'amt',
+                                    fixedDistPct: nextFixedDist > 0 ? nextFixedDist : undefined,
+                                  };
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 text-[11px] border border-slate-300 rounded bg-white"
+                              >
+                                {products.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.sku} · {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={li.batchNo}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].batchNo = e.target.value.toUpperCase();
+                                  setItems(copy);
+                                }}
+                                placeholder="BATCH"
+                                className="w-full px-1.5 py-1.5 font-mono border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="text"
+                                maxLength={20}
+                                value={li.expiryDate}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].expiryDate = e.target.value;
+                                  setItems(copy);
+                                }}
+                                placeholder="09/27"
+                                className="w-full px-1.5 py-1.5 font-mono border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={li.mrp}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Number(e.target.value) || 0);
+                                  const copy = [...items];
+                                  copy[idx].mrp = v;
+                                  copy[idx].tp = calcTpFromMrp(v);
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={li.tp}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Number(e.target.value) || 0);
+                                  const copy = [...items];
+                                  copy[idx].tp = v;
+                                  copy[idx].mrp = calcMrpFromTp(v);
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={1}
+                                value={li.unitsPerCarton}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].unitsPerCarton = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="1"
+                                value={li.cartons}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].cartons = Math.max(0, Number(e.target.value) || 0);
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="1"
+                                value={li.looseUnits}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].looseUnits = Math.max(0, Number(e.target.value) || 0);
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                step="1"
+                                value={li.cartonAdjustment}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].cartonAdjustment = Number(e.target.value) || 0;
+                                  setItems(copy);
+                                }}
+                                title="Use negative (e.g. -1) for short/damaged cartons or positive (+1) for excess"
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-amber-300 bg-amber-50/40 rounded font-semibold"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="1"
+                                value={li.bonusQty}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].bonusQty = Math.max(0, Number(e.target.value) || 0);
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td
+                              className={`px-1.5 py-1.5 text-right font-mono font-bold ${
+                                calc.effectiveQty <= 0 ? 'text-red-700' : 'text-slate-900'
+                              }`}
+                            >
+                              {calc.effectiveQty}
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={li.unitCost}
+                                onChange={(e) => {
+                                  const copy = [...items];
+                                  copy[idx].unitCost = Math.max(0, Number(e.target.value) || 0);
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.01"
+                                value={
+                                  li.discountMode === 'pct'
+                                    ? li.discountPct
+                                    : discountAmountToPct(calc.grossAmount, calc.discountAmount)
+                                }
+                                onChange={(e) => {
+                                  const nextPct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                                  const copy = [...items];
+                                  copy[idx] = {
+                                    ...copy[idx],
+                                    discountPct: nextPct,
+                                    discountMode: 'pct',
+                                  };
+                                  setItems(copy);
+                                }}
+                                title={
+                                  li.fixedDistPct
+                                    ? `Auto-filled from item fixed Distribution % (${li.fixedDistPct}%)`
+                                    : 'Discount percentage (0-100%)'
+                                }
+                                className={`w-full px-1.5 py-1.5 font-mono text-right border rounded ${
+                                  li.fixedDistPct && li.discountMode === 'pct'
+                                    ? 'border-blue-400 bg-blue-50/50 text-blue-900 font-semibold'
+                                    : 'border-blue-200 bg-white'
+                                }`}
+                              />
+                              {li.fixedDistPct && li.discountMode === 'pct' && (
+                                <div className="text-[9px] text-blue-700 text-right font-medium leading-tight mt-0.5">
+                                  Fixed
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={
+                                  li.discountMode === 'pct' ? calc.discountAmount : li.discountAmount
+                                }
+                                onChange={(e) => {
+                                  const nextAmt = Math.max(0, Number(e.target.value) || 0);
+                                  const copy = [...items];
+                                  copy[idx] = {
+                                    ...copy[idx],
+                                    discountAmount: nextAmt,
+                                    discountPct: discountAmountToPct(calc.grossAmount, nextAmt),
+                                    discountMode: 'amt',
+                                  };
+                                  setItems(copy);
+                                }}
+                                className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
+                              />
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                              {calc.lineTotal.toFixed(2)}
+                            </td>
+                            <td className="p-1 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setItems(items.filter((_, i) => i !== idx))}
+                                className="p-1 text-slate-400 hover:text-red-700"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Taxes (Sales Tax & WHT 236G), Carton Adjustment Reason, Remarks */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Sales Tax (GST %)</label>
+                      <div className="flex items-center gap-1">
+                        {SALES_TAX_PRESETS.map((preset) => (
+                          <button
+                            key={preset.rate}
+                            type="button"
+                            onClick={() => setSalesTaxRate(preset.rate)}
+                            className={`px-2 py-0.5 text-[11px] font-medium rounded border ${
+                              salesTaxRate === preset.rate
+                                ? 'bg-blue-700 text-white border-blue-700'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {preset.rate}%
+                          </button>
                         ))}
-                      </select>
-                      <input
-                        type="text"
-                        maxLength={40}
-                        value={li.batchNo}
-                        onChange={(e) => {
-                          const copy = [...items];
-                          copy[idx].batchNo = e.target.value.toUpperCase();
-                          setItems(copy);
-                        }}
-                        placeholder="DP5-002"
-                        className="col-span-2 px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="text"
-                        maxLength={20}
-                        value={li.expiryDate}
-                        onChange={(e) => {
-                          const copy = [...items];
-                          copy[idx].expiryDate = e.target.value;
-                          setItems(copy);
-                        }}
-                        placeholder="09/27"
-                        className="col-span-1 px-2 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={li.mrp}
-                        onChange={(e) => {
-                          const mrpVal = Math.max(0, Number(e.target.value) || 0);
-                          const copy = [...items];
-                          copy[idx].mrp = mrpVal;
-                          copy[idx].tp = calcTpFromMrp(mrpVal);
-                          setItems(copy);
-                        }}
-                        className="col-span-1 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={li.tp}
-                        onChange={(e) => {
-                          const tpVal = Math.max(0, Number(e.target.value) || 0);
-                          const copy = [...items];
-                          copy[idx].tp = tpVal;
-                          copy[idx].mrp = calcMrpFromTp(tpVal);
-                          setItems(copy);
-                        }}
-                        className="col-span-2 px-2 py-2 text-xs font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        value={li.quantity}
-                        onChange={(e) => {
-                          const copy = [...items];
-                          copy[idx].quantity = Math.max(1, Number(e.target.value) || 1);
-                          setItems(copy);
-                        }}
-                        className="col-span-1 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={li.unitCost}
-                        onChange={(e) => {
-                          const copy = [...items];
-                          copy[idx].unitCost = Math.max(0, Number(e.target.value) || 0);
-                          setItems(copy);
-                        }}
-                        className="col-span-1 px-2 py-2 text-xs font-mono text-right border border-slate-300 rounded-lg"
-                      />
-                      <button type="button" onClick={() => setItems(items.filter((_, i) => i !== idx))} className="col-span-1 p-2 text-slate-400 hover:text-red-700 justify-self-end">
-                        <X className="w-4 h-4" />
-                      </button>
+                      </div>
                     </div>
-                  ))}
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.01"
+                      value={salesTaxRate}
+                      onChange={(e) => setSalesTaxRate(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                      className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1 flex-wrap gap-1">
+                      <label className="text-xs font-semibold text-slate-700">WHT u/s 236G (%)</label>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {WHT_236G_PRESETS.map((preset) => (
+                          <button
+                            key={preset.rate}
+                            type="button"
+                            onClick={() => setWht236gRate(preset.rate)}
+                            className={`px-2 py-0.5 text-[11px] font-medium rounded border ${
+                              wht236gRate === preset.rate
+                                ? 'bg-emerald-700 text-white border-emerald-700'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {preset.rate}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.01"
+                      value={wht236gRate}
+                      onChange={(e) => setWht236gRate(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                      className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Calculated on (Subtotal + Sales Tax) per FBR Sec 236G.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Carton Adjustment Reason {draftTotals.cartonAdjustmentTotal !== 0 ? '(Recommended)' : '(Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={cartonAdjustmentReason}
+                      onChange={(e) => setCartonAdjustmentReason(e.target.value)}
+                      placeholder="e.g. Short receipt, damaged in transit, excess bonus carton"
+                      className="w-full px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Remarks / Notes</label>
+                    <textarea
+                      rows={3}
+                      maxLength={500}
+                      value={poRemarks}
+                      onChange={(e) => setPoRemarks(e.target.value)}
+                      placeholder="Vehicle #, delivery challan, tax note, inspection remarks..."
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="space-y-1.5 text-xs border-t border-slate-200 pt-3">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Subtotal ({draftTotals.totalEffectiveUnits} units · {draftTotals.totalBonusQty} bonus)</span>
+                      <span className="font-mono">{formatMoney(draftTotals.subtotal, currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>Cartons / Net Adjustment</span>
+                      <span className="font-mono">
+                        {draftTotals.totalCartons} ctn ({draftTotals.cartonAdjustmentTotal > 0 ? `+${draftTotals.cartonAdjustmentTotal}` : draftTotals.cartonAdjustmentTotal} adj)
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-blue-800">
+                      <span>Sales Tax ({draftTotals.salesTaxRate}%)</span>
+                      <span className="font-mono">{formatMoney(draftTotals.salesTaxAmount, currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-800">
+                      <span>WHT u/s 236G ({draftTotals.wht236gRate}%)</span>
+                      <span className="font-mono">{formatMoney(draftTotals.wht236gAmount, currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm font-bold text-slate-900 pt-1.5 border-t border-slate-200">
+                      <span>Grand Total (Net Payable)</span>
+                      <span className="font-mono">{formatMoney(draftTotals.grandTotal, currency)}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
-                <input maxLength={500} value={poNotes} onChange={(e) => setPoNotes(e.target.value)} placeholder="Delivery instructions" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
-                <div className="text-sm font-semibold text-slate-900">
-                  Order Total: <span className="font-mono">{formatMoney(draftTotal, currency)}</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <button type="button" onClick={() => setShowPoModal(false)} className="px-4 py-2 text-sm font-medium text-slate-600">Cancel</button>
-                  <button type="submit" disabled={busy} className="px-4 py-2 text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg">
-                    {busy ? 'Submitting...' : 'Submit PO'}
-                  </button>
-                </div>
+              <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowPoModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-5 py-2 text-sm font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg"
+                >
+                  {busy ? 'Saving GRN...' : `Save Purchase (${nextGrnPreview.grnNumber})`}
+                </button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* PO Inspect / Receive Batch Lock Modal */}
+      {/* Inspect / Edit Tracking / Receive Modal */}
       {inspectPo && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-start justify-between pb-3 border-b border-slate-200 gap-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <span>Purchase Order {inspectPo.poNumber}</span>
+                <h3 className="text-base font-semibold text-slate-900 flex flex-wrap items-center gap-2">
+                  <span>{inspectPo.grnNumber || inspectPo.poNumber}</span>
+                  <span className="font-mono text-xs text-slate-500">({inspectPo.poNumber})</span>
                   {inspectPo.status === 'received' && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-green-700">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
                       <Lock className="w-3.5 h-3.5" />
                       Batch, Exp, MRP &amp; TP Locked
                     </span>
                   )}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {inspectPo.vendorName} · Order Date: {inspectPo.orderDate} · Status: {PO_STATUS_META[inspectPo.status].label}
+                  {inspectPo.vendorName} · Date: {inspectPo.orderDate} · Status: {PO_STATUS_META[inspectPo.status].label}
                 </p>
               </div>
-              <button type="button" onClick={() => setInspectPo(null)} className="p-1 text-slate-400 hover:text-slate-700">
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingPoItems}
+                  onClick={() => handleDownloadGrnPdf(inspectPo, inspectPoItems)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>GRN PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectPo(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Tracking & Remarks Editor */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Company Invoice #</label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  disabled={!canEditInspectMeta}
+                  value={editCompInvNo}
+                  onChange={(e) => setEditCompInvNo(e.target.value)}
+                  placeholder="Enter Comp Inv #"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Company Inv Date</label>
+                <input
+                  type="date"
+                  disabled={!canEditInspectMeta}
+                  value={editCompInvDate}
+                  onChange={(e) => setEditCompInvDate(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Carton Adj Reason</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  disabled={!canEditInspectMeta}
+                  value={editAdjReason}
+                  onChange={(e) => setEditAdjReason(e.target.value)}
+                  placeholder="Short / damaged / excess"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Remarks</label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  disabled={!canEditInspectMeta}
+                  value={editRemarks}
+                  onChange={(e) => setEditRemarks(e.target.value)}
+                  placeholder="Remarks..."
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded disabled:bg-slate-100"
+                />
+              </div>
+              {canEditInspectMeta && (
+                <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSaveInspectMeta}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white rounded-lg"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Tracking &amp; Remarks</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {loadingPoItems ? (
@@ -1051,25 +2174,30 @@ export function ProcurementView({
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                       <th className="py-2.5 px-3">SKU &amp; Product</th>
-                      <th className="py-2.5 px-3">Batch No.</th>
-                      <th className="py-2.5 px-3">Expiry (MM/YY)</th>
-                      <th className="py-2.5 px-3 text-right">MRP</th>
-                      <th className="py-2.5 px-3 text-right">TP (-15%)</th>
-                      <th className="py-2.5 px-3 text-right">Qty</th>
-                      <th className="py-2.5 px-3 text-right">Unit Cost</th>
+                      <th className="py-2.5 px-2">Batch No.</th>
+                      <th className="py-2.5 px-2">Expiry</th>
+                      <th className="py-2.5 px-2 text-right">MRP</th>
+                      <th className="py-2.5 px-2 text-right">TP (-15%)</th>
+                      <th className="py-2.5 px-2 text-right">Ctn / Pack</th>
+                      <th className="py-2.5 px-2 text-right">Ctn Adj</th>
+                      <th className="py-2.5 px-2 text-right">Bonus</th>
+                      <th className="py-2.5 px-2 text-right">Eff. Qty</th>
+                      <th className="py-2.5 px-2 text-right">Cost</th>
+                      <th className="py-2.5 px-2 text-right">Disc %</th>
                       <th className="py-2.5 px-3 text-right">Total</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {inspectPoItems.map((it, idx) => {
                       const canEditBatch = rbac.canApprovePO(role) && inspectPo.status === 'approved';
+                      const adj = it.cartonAdjustment ?? 0;
                       return (
                         <tr key={it.id}>
                           <td className="py-2 px-3">
                             <div className="font-medium text-slate-900">{it.productName}</div>
                             <div className="font-mono text-[11px] text-slate-500">{it.sku}</div>
                           </td>
-                          <td className="py-2 px-3">
+                          <td className="py-2 px-2">
                             {canEditBatch ? (
                               <input
                                 type="text"
@@ -1080,14 +2208,14 @@ export function ProcurementView({
                                   copy[idx] = { ...copy[idx], batchNo: e.target.value.toUpperCase() };
                                   setInspectPoItems(copy);
                                 }}
-                                placeholder="DP5-002"
-                                className="w-28 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                                placeholder="BATCH"
+                                className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
                               />
                             ) : (
                               <span className="font-mono text-slate-800">{it.batchNo || '—'}</span>
                             )}
                           </td>
-                          <td className="py-2 px-3">
+                          <td className="py-2 px-2">
                             {canEditBatch ? (
                               <input
                                 type="text"
@@ -1099,13 +2227,13 @@ export function ProcurementView({
                                   setInspectPoItems(copy);
                                 }}
                                 placeholder="09/27"
-                                className="w-20 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                                className="w-16 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
                               />
                             ) : (
                               <span className="font-mono text-slate-800">{it.expiryDate || '—'}</span>
                             )}
                           </td>
-                          <td className="py-2 px-3 text-right">
+                          <td className="py-2 px-2 text-right">
                             {canEditBatch ? (
                               <input
                                 type="number"
@@ -1118,13 +2246,15 @@ export function ProcurementView({
                                   copy[idx] = { ...copy[idx], mrp: mrpVal, tp: calcTpFromMrp(mrpVal) };
                                   setInspectPoItems(copy);
                                 }}
-                                className="w-20 px-2 py-1 text-xs font-mono text-right border border-slate-300 rounded"
+                                className="w-20 px-1.5 py-1 text-xs font-mono text-right border border-slate-300 rounded"
                               />
                             ) : (
-                              <span className="font-mono text-slate-800">{it.mrp ? formatMoney(it.mrp, currency) : '—'}</span>
+                              <span className="font-mono text-slate-800">
+                                {it.mrp ? formatMoney(it.mrp, currency) : '—'}
+                              </span>
                             )}
                           </td>
-                          <td className="py-2 px-3 text-right">
+                          <td className="py-2 px-2 text-right">
                             {canEditBatch ? (
                               <input
                                 type="number"
@@ -1137,21 +2267,44 @@ export function ProcurementView({
                                   copy[idx] = { ...copy[idx], tp: tpVal, mrp: calcMrpFromTp(tpVal) };
                                   setInspectPoItems(copy);
                                 }}
-                                className="w-20 px-2 py-1 text-xs font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded"
+                                className="w-20 px-1.5 py-1 text-xs font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded"
                               />
                             ) : (
-                              <span className="font-mono font-medium text-emerald-800">{it.tp ? formatMoney(it.tp, currency) : '—'}</span>
+                              <span className="font-mono font-medium text-emerald-800">
+                                {it.tp ? formatMoney(it.tp, currency) : '—'}
+                              </span>
                             )}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono">{it.quantity}</td>
-                          <td className="py-2 px-3 text-right font-mono">{formatMoney(it.unitCost, currency)}</td>
-                          <td className="py-2 px-3 text-right font-mono font-medium">{formatMoney(it.lineTotal, currency)}</td>
+                          <td className="py-2 px-2 text-right font-mono text-slate-600">
+                            {it.cartons ?? 0}×{it.unitsPerCarton ?? 1}
+                            {it.looseUnits ? `+${it.looseUnits}` : ''}
+                          </td>
+                          <td
+                            className={`py-2 px-2 text-right font-mono font-semibold ${
+                              adj < 0 ? 'text-red-700' : adj > 0 ? 'text-emerald-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {adj > 0 ? `+${adj}` : adj}
+                          </td>
+                          <td className="py-2 px-2 text-right font-mono">{it.bonusQty ?? 0}</td>
+                          <td className="py-2 px-2 text-right font-mono font-semibold">{it.quantity}</td>
+                          <td className="py-2 px-2 text-right font-mono">{formatMoney(it.unitCost, currency)}</td>
+                          <td className="py-2 px-2 text-right font-mono text-blue-700">
+                            {it.discountPct && it.discountPct > 0
+                              ? `${it.discountPct}%`
+                              : it.discountAmount && it.discountAmount > 0
+                              ? formatMoney(it.discountAmount, currency)
+                              : '—'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-medium">
+                            {formatMoney(it.lineTotal, currency)}
+                          </td>
                         </tr>
                       );
                     })}
                     {inspectPoItems.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-500">
+                        <td colSpan={12} className="py-8 text-center text-slate-500">
                           No line items found for this purchase order.
                         </td>
                       </tr>
@@ -1161,11 +2314,18 @@ export function ProcurementView({
               </div>
             )}
 
-            <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
-              <div className="text-xs text-slate-600">
-                {rbac.canApprovePO(role) && inspectPo.status === 'approved'
-                  ? 'Verify Batch No., Expiry, MRP & TP before receiving. Once received, these values are locked into Invoices.'
-                  : `Order Total: ${formatMoney(inspectPo.totalAmount, currency)}`}
+            <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-4 font-mono text-slate-700">
+                <span>Subtotal: {formatMoney(inspectPo.subtotal ?? inspectPo.totalAmount, currency)}</span>
+                <span className="text-blue-800">
+                  Sales Tax ({inspectPo.salesTaxRate ?? 0}%): {formatMoney(inspectPo.salesTaxAmount ?? 0, currency)}
+                </span>
+                <span className="text-emerald-800 font-semibold">
+                  WHT 236G ({inspectPo.wht236gRate ?? 0}%): {formatMoney(inspectPo.wht236gAmount ?? 0, currency)}
+                </span>
+                <span className="font-bold text-slate-900">
+                  Total: {formatMoney(inspectPo.totalAmount, currency)}
+                </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -1180,7 +2340,7 @@ export function ProcurementView({
                     type="button"
                     disabled={busy || loadingPoItems}
                     onClick={handleConfirmReceiveWithBatches}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white rounded-lg"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg"
                   >
                     <PackagePlus className="w-3.5 h-3.5" />
                     <span>{busy ? 'Receiving...' : 'Receive Stock & Lock Batch'}</span>
@@ -1197,8 +2357,14 @@ export function ProcurementView({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-              <h3 className="text-base font-semibold text-slate-900">{editingVendor ? 'Edit Vendor' : 'Add Vendor'}</h3>
-              <button type="button" onClick={() => setShowVendorModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <h3 className="text-base font-semibold text-slate-900">
+                {editingVendor ? 'Edit Company' : 'Add Company'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowVendorModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1206,27 +2372,64 @@ export function ProcurementView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Company</label>
-                  <input required maxLength={120} value={vendorForm.company} onChange={(e) => setVendorForm({ ...vendorForm, company: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    required
+                    maxLength={120}
+                    value={vendorForm.company}
+                    onChange={(e) => setVendorForm({ ...vendorForm, company: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Contact Name</label>
-                  <input required maxLength={120} value={vendorForm.name} onChange={(e) => setVendorForm({ ...vendorForm, name: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    required
+                    maxLength={120}
+                    value={vendorForm.name}
+                    onChange={(e) => setVendorForm({ ...vendorForm, name: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
-                  <input required type="email" maxLength={160} value={vendorForm.email} onChange={(e) => setVendorForm({ ...vendorForm, email: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    required
+                    type="email"
+                    maxLength={160}
+                    value={vendorForm.email}
+                    onChange={(e) => setVendorForm({ ...vendorForm, email: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
-                  <input required maxLength={60} value={vendorForm.category} onChange={(e) => setVendorForm({ ...vendorForm, category: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    required
+                    maxLength={60}
+                    value={vendorForm.category}
+                    onChange={(e) => setVendorForm({ ...vendorForm, category: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Payment Terms</label>
-                  <input required maxLength={40} value={vendorForm.paymentTerms} onChange={(e) => setVendorForm({ ...vendorForm, paymentTerms: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    required
+                    maxLength={40}
+                    value={vendorForm.paymentTerms}
+                    onChange={(e) => setVendorForm({ ...vendorForm, paymentTerms: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
-                  <select value={vendorForm.status} onChange={(e) => setVendorForm({ ...vendorForm, status: e.target.value as 'active' | 'inactive' })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                  <select
+                    value={vendorForm.status}
+                    onChange={(e) =>
+                      setVendorForm({ ...vendorForm, status: e.target.value as 'active' | 'inactive' })
+                    }
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
                     <option value="active">Active</option>
                     <option value="inactive">Inactive</option>
                   </select>
@@ -1277,9 +2480,19 @@ export function ProcurementView({
               </div>
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
-                <button type="button" onClick={() => setShowVendorModal(false)} className="px-4 py-2 text-sm font-medium text-slate-600">Cancel</button>
-                <button type="submit" disabled={busy} className="px-4 py-2 text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg">
-                  {busy ? 'Saving...' : 'Save Vendor'}
+                <button
+                  type="button"
+                  onClick={() => setShowVendorModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+                >
+                  {busy ? 'Saving...' : 'Save Company'}
                 </button>
               </div>
             </form>

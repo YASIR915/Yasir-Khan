@@ -460,7 +460,7 @@ export function FinanceView({
                   <input type="number" min="0.01" step="0.01" required value={form.amount || ''} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) || 0 })} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Vendor / Payee</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Company / Payee</label>
                   <input required maxLength={120} value={form.vendorName} onChange={(e) => setForm({ ...form, vendorName: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
                 </div>
                 <div>

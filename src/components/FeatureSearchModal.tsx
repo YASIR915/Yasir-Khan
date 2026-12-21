@@ -18,6 +18,7 @@ import {
   Product,
   SalesRep,
   UserRole,
+  Vendor,
 } from '../types/erp';
 import {
   FeatureSearchItem,
@@ -35,6 +36,7 @@ interface FeatureSearchModalProps {
   invoices: Invoice[];
   salesReps: SalesRep[];
   products: Product[];
+  vendors?: Vendor[];
   distributionSales: DistributionSale[];
   ccvs?: CCVDocument[];
   onSelectModule: (mod: ModuleId) => void;
@@ -42,13 +44,13 @@ interface FeatureSearchModalProps {
 }
 
 const QUICK_SUGGESTIONS = [
+  'payment out',
+  'banks',
+  'vendor ledger',
   'sale invoice',
   'party ledger',
   'cash summary multiple',
-  'cash receipt',
   'unpaid invoice',
-  'mr salary slip',
-  'item list',
   'short keys',
 ];
 
@@ -62,6 +64,7 @@ export function FeatureSearchModal({
   invoices,
   salesReps,
   products,
+  vendors = [],
   distributionSales,
   ccvs = [],
   onSelectModule,
@@ -94,11 +97,12 @@ export function FeatureSearchModal({
         invoices,
         salesReps,
         products,
+        vendors,
         distributionSales,
         ccvs,
         maxResults: 24,
       }),
-    [query, role, customModules, shortcutMap, customers, invoices, salesReps, products, distributionSales, ccvs]
+    [query, role, customModules, shortcutMap, customers, invoices, salesReps, products, vendors, distributionSales, ccvs]
   );
 
   useEffect(() => {

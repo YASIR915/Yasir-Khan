@@ -20,11 +20,13 @@ import {
   AccountOnMode,
   AttendanceLog,
   AuditLog,
+  BankAccount,
   BookerOrder,
   BookerOrderLine,
   BookerOrderStatus,
   CashBookCategory,
   CashBookEntry,
+  PaymentMethod,
   CCVMenuLabel,
   CCVPermissionKey,
   Customer,
@@ -99,6 +101,15 @@ import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
 } from './taxEngine';
+import {
+  computePurchaseLine,
+  computePurchaseTotals,
+  formatAnnualGrnNumber,
+  formatGrnPrefix,
+  getGrnCounterDocId,
+  getGrnYearFromDate,
+  normalizeCompanyInvoiceNo,
+} from './purchaseEngine';
 import {
   ackServerPendingMutations,
   fetchServerPendingMutations,
@@ -870,6 +881,7 @@ export async function saveProduct(
     costPrice: number;
     unitPrice: number;
     mrp?: number;
+    distributionPct?: number;
     stockQty: number;
     reorderLevel: number;
     warehouseLocation?: string;
@@ -891,6 +903,10 @@ export async function saveProduct(
   const cleanCategory = clampText(input.category, FIELD_LIMITS.MAX_CATEGORY) || 'General';
   const cleanUnit = clampText(input.unit, FIELD_LIMITS.MAX_UNIT) || 'pcs';
   const cleanCost = Math.max(0, Number(input.costPrice) || 0);
+  const cleanDistPct =
+    input.distributionPct !== undefined && Number.isFinite(Number(input.distributionPct))
+      ? Number(Math.max(0, Math.min(100, Number(input.distributionPct))).toFixed(2))
+      : undefined;
   const cleanStock = Math.max(0, Number(input.stockQty) || 0);
   const cleanReorder = Math.max(0, Number(input.reorderLevel) || 0);
   const cleanLoc = input.warehouseLocation?.trim() ? clampText(input.warehouseLocation, 60) : undefined;
@@ -911,6 +927,7 @@ export async function saveProduct(
         costPrice: cleanCost,
         unitPrice: finalUnitPrice,
         mrp: mrpVal,
+        ...(cleanDistPct !== undefined ? { distributionPct: cleanDistPct } : {}),
         stockQty: cleanStock,
         reorderLevel: cleanReorder,
         warehouseLocation: cleanLoc,
@@ -947,6 +964,9 @@ export async function saveProduct(
     };
     if (cleanLoc) {
       baseData.warehouseLocation = cleanLoc;
+    }
+    if (cleanDistPct !== undefined) {
+      baseData.distributionPct = cleanDistPct;
     }
     if (cleanBatchNo) {
       baseData.batchNo = cleanBatchNo;
@@ -1201,7 +1221,7 @@ export async function createInvoiceWithItems(
   const settForm9No = settParty?.form9No?.trim() || input.dualAccount?.settlementForm9No?.trim() || '';
   const settForm9Exp = settParty?.form9Expiry?.trim() || input.dualAccount?.settlementForm9Expiry?.trim() || '';
 
-  // Strict NTN-based WHT rule: NTN saved -> 0.55%, No NTN -> 2.5%
+  // Strict NTN-based WHT rule: NTN saved -> 0.5%, No NTN -> 2.5%
   const effectiveNtn = resolveInvoiceEffectiveNtn({
     accountOn: effectiveMode,
     customerNtn: input.customer.ntn,
@@ -1393,15 +1413,28 @@ export async function createInvoiceWithItems(
     }
     currentWritePath = `customers/${customerId}`;
     let custExistsOnServer = false;
+    let custCheckSource: 'server' | 'cache_fallback' = 'server';
+    let custServerErr: string | null = null;
+    let custOrgId: string | null = null;
     try {
       const custSnap = await getDocFromServer(doc(db, 'customers', customerId));
       custExistsOnServer = custSnap.exists();
+      if (custExistsOnServer) {
+        const cd = custSnap.data() as { orgId?: unknown };
+        custOrgId = typeof cd.orgId === 'string' ? cd.orgId : String(cd.orgId ?? null);
+      }
     } catch (custErr) {
       if (isLikelyOfflineError(custErr)) {
         throw custErr;
       }
+      custCheckSource = 'cache_fallback';
+      custServerErr = custErr instanceof Error ? custErr.message.slice(0, 120) : String(custErr).slice(0, 120);
       const custSnap = await getDoc(doc(db, 'customers', customerId));
       custExistsOnServer = custSnap.exists();
+      if (custExistsOnServer) {
+        const cd = custSnap.data() as { orgId?: unknown };
+        custOrgId = typeof cd.orgId === 'string' ? cd.orgId : String(cd.orgId ?? null);
+      }
     }
     if (!custExistsOnServer) {
       isValidationError = true;
@@ -1656,23 +1689,69 @@ export async function createInvoiceWithItems(
         currentWritePath = `${path} [isolated:invoice_only]`;
         await setDoc(invoiceRef, attempt.finalPayload);
       } catch (invOnlyErr) {
-        // Invoice document itself is denied — nothing was written; report exact payload metadata
+        // Invoice document itself is denied — log a compact, untruncated probe before throwing
+        const allowedKeys = new Set([
+          'orgId', 'invoiceNumber', 'invoiceYear', 'invoiceSequence', 'ccv',
+          'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn',
+          'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry',
+          'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode',
+          'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate',
+          'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits',
+          'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount',
+          'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId',
+          'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress',
+          'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo',
+          'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry',
+          'createdBy', 'approvedBy', 'createdAt', 'updatedAt',
+        ]);
+        const requiredKeys = [
+          'orgId', 'invoiceNumber', 'customerId', 'customerName', 'status',
+          'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount',
+          'totalAmount', 'itemCount', 'createdBy', 'createdAt', 'updatedAt',
+        ];
+        const p = attempt.finalPayload;
+        const extraKeys = Object.keys(p).filter((k) => !allowedKeys.has(k));
+        const missingKeys = requiredKeys.filter((k) => !(k in p));
+        const badNums = Object.entries(p)
+          .filter(([, v]) => typeof v === 'number' && (!Number.isFinite(v) || v < 0))
+          .map(([k, v]) => `${k}=${v}`);
+        let tokEmail: string | null = null;
+        let tokVerified: boolean | null = null;
+        try {
+          const tok = await auth.currentUser?.getIdTokenResult();
+          tokEmail = typeof tok?.claims?.email === 'string' ? tok.claims.email : null;
+          tokVerified = typeof tok?.claims?.email_verified === 'boolean' ? tok.claims.email_verified : null;
+        } catch {
+          // ignore token inspection error
+        }
+        const probe = {
+          code: (invOnlyErr as { code?: string })?.code || 'unknown',
+          invId: invoiceId,
+          invIdOk: FIELD_LIMITS.ID_REGEX.test(invoiceId) && invoiceId.length <= 128,
+          invNum: p.invoiceNumber,
+          org: p.orgId,
+          st: p.status,
+          acct: p.accountOn,
+          custId: customerId,
+          custSrc: custCheckSource,
+          custOrg: custOrgId,
+          custErr: custServerErr,
+          smLen: typeof p.salesmanName === 'string' ? p.salesmanName.length : -1,
+          yr: p.invoiceYear,
+          seq: p.invoiceSequence,
+          wht: p.whtRate,
+          cbEq: p.createdBy === auth.currentUser?.uid,
+          abEq: !('approvedBy' in p) || p.approvedBy === auth.currentUser?.uid,
+          tokEmail,
+          tokVer: tokVerified,
+          extra: extraKeys,
+          miss: missingKeys,
+          badNums,
+        };
+        console.error('INV_RULE_PROBE:', JSON.stringify(probe));
         debugMeta = {
-          ...debugMeta,
-          isolatedFailedDoc: path,
-          invoiceIdOk: FIELD_LIMITS.ID_REGEX.test(invoiceId) && invoiceId.length <= 128,
-          customerIdOk: FIELD_LIMITS.ID_REGEX.test(customerId) && customerId.length <= 128,
-          orgId: attempt.finalPayload.orgId,
-          status: attempt.finalPayload.status,
-          issueDate: attempt.finalPayload.issueDate,
-          dueDate: attempt.finalPayload.dueDate,
-          invoiceNumber: attempt.finalPayload.invoiceNumber,
-          invoiceYear: attempt.finalPayload.invoiceYear,
-          invoiceSequence: attempt.finalPayload.invoiceSequence,
-          salesmanCode: attempt.finalPayload.salesmanCode || null,
-          bookerCode: attempt.finalPayload.bookerCode || null,
-          createdByMatchesAuth: attempt.finalPayload.createdBy === auth.currentUser?.uid,
-          approvedByMatchesAuth: attempt.finalPayload.approvedBy === auth.currentUser?.uid,
+          ...probe,
+          step: 'isolated_invoice_only_denied',
           invOnlyErr: invOnlyErr instanceof Error ? invOnlyErr.message : String(invOnlyErr),
         };
         throw invOnlyErr;
@@ -1940,11 +2019,21 @@ export async function createPurchaseOrderWithItems(
   input: {
     clientDocId?: string;
     poNumber: string;
+    grnNumber?: string;
+    grnYear?: number;
+    grnSequence?: number;
+    onAssignedGrnNumber?: (grnNumber: string, year: number, sequence: number) => void;
+    companyInvoiceNo?: string;
+    companyInvoiceDate?: string;
     vendor: Vendor;
     status: PurchaseOrderStatus;
     orderDate: string;
     expectedDate: string;
+    salesTaxRate?: number;
+    wht236gRate?: number;
+    cartonAdjustmentReason?: string;
     notes?: string;
+    remarks?: string;
     dualAccount?: {
       accountOn?: AccountOnMode;
       settlementPartyId?: string;
@@ -1959,14 +2048,35 @@ export async function createPurchaseOrderWithItems(
       expiryDate?: string;
       mrp?: number;
       tp?: number;
+      unitsPerCarton?: number;
+      cartons?: number;
+      looseUnits?: number;
+      cartonAdjustment?: number;
+      bonusQty?: number;
+      discountPct?: number;
+      discountAmount?: number;
     }>;
   }
 ): Promise<string> {
   const poId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('po');
   const path = `purchaseOrders/${poId}`;
   const cleanLines = input.items.map((item) => {
-    const quantity = Math.max(1, Number(item.quantity) || 1);
-    const unitCost = Math.max(0, Number(item.unitCost) || 0);
+    const computed = computePurchaseLine({
+      unitsPerCarton: item.unitsPerCarton,
+      cartons: item.cartons,
+      looseUnits: item.looseUnits,
+      cartonAdjustment: item.cartonAdjustment,
+      bonusQty: item.bonusQty,
+      unitCost: item.unitCost,
+      discountPct: item.discountPct,
+      discountAmount: item.discountAmount,
+      quantity: item.quantity,
+    });
+    if (computed.effectiveQty <= 0) {
+      throw new Error(
+        `Carton adjustment on "${item.product.name}" leaves 0 received units. Reduce the negative adjustment or remove the line.`
+      );
+    }
     const batchNo = normalizeBatchNo(item.batchNo) || undefined;
     const expiryDate = normalizeExpiry(item.expiryDate) || undefined;
     const pricing = resolveBatchPricing({
@@ -1981,16 +2091,31 @@ export async function createPurchaseOrderWithItems(
       productName: clampText(item.product.name, FIELD_LIMITS.MAX_PRODUCT_NAME),
       batchNo,
       expiryDate,
+      unitsPerCarton: computed.unitsPerCarton,
+      cartons: computed.cartons,
+      looseUnits: computed.looseUnits,
+      cartonAdjustment: computed.cartonAdjustment,
+      adjustedQty: computed.adjustedUnits,
+      bonusQty: computed.bonusQty,
+      discountPct: computed.discountPct,
+      discountAmount: computed.discountAmount,
       mrp: pricing.mrp > 0 ? pricing.mrp : undefined,
       tp: pricing.tp > 0 ? pricing.tp : undefined,
-      quantity,
-      unitCost,
-      lineTotal: Number((quantity * unitCost).toFixed(2)),
+      quantity: computed.effectiveQty,
+      unitCost: computed.unitCost,
+      lineTotal: computed.lineTotal,
+      _computed: computed,
     };
   });
-  const totalAmount = Number(
-    cleanLines.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2)
+
+  const totals = computePurchaseTotals(
+    cleanLines.map((l) => l._computed),
+    {
+      salesTaxRate: input.salesTaxRate ?? 0,
+      wht236gRate: input.wht236gRate ?? 0,
+    }
   );
+  const totalAmount = totals.grandTotal;
 
   const requestedMode = input.dualAccount?.accountOn ?? input.vendor.accountOn;
   const settName =
@@ -2014,8 +2139,22 @@ export async function createPurchaseOrderWithItems(
 
   const cleanPoNumber = clampText(input.poNumber, FIELD_LIMITS.MAX_DOC_NUMBER);
   const cleanVendorName = clampText(input.vendor.company || input.vendor.name, FIELD_LIMITS.MAX_COMPANY);
-  const cleanOrderDate = input.orderDate.slice(0, 20);
-  const cleanExpectedDate = input.expectedDate.slice(0, 20);
+  const cleanOrderDate = (input.orderDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
+  const cleanExpectedDate = (input.expectedDate || cleanOrderDate).slice(0, 20);
+  const cleanCompanyInvNo = normalizeCompanyInvoiceNo(input.companyInvoiceNo);
+  const cleanCompanyInvDate = (input.companyInvoiceDate || '').trim().slice(0, 20);
+  const cleanRemarks = (input.remarks ?? input.notes ?? '').trim();
+  const cleanNotes = (input.notes ?? input.remarks ?? '').trim();
+  const cleanAdjReason = (input.cartonAdjustmentReason || '').trim();
+  const grnYear =
+    Number.isInteger(input.grnYear) && Number(input.grnYear) >= 2000 && Number(input.grnYear) <= 2100
+      ? Number(input.grnYear)
+      : getGrnYearFromDate(cleanOrderDate);
+  const grnCounterId = getGrnCounterDocId(grnYear);
+  const fallbackGrnNumber =
+    input.grnNumber?.trim()
+      ? clampText(input.grnNumber, FIELD_LIMITS.MAX_DOC_NUMBER)
+      : formatAnnualGrnNumber(grnYear, Math.max(1, Number(input.grnSequence) || 1));
 
   const enqueuePoOffline = async () => {
     await enqueueOfflineAction({
@@ -2024,13 +2163,28 @@ export async function createPurchaseOrderWithItems(
       payload: {
         clientDocId: poId,
         poNumber: cleanPoNumber,
+        grnNumber: fallbackGrnNumber,
+        grnYear,
+        grnSequence: Math.max(1, Number(input.grnSequence) || 1),
+        companyInvoiceNo: cleanCompanyInvNo || undefined,
+        companyInvoiceDate: cleanCompanyInvDate || undefined,
         vendorId: input.vendor.id,
         vendorName: cleanVendorName,
         status: input.status,
         orderDate: cleanOrderDate,
         expectedDate: cleanExpectedDate,
+        subtotal: totals.subtotal,
+        discountTotal: totals.discountTotal,
+        salesTaxRate: totals.salesTaxRate,
+        salesTaxAmount: totals.salesTaxAmount,
+        wht236gRate: totals.wht236gRate,
+        wht236gAmount: totals.wht236gAmount,
+        totalCartons: totals.totalCartons,
+        cartonAdjustmentTotal: totals.cartonAdjustmentTotal,
+        cartonAdjustmentReason: cleanAdjReason ? clampText(cleanAdjReason, 200) : undefined,
         totalAmount,
-        notes: input.notes?.trim() ? clampText(input.notes, FIELD_LIMITS.MAX_NOTES) : undefined,
+        notes: cleanNotes ? clampText(cleanNotes, FIELD_LIMITS.MAX_NOTES) : undefined,
+        remarks: cleanRemarks ? clampText(cleanRemarks, FIELD_LIMITS.MAX_NOTES) : undefined,
         ...(effectiveMode ? { accountOn: effectiveMode } : {}),
         ...(effectiveMode === 'fake'
           ? {
@@ -2039,24 +2193,34 @@ export async function createPurchaseOrderWithItems(
               ...(settCode.trim() ? { settlementPartyCode: clampText(settCode, 40) } : {}),
             }
           : {}),
-        items: cleanLines,
+        items: cleanLines.map(({ _computed, ...rest }) => rest),
       },
     });
   };
 
   if (shouldQueueOfflineLocally()) {
     await enqueuePoOffline();
+    input.onAssignedGrnNumber?.(fallbackGrnNumber, grnYear, Math.max(1, Number(input.grnSequence) || 1));
     return poId;
   }
 
   try {
+    const authUid = auth.currentUser?.uid || actor.uid;
     const poRef = doc(db, 'purchaseOrders', poId);
     const existing = await getDoc(poRef);
     if (existing.exists()) {
+      const existingData = existing.data() as { grnNumber?: string; grnYear?: number; grnSequence?: number };
+      if (existingData.grnNumber) {
+        input.onAssignedGrnNumber?.(
+          existingData.grnNumber,
+          Number(existingData.grnYear || grnYear),
+          Number(existingData.grnSequence || 1)
+        );
+      }
       return poId;
     }
 
-    const poPayload: Record<string, unknown> = {
+    const basePoPayload: Record<string, unknown> = {
       orgId: ORG_ID,
       poNumber: cleanPoNumber,
       vendorId: input.vendor.id,
@@ -2064,22 +2228,84 @@ export async function createPurchaseOrderWithItems(
       status: input.status,
       orderDate: cleanOrderDate,
       expectedDate: cleanExpectedDate,
+      subtotal: totals.subtotal,
+      discountTotal: totals.discountTotal,
+      salesTaxRate: totals.salesTaxRate,
+      salesTaxAmount: totals.salesTaxAmount,
+      wht236gRate: totals.wht236gRate,
+      wht236gAmount: totals.wht236gAmount,
+      totalCartons: totals.totalCartons,
+      cartonAdjustmentTotal: totals.cartonAdjustmentTotal,
       totalAmount,
       itemCount: cleanLines.length,
-      createdBy: actor.uid,
+      createdBy: authUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (effectiveMode) poPayload.accountOn = effectiveMode;
+    if (cleanCompanyInvNo) basePoPayload.companyInvoiceNo = cleanCompanyInvNo;
+    if (cleanCompanyInvDate) basePoPayload.companyInvoiceDate = cleanCompanyInvDate;
+    if (cleanAdjReason) basePoPayload.cartonAdjustmentReason = clampText(cleanAdjReason, 200);
+    if (effectiveMode) basePoPayload.accountOn = effectiveMode;
     if (effectiveMode === 'fake') {
-      poPayload.settlementPartyName = clampText(settName, 140);
-      if (settId.trim()) poPayload.settlementPartyId = safeDocKey(settId);
-      if (settCode.trim()) poPayload.settlementPartyCode = clampText(settCode, 40);
+      basePoPayload.settlementPartyName = clampText(settName, 140);
+      if (settId.trim()) basePoPayload.settlementPartyId = safeDocKey(settId);
+      if (settCode.trim()) basePoPayload.settlementPartyCode = clampText(settCode, 40);
     }
-    if (input.notes?.trim()) poPayload.notes = clampText(input.notes, FIELD_LIMITS.MAX_NOTES);
-    if (input.status === 'approved' || input.status === 'received') poPayload.approvedBy = actor.uid;
+    if (cleanNotes) basePoPayload.notes = clampText(cleanNotes, FIELD_LIMITS.MAX_NOTES);
+    if (cleanRemarks) basePoPayload.remarks = clampText(cleanRemarks, FIELD_LIMITS.MAX_NOTES);
+    if (input.status === 'approved' || input.status === 'received') basePoPayload.approvedBy = authUid;
 
-    await setDoc(poRef, poPayload);
+    // Atomic yearly GRN counter (erpCounters/grn_YYYY -> resets to 1 every calendar year)
+    // + permanent lock (grnCodeLocks/{GRN-YYYY-XXXX}) + purchaseOrders/{poId}
+    const counterRef = doc(db, 'erpCounters', grnCounterId);
+    const txResult = await runTransaction(db, async (tx) => {
+      const counterSnap = await tx.get(counterRef);
+      const nextSeq = counterSnap.exists()
+        ? Math.max(1, Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0) + 1)
+        : 1;
+      const assignedGrn = formatAnnualGrnNumber(grnYear, nextSeq);
+      const lockRef = doc(db, 'grnCodeLocks', assignedGrn);
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists()) {
+        throw new Error(`GRN number collision detected (${assignedGrn}). Please retry saving.`);
+      }
+
+      if (counterSnap.exists()) {
+        tx.update(counterRef, {
+          lastSequence: nextSeq,
+          updatedBy: authUid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(counterRef, {
+          orgId: ORG_ID,
+          counterKey: grnCounterId,
+          prefix: formatGrnPrefix(grnYear),
+          lastSequence: nextSeq,
+          updatedBy: authUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      tx.set(lockRef, {
+        orgId: ORG_ID,
+        grnNumber: assignedGrn,
+        grnYear,
+        grnSequence: nextSeq,
+        poId,
+        lockedByUid: authUid,
+        createdAt: serverTimestamp(),
+      });
+      tx.set(poRef, {
+        ...basePoPayload,
+        grnNumber: assignedGrn,
+        grnYear,
+        grnSequence: nextSeq,
+      });
+      return { assignedGrn, nextSeq };
+    });
+
+    const assignedGrnNumber = txResult.assignedGrn;
+    input.onAssignedGrnNumber?.(assignedGrnNumber, grnYear, txResult.nextSeq);
 
     const batch = writeBatch(db);
     for (const item of cleanLines) {
@@ -2088,6 +2314,14 @@ export async function createPurchaseOrderWithItems(
         productId: item.productId,
         sku: item.sku,
         productName: item.productName,
+        unitsPerCarton: item.unitsPerCarton,
+        cartons: item.cartons,
+        looseUnits: item.looseUnits,
+        cartonAdjustment: item.cartonAdjustment,
+        adjustedQty: item.adjustedQty,
+        bonusQty: item.bonusQty,
+        discountPct: item.discountPct,
+        discountAmount: item.discountAmount,
         quantity: item.quantity,
         unitCost: item.unitCost,
         lineTotal: item.lineTotal,
@@ -2110,7 +2344,7 @@ export async function createPurchaseOrderWithItems(
           vendorName: cleanVendorName,
           orderDate: cleanOrderDate,
         },
-        cleanLines,
+        cleanLines.map(({ _computed, ...rest }) => rest),
         input.items.map((x) => x.product)
       );
     }
@@ -2120,12 +2354,13 @@ export async function createPurchaseOrderWithItems(
       'CREATE_PO',
       'Procurement',
       poId,
-      `Created ${poPayload.poNumber} (${input.status}) with ${poPayload.vendorName}`
+      `Created ${assignedGrnNumber} / ${cleanPoNumber} (${input.status}) with ${cleanVendorName}${cleanCompanyInvNo ? ` · Comp Inv: ${cleanCompanyInvNo}` : ''}`
     );
     return poId;
   } catch (error) {
     if (isLikelyOfflineError(error)) {
       await enqueuePoOffline();
+      input.onAssignedGrnNumber?.(fallbackGrnNumber, grnYear, Math.max(1, Number(input.grnSequence) || 1));
       return poId;
     }
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -2145,6 +2380,7 @@ async function applyReceivedPoItemsToStock(
     expiryDate?: string;
     mrp?: number;
     tp?: number;
+    bonusQty?: number;
     quantity: number;
   }>,
   products: Product[]
@@ -2153,6 +2389,7 @@ async function applyReceivedPoItemsToStock(
     const prod = products.find((p) => p.id === item.productId);
     const cleanBatch = normalizeBatchNo(item.batchNo);
     const cleanExp = normalizeExpiry(item.expiryDate);
+    const bonusUnits = Math.max(0, Number(item.bonusQty) || 0);
     const pricing = resolveBatchPricing({
       mrp: item.mrp,
       tp: item.tp,
@@ -2162,7 +2399,7 @@ async function applyReceivedPoItemsToStock(
 
     if (prod) {
       const prodUpdate: Record<string, unknown> = {
-        stockQty: prod.stockQty + item.quantity,
+        stockQty: prod.stockQty + item.quantity + bonusUnits,
         updatedAt: serverTimestamp(),
       };
       // Lock once entered: only fill product batch/expiry/mrp/tp if not already set on the SKU
@@ -2201,7 +2438,7 @@ async function applyReceivedPoItemsToStock(
           prodName,
           batchPrice: Number(prev.batchPrice) > 0 ? Number(prev.batchPrice) : lockedTp,
           closingUnits: (Number(prev.closingUnits) || 0) + item.quantity,
-          closingBonus: Number(prev.closingBonus) || 0,
+          closingBonus: (Number(prev.closingBonus) || 0) + bonusUnits,
           date: cleanDate,
           supplier: cleanSupplier,
           updatedAt: serverTimestamp(),
@@ -2219,7 +2456,7 @@ async function applyReceivedPoItemsToStock(
           batchCode: cleanBatch,
           batchPrice: effectiveTp,
           closingUnits: item.quantity,
-          closingBonus: 0,
+          closingBonus: bonusUnits,
           date: cleanDate,
           supplier: cleanSupplier,
           createdBy: actor.uid,
@@ -2232,6 +2469,48 @@ async function applyReceivedPoItemsToStock(
         await setDoc(stockRef, payload);
       }
     }
+  }
+}
+
+export async function updatePurchaseOrderMeta(
+  actor: ActorContext,
+  po: PurchaseOrder,
+  patch: {
+    companyInvoiceNo?: string;
+    companyInvoiceDate?: string;
+    remarks?: string;
+    cartonAdjustmentReason?: string;
+  }
+): Promise<void> {
+  const path = `purchaseOrders/${po.id}`;
+  try {
+    const upd: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.companyInvoiceNo !== undefined) {
+      upd.companyInvoiceNo = normalizeCompanyInvoiceNo(patch.companyInvoiceNo);
+    }
+    if (patch.companyInvoiceDate !== undefined) {
+      upd.companyInvoiceDate = patch.companyInvoiceDate.trim().slice(0, 20);
+    }
+    if (patch.remarks !== undefined) {
+      const r = clampText(patch.remarks, FIELD_LIMITS.MAX_NOTES);
+      upd.remarks = r;
+      upd.notes = r;
+    }
+    if (patch.cartonAdjustmentReason !== undefined) {
+      upd.cartonAdjustmentReason = clampText(patch.cartonAdjustmentReason, 200);
+    }
+    await updateDoc(doc(db, 'purchaseOrders', po.id), upd);
+    await logAudit(
+      actor,
+      'UPDATE_PO_META',
+      'Procurement',
+      po.id,
+      `Updated tracking/remarks on ${po.grnNumber || po.poNumber}`
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2290,6 +2569,7 @@ export async function updatePurchaseOrderStatus(
     expiryDate?: string;
     mrp?: number;
     tp?: number;
+    bonusQty?: number;
     quantity: number;
   }>
 ): Promise<void> {
@@ -2310,6 +2590,7 @@ export async function updatePurchaseOrderStatus(
           expiryDate: normalizeExpiry(it.expiryDate) || undefined,
           mrp: it.mrp,
           tp: it.tp,
+          bonusQty: it.bonusQty,
           quantity: it.quantity,
         };
       });
@@ -2353,7 +2634,7 @@ export async function updatePurchaseOrderStatus(
       'UPDATE_PO_STATUS',
       'Procurement',
       po.id,
-      `Moved ${po.poNumber} from ${po.status} to ${newStatus}`
+      `Moved ${po.grnNumber || po.poNumber} from ${po.status} to ${newStatus}`
     );
   } catch (error) {
     if (isLikelyOfflineError(error)) {
@@ -4203,6 +4484,10 @@ export async function createCashBookEntry(
     partyName: string;
     company?: string;
     amount: number;
+    paymentMethod?: PaymentMethod;
+    bankId?: string;
+    bankName?: string;
+    chequeOrRefNo?: string;
     linkedInvoiceId?: string;
     accountOn?: AccountOnMode;
     originalPartyId?: string;
@@ -4223,6 +4508,11 @@ export async function createCashBookEntry(
       ? 'fake'
       : 'normal'
     : undefined;
+  const effectivePaymentMethod: PaymentMethod | undefined =
+    input.paymentMethod === 'bank' ? 'bank' : input.paymentMethod === 'cash' ? 'cash' : undefined;
+  const cleanBankId = effectivePaymentMethod === 'bank' && input.bankId?.trim() ? safeDocKey(input.bankId) : undefined;
+  const cleanBankName = effectivePaymentMethod === 'bank' && input.bankName?.trim() ? clampText(input.bankName, 140) : undefined;
+  const cleanChequeOrRefNo = input.chequeOrRefNo?.trim() ? clampText(input.chequeOrRefNo, 80) : undefined;
 
   const enqueueCbOffline = () =>
     enqueueOfflineAction({
@@ -4236,6 +4526,10 @@ export async function createCashBookEntry(
         partyName: clampText(input.partyName, 140),
         company: input.company?.trim() ? clampText(input.company, 60) : undefined,
         amount,
+        paymentMethod: effectivePaymentMethod,
+        bankId: cleanBankId,
+        bankName: cleanBankName,
+        chequeOrRefNo: cleanChequeOrRefNo,
         linkedInvoiceId: input.linkedInvoiceId?.trim() ? safeDocKey(input.linkedInvoiceId) : undefined,
         accountOn: effectiveAccountOn,
         originalPartyId: input.originalPartyId?.trim() ? safeDocKey(input.originalPartyId) : undefined,
@@ -4275,6 +4569,10 @@ export async function createCashBookEntry(
       updatedAt: serverTimestamp(),
     };
     if (input.company?.trim()) payload.company = clampText(input.company, 60);
+    if (effectivePaymentMethod) payload.paymentMethod = effectivePaymentMethod;
+    if (cleanBankId) payload.bankId = cleanBankId;
+    if (cleanBankName) payload.bankName = cleanBankName;
+    if (cleanChequeOrRefNo) payload.chequeOrRefNo = cleanChequeOrRefNo;
     if (input.linkedInvoiceId?.trim()) payload.linkedInvoiceId = safeDocKey(input.linkedInvoiceId);
     if (effectiveAccountOn) payload.accountOn = effectiveAccountOn;
     if (input.originalPartyId?.trim()) payload.originalPartyId = safeDocKey(input.originalPartyId);
@@ -4286,12 +4584,18 @@ export async function createCashBookEntry(
     if (input.notes?.trim()) payload.notes = clampText(input.notes, 300);
 
     await setDoc(ref, payload);
+    const modeTag =
+      effectivePaymentMethod === 'bank'
+        ? ` [BANK: ${cleanBankName || cleanBankId || 'Account'}${cleanChequeOrRefNo ? ` · Ref ${cleanChequeOrRefNo}` : ''}]`
+        : effectivePaymentMethod === 'cash'
+        ? ' [CASH]'
+        : '';
     await logAudit(
       actor,
       input.type === 'in' ? 'CASH_BOOK_IN' : 'CASH_BOOK_OUT',
-      'Cash Book',
+      input.type === 'out' ? 'Payment Out' : 'Cash Book',
       id,
-      `${input.type === 'in' ? 'Cash In' : 'Cash Out'} Rs. ${amount} · ${input.category} (${input.partyName})`
+      `${input.type === 'in' ? 'Cash In' : 'Payment Out'} Rs. ${amount} · ${input.category} (${input.partyName})${modeTag}`
     );
     return id;
   } catch (error) {
@@ -4308,6 +4612,105 @@ export async function deleteCashBookEntry(actor: ActorContext, entry: CashBookEn
   try {
     await deleteDoc(doc(db, 'cashBook', entry.id));
     await logAudit(actor, 'DELETE_CASH_ENTRY', 'Cash Book', entry.id, `Deleted cash book entry for ${entry.partyName}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Company Bank Accounts (Payment Out bank selection & Bank Ledgers)
+// ---------------------------------------------------------------------------
+export async function fetchBanks(): Promise<BankAccount[]> {
+  const path = 'banks';
+  try {
+    const q = query(collection(db, 'banks'), where('orgId', '==', ORG_ID), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<BankAccount, 'id'>) }))
+      .sort((a, b) => a.bankName.localeCompare(b.bankName) || a.accountTitle.localeCompare(b.accountTitle));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveBank(
+  actor: ActorContext,
+  input: {
+    id?: string;
+    bankName: string;
+    accountTitle: string;
+    accountNumber: string;
+    branchName?: string;
+    iban?: string;
+    openingBalance: number;
+    status: 'active' | 'inactive';
+    notes?: string;
+  }
+): Promise<string> {
+  const id = input.id ? safeDocKey(input.id) : makeDocId('bank');
+  const isUpdate = Boolean(input.id);
+  const path = `banks/${id}`;
+  const cleanBankName = clampText(input.bankName, 100);
+  const cleanTitle = clampText(input.accountTitle, 120);
+  const cleanAccountNo = clampText(input.accountNumber, 60);
+  const cleanOpening = Number.isFinite(Number(input.openingBalance)) ? Number(input.openingBalance) : 0;
+
+  if (!cleanBankName || !cleanTitle || !cleanAccountNo) {
+    throw new Error('Bank name, account title, and account number are required.');
+  }
+
+  try {
+    const ref = doc(db, 'banks', id);
+    const data: Record<string, unknown> = {
+      orgId: ORG_ID,
+      bankName: cleanBankName,
+      accountTitle: cleanTitle,
+      accountNumber: cleanAccountNo,
+      openingBalance: cleanOpening,
+      status: input.status,
+      updatedAt: serverTimestamp(),
+    };
+    if (input.branchName?.trim()) data.branchName = clampText(input.branchName, 100);
+    else if (isUpdate) data.branchName = deleteField();
+
+    if (input.iban?.trim()) data.iban = clampText(input.iban, 50);
+    else if (isUpdate) data.iban = deleteField();
+
+    if (input.notes?.trim()) data.notes = clampText(input.notes, 300);
+    else if (isUpdate) data.notes = deleteField();
+
+    if (isUpdate) {
+      await updateDoc(ref, {
+        bankName: data.bankName,
+        accountTitle: data.accountTitle,
+        accountNumber: data.accountNumber,
+        branchName: data.branchName,
+        iban: data.iban,
+        openingBalance: data.openingBalance,
+        status: data.status,
+        notes: data.notes,
+        updatedAt: serverTimestamp(),
+      });
+      await logAudit(actor, 'UPDATE_BANK', 'Banks', id, `Updated bank ${cleanBankName} — ${cleanTitle}`);
+    } else {
+      await setDoc(ref, {
+        ...data,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logAudit(actor, 'CREATE_BANK', 'Banks', id, `Added bank ${cleanBankName} — ${cleanTitle} (${cleanAccountNo})`);
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteBank(actor: ActorContext, bank: BankAccount): Promise<void> {
+  const path = `banks/${bank.id}`;
+  try {
+    await deleteDoc(doc(db, 'banks', bank.id));
+    await logAudit(actor, 'DELETE_BANK', 'Banks', bank.id, `Deleted bank ${bank.bankName} — ${bank.accountTitle}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -6847,6 +7250,7 @@ export async function flushOfflineOutbox(
           costPrice: p.costPrice,
           unitPrice: p.unitPrice,
           mrp: p.mrp,
+          distributionPct: p.distributionPct,
           stockQty: p.stockQty,
           reorderLevel: p.reorderLevel,
           warehouseLocation: p.warehouseLocation,
@@ -6973,11 +7377,20 @@ export async function flushOfflineOutbox(
         await createPurchaseOrderWithItems(actor, {
           clientDocId: p.clientDocId,
           poNumber: p.poNumber,
+          grnNumber: p.grnNumber,
+          grnYear: p.grnYear,
+          grnSequence: p.grnSequence,
+          companyInvoiceNo: p.companyInvoiceNo,
+          companyInvoiceDate: p.companyInvoiceDate,
           vendor: offlineVendor,
           status: p.status,
           orderDate: p.orderDate,
           expectedDate: p.expectedDate,
+          salesTaxRate: p.salesTaxRate,
+          wht236gRate: p.wht236gRate,
+          cartonAdjustmentReason: p.cartonAdjustmentReason,
           notes: p.notes,
+          remarks: p.remarks,
           dualAccount: p.accountOn
             ? {
                 accountOn: p.accountOn,
@@ -7008,6 +7421,13 @@ export async function flushOfflineOutbox(
             expiryDate: it.expiryDate,
             mrp: it.mrp,
             tp: it.tp,
+            unitsPerCarton: it.unitsPerCarton,
+            cartons: it.cartons,
+            looseUnits: it.looseUnits,
+            cartonAdjustment: it.cartonAdjustment,
+            bonusQty: it.bonusQty,
+            discountPct: it.discountPct,
+            discountAmount: it.discountAmount,
           })),
         });
       } else if (item.kind === 'update_purchase_order_status') {
@@ -7175,6 +7595,9 @@ export async function postRecoveryVoucher(
     accountType: RecoveryAccountType;
     accountName: string;
     paymentMethod: RecoveryPaymentMethod;
+    bankId?: string;
+    bankName?: string;
+    linkedInvoiceId?: string;
     referenceNo?: string;
     remarks?: string;
     allowAdvance: boolean;
@@ -7281,6 +7704,11 @@ export async function postRecoveryVoucher(
     300
   );
 
+  const cleanBankId = input.accountType === 'bank' && input.bankId?.trim() ? safeDocKey(input.bankId) : undefined;
+  const cleanBankName = input.accountType === 'bank' && input.bankName?.trim() ? clampText(input.bankName, 140) : undefined;
+  const cleanLinkedInvId = input.linkedInvoiceId?.trim() ? safeDocKey(input.linkedInvoiceId) : undefined;
+  const cbPayMethod: PaymentMethod = input.accountType === 'bank' ? 'bank' : 'cash';
+
   const offlineCashBookEntry: Omit<CashBookEntry, 'createdAt' | 'updatedAt'> = {
     id: cashBookEntryId,
     orgId: ORG_ID,
@@ -7289,6 +7717,11 @@ export async function postRecoveryVoucher(
     category: 'Customer Receipt',
     partyName: cashBookPartyName,
     amount: totalAmount,
+    paymentMethod: cbPayMethod,
+    ...(cleanBankId ? { bankId: cleanBankId } : {}),
+    ...(cleanBankName ? { bankName: cleanBankName } : {}),
+    ...(cleanRefNo ? { chequeOrRefNo: cleanRefNo } : {}),
+    ...(cleanLinkedInvId ? { linkedInvoiceId: cleanLinkedInvId } : {}),
     notes: cbNotes,
     createdBy: actor.uid,
     ...(singleParty && singleAlloc
@@ -7427,11 +7860,16 @@ export async function postRecoveryVoucher(
       category: 'Customer Receipt',
       partyName: cashBookPartyName,
       amount: totalAmount,
+      paymentMethod: cbPayMethod,
       notes: cbNotes,
       createdBy: actor.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (cleanBankId) cbPayload.bankId = cleanBankId;
+    if (cleanBankName) cbPayload.bankName = cleanBankName;
+    if (cleanRefNo) cbPayload.chequeOrRefNo = cleanRefNo;
+    if (cleanLinkedInvId) cbPayload.linkedInvoiceId = cleanLinkedInvId;
     if (singleParty && singleAlloc) {
       cbPayload.accountOn = singleParty.accountOn;
       cbPayload.originalPartyCode = clampText(singleAlloc.custCode, 40);

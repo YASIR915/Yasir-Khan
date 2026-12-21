@@ -3,6 +3,7 @@ import {
   BookerOrderLine,
   CashBookCategory,
   CashBookEntry,
+  PaymentMethod,
   Customer,
   ExpenseStatus,
   InvestmentReferenceType,
@@ -172,6 +173,10 @@ export type OfflineOutboxAction =
         partyName: string;
         company?: string;
         amount: number;
+        paymentMethod?: PaymentMethod;
+        bankId?: string;
+        bankName?: string;
+        chequeOrRefNo?: string;
         notes?: string;
         linkedInvoiceId?: string;
         accountOn?: AccountOnMode;
@@ -534,6 +539,7 @@ export type OfflineOutboxAction =
         costPrice: number;
         unitPrice: number;
         mrp: number;
+        distributionPct?: number;
         stockQty: number;
         reorderLevel: number;
         warehouseLocation?: string;
@@ -647,13 +653,28 @@ export type OfflineOutboxAction =
       payload: {
         clientDocId: string;
         poNumber: string;
+        grnNumber?: string;
+        grnYear?: number;
+        grnSequence?: number;
+        companyInvoiceNo?: string;
+        companyInvoiceDate?: string;
         vendorId: string;
         vendorName: string;
         status: PurchaseOrderStatus;
         orderDate: string;
         expectedDate: string;
+        subtotal?: number;
+        discountTotal?: number;
+        salesTaxRate?: number;
+        salesTaxAmount?: number;
+        wht236gRate?: number;
+        wht236gAmount?: number;
+        totalCartons?: number;
+        cartonAdjustmentTotal?: number;
+        cartonAdjustmentReason?: string;
         totalAmount: number;
         notes?: string;
+        remarks?: string;
         accountOn?: AccountOnMode;
         settlementPartyId?: string;
         settlementPartyCode?: string;
@@ -666,6 +687,14 @@ export type OfflineOutboxAction =
           expiryDate?: string;
           mrp?: number;
           tp?: number;
+          unitsPerCarton?: number;
+          cartons?: number;
+          looseUnits?: number;
+          cartonAdjustment?: number;
+          adjustedQty?: number;
+          bonusQty?: number;
+          discountPct?: number;
+          discountAmount?: number;
           quantity: number;
           unitCost: number;
           lineTotal: number;
@@ -694,6 +723,7 @@ export type OfflineOutboxAction =
           expiryDate?: string;
           mrp?: number;
           tp?: number;
+          bonusQty?: number;
           quantity: number;
         }>;
       };
@@ -1115,6 +1145,10 @@ export function applyOutboxOverlayToDataset(
               partyName: p.partyName,
               company: p.company,
               amount: p.amount,
+              paymentMethod: p.paymentMethod,
+              bankId: p.bankId,
+              bankName: p.bankName,
+              chequeOrRefNo: p.chequeOrRefNo,
               linkedInvoiceId: p.linkedInvoiceId,
               accountOn: p.accountOn,
               originalPartyId: p.originalPartyId,

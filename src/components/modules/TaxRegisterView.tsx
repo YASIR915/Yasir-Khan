@@ -78,7 +78,7 @@ export function TaxRegisterView({
   const buildFilterLabel = () => {
     const parts: string[] = [];
     if (dateFrom || dateTo) parts.push(`Dates: ${dateFrom || 'Start'} to ${dateTo || 'Today'}`);
-    if (filerFilter === 'filer') parts.push('NTN Saved (0.55%)');
+    if (filerFilter === 'filer') parts.push('NTN Saved (0.5%)');
     if (filerFilter === 'non_filer') parts.push('No NTN (2.5%)');
     if (selectedSalesman) parts.push(`Salesman: ${selectedSalesman.salesmanCode} - ${selectedSalesman.name}`);
     if (partyQuery.trim()) parts.push(`Search: ${partyQuery.trim()}`);
@@ -133,7 +133,7 @@ export function TaxRegisterView({
     doc.setTextColor(71, 85, 105);
     doc.text(`Filters: ${buildFilterLabel()}`, 14, 20);
     doc.text(
-      `Total Tax: ${formatMoney(summary.totalWhtAmount, currency)}  |  NTN Saved (0.55%): ${formatMoney(summary.filerWhtAmount, currency)} (${summary.filerCount})  |  No NTN (2.5%): ${formatMoney(summary.nonFilerWhtAmount, currency)} (${summary.nonFilerCount})  |  Generated: ${new Date().toLocaleString()}`,
+      `Total Tax: ${formatMoney(summary.totalWhtAmount, currency)}  |  NTN Saved (0.5%): ${formatMoney(summary.filerWhtAmount, currency)} (${summary.filerCount})  |  No NTN (2.5%): ${formatMoney(summary.nonFilerWhtAmount, currency)} (${summary.nonFilerCount})  |  Generated: ${new Date().toLocaleString()}`,
       14,
       25
     );
@@ -148,7 +148,7 @@ export function TaxRegisterView({
           r.issueDate,
           `${r.partyCode ? `[${r.partyCode}] ` : ''}${r.partyName}`,
           r.ntn || 'No NTN',
-          r.hasNtn ? '0.55%' : '2.5%',
+          r.hasNtn ? '0.5%' : '2.5%',
           r.salesmanName || '-',
           r.taxableSubtotal.toFixed(2),
           `${r.whtRate.toFixed(2)}%`,
@@ -228,7 +228,7 @@ export function TaxRegisterView({
           <div>
             <h2 className="text-base font-bold text-slate-900">Tax Register (WHT u/s 236H)</h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Har invoice ka tax auto jama hota hai: <strong>NTN saved party → 0.55%</strong> ·{' '}
+              Har invoice ka tax auto jama hota hai: <strong>NTN saved party → 0.5%</strong> ·{' '}
               <strong>No NTN party → 2.50%</strong>. Date, NTN status, ya salesman ke mutabiq report nikalyn.
             </p>
           </div>
@@ -270,7 +270,7 @@ export function TaxRegisterView({
 
         <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs font-semibold text-emerald-800">
-            <span>NTN Saved Tax (0.55%)</span>
+            <span>NTN Saved Tax (0.5%)</span>
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="mt-1.5 text-xl font-bold font-mono text-emerald-900 tabular-nums">
@@ -370,7 +370,7 @@ export function TaxRegisterView({
               className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
             >
               <option value="all">All Invoices</option>
-              <option value="filer">NTN Saved (0.55%)</option>
+              <option value="filer">NTN Saved (0.5%)</option>
               <option value="non_filer">No NTN (2.50%)</option>
             </select>
           </div>
@@ -429,7 +429,7 @@ export function TaxRegisterView({
                 {filteredRows.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="px-4 py-10 text-center text-slate-500">
-                      No tax records found for the current filters. Create an invoice to see auto-deducted 0.55% / 2.5% tax here.
+                      No tax records found for the current filters. Create an invoice to see auto-deducted 0.5% / 2.5% tax here.
                     </td>
                   </tr>
                 ) : (
@@ -459,7 +459,7 @@ export function TaxRegisterView({
                               : 'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}
                         >
-                          {row.hasNtn ? 'NTN Saved · 0.55%' : 'No NTN · 2.5%'}
+                          {row.hasNtn ? 'NTN Saved · 0.5%' : 'No NTN · 2.5%'}
                         </span>
                       </td>
                       <td className="px-3 py-2 text-slate-600 whitespace-nowrap">

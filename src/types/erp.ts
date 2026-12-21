@@ -26,6 +26,7 @@ export type ModuleId =
   | 'settings'
   | 'party_ledger'
   | 'cash_receipt'
+  | 'invoice_receipt'
   | 'cash_summary_multi'
   | 'recovery_reports'
   | 'salary_slips'
@@ -39,7 +40,13 @@ export type ModuleId =
   | 'salesman_new'
   | 'salesman_list'
   | 'salesman_reports'
-  | 'tax_register';
+  | 'tax_register'
+  | 'payment_out'
+  | 'banks'
+  | 'claims'
+  | 'claim_settlements'
+  | 'sales_offers'
+  | 'expiry_offers';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -89,6 +96,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_reports', label: 'CCV Reports', category: 'Reports' },
   { id: 'party_ledger', label: 'Party Balance Ledger', category: 'Operations' },
   { id: 'cash_receipt', label: 'Cash Receipt Single', category: 'Operations' },
+  { id: 'invoice_receipt', label: 'Invoice-Wise Cash Receipt', category: 'Operations' },
   { id: 'cash_summary_multi', label: 'Cash Summary Multiple', category: 'Operations' },
   { id: 'salary_slips', label: 'MR Salary Slip', category: 'Operations' },
   { id: 'ccv_new', label: 'New CCV', category: 'Operations' },
@@ -102,15 +110,21 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },
   { id: 'investments', label: 'Investments & Doctors', category: 'Operations' },
   { id: 'cashbook', label: 'Cash Book Ledger', category: 'Operations' },
+  { id: 'payment_out', label: 'Payment Out (Cash / Bank)', category: 'Operations' },
+  { id: 'banks', label: 'Banks & Ledgers', category: 'Operations' },
+  { id: 'claims', label: 'Customer Claims (Discount)', category: 'Operations' },
+  { id: 'claim_settlements', label: 'Claim Settlement (Adjust / Stock)', category: 'Operations' },
+  { id: 'sales_offers', label: 'Sales Offers & Approvals', category: 'Operations' },
+  { id: 'expiry_offers', label: 'Expiry / Batch Offers', category: 'Operations' },
   { id: 'profit', label: 'Profit & Loss (Bonus Net Cost)', category: 'Operations' },
   { id: 'items', label: 'Item List (Code/TP/Cost/%)', category: 'Operations' },
   { id: 'sales', label: 'Sales & Invoices (Admin Only)', category: 'Operations' },
-  { id: 'tax_register', label: 'Tax Register (WHT 0.55% / 2.5%)', category: 'Reports' },
+  { id: 'tax_register', label: 'Tax Register (WHT 0.5% / 2.5%)', category: 'Reports' },
   { id: 'booker', label: 'MR Targets & 9 AM / 5 PM CP', category: 'Operations' },
   { id: 'mr_sales', label: 'MR Sales (Area / Party / Date)', category: 'Operations' },
   { id: 'tracking', label: 'Live Field Map & Attendance Sheet', category: 'Operations' },
   { id: 'inventory', label: 'Inventory & SKU Catalog', category: 'Operations' },
-  { id: 'procurement', label: 'Procurement & Vendors', category: 'Operations' },
+  { id: 'procurement', label: 'Procurement & Companies', category: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', category: 'Operations' },
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
@@ -274,6 +288,7 @@ export interface Product {
   costPrice: number;
   unitPrice: number;
   mrp?: number;
+  distributionPct?: number;
   stockQty: number;
   reorderLevel: number;
   warehouseLocation?: string;
@@ -370,14 +385,29 @@ export interface PurchaseOrder {
   id: string;
   orgId: typeof ORG_ID;
   poNumber: string;
+  grnNumber?: string;
+  grnYear?: number;
+  grnSequence?: number;
+  companyInvoiceNo?: string;
+  companyInvoiceDate?: string;
   vendorId: string;
   vendorName: string;
   status: PurchaseOrderStatus;
   orderDate: string;
   expectedDate: string;
+  subtotal?: number;
+  discountTotal?: number;
+  salesTaxRate?: number;
+  salesTaxAmount?: number;
+  wht236gRate?: number;
+  wht236gAmount?: number;
+  totalCartons?: number;
+  cartonAdjustmentTotal?: number;
+  cartonAdjustmentReason?: string;
   totalAmount: number;
   itemCount: number;
   notes?: string;
+  remarks?: string;
   accountOn?: AccountOnMode;
   settlementPartyId?: string;
   settlementPartyCode?: string;
@@ -395,6 +425,14 @@ export interface PurchaseOrderItem {
   productName: string;
   batchNo?: string;
   expiryDate?: string;
+  unitsPerCarton?: number;
+  cartons?: number;
+  looseUnits?: number;
+  cartonAdjustment?: number;
+  adjustedQty?: number;
+  bonusQty?: number;
+  discountPct?: number;
+  discountAmount?: number;
   quantity: number;
   unitCost: number;
   mrp?: number;
@@ -582,6 +620,24 @@ export type CashBookCategory =
   | 'Staff Advance'
   | 'Other';
 
+export type PaymentMethod = 'cash' | 'bank';
+
+export interface BankAccount {
+  id: string;
+  orgId: typeof ORG_ID;
+  bankName: string;
+  accountTitle: string;
+  accountNumber: string;
+  branchName?: string;
+  iban?: string;
+  openingBalance: number;
+  status: 'active' | 'inactive';
+  notes?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface CashBookEntry {
   id: string;
   orgId: typeof ORG_ID;
@@ -591,6 +647,10 @@ export interface CashBookEntry {
   partyName: string;
   company?: string;
   amount: number;
+  paymentMethod?: PaymentMethod;
+  bankId?: string;
+  bankName?: string;
+  chequeOrRefNo?: string;
   linkedInvestmentId?: string;
   linkedInvoiceId?: string;
   accountOn?: AccountOnMode;
@@ -1106,3 +1166,151 @@ export interface ErpCounter {
   updatedBy: string;
   updatedAt?: unknown;
 }
+
+export type ClaimType =
+  | 'discount_claim'
+  | 'special_rate_diff'
+  | 'scheme_promo'
+  | 'expiry_return'
+  | 'bonus_claim'
+  | 'other';
+
+export type ClaimStatus =
+  | 'pending'
+  | 'sent_to_company'
+  | 'partial'
+  | 'settled'
+  | 'rejected';
+
+export type ClaimSettlementType =
+  | 'cash_refund'
+  | 'bank_refund'
+  | 'credit_note'
+  | 'replacement_stock';
+
+export interface CustomerClaim {
+  id: string;
+  orgId: typeof ORG_ID;
+  claimNumber: string;
+  claimDate: string;
+  expectedSettleDate: string;
+  waitingDays: number;
+  customerId?: string;
+  customerCode?: string;
+  customerName: string;
+  company: string;
+  claimType: ClaimType;
+  linkedInvoiceNo?: string;
+  partyRefNo?: string;
+  salesmanName?: string;
+  itemCode?: string;
+  itemName?: string;
+  qty?: number;
+  rate?: number;
+  discountPct?: number;
+  claimAmount: number;
+  settledAmount: number;
+  remainingAmount: number;
+  status: ClaimStatus;
+  companyRefNo?: string;
+  sentToCompanyDate?: string;
+  lastSettledDate?: string;
+  remarks?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ClaimSettlement {
+  id: string;
+  orgId: typeof ORG_ID;
+  settlementNumber: string;
+  claimId: string;
+  claimNumber: string;
+  customerName: string;
+  company: string;
+  vendorId?: string;
+  vendorName?: string;
+  settlementDate: string;
+  settlementType: ClaimSettlementType;
+  amount: number;
+  refNo?: string;
+  bankId?: string;
+  bankName?: string;
+  cashBookEntryId?: string;
+  productId?: string;
+  productCode?: string;
+  productName?: string;
+  batchCode?: string;
+  expiryDate?: string;
+  stockQty?: number;
+  stockUnitRate?: number;
+  stockBatchId?: string;
+  remarks?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type SalesOfferType =
+  | 'trade_offer'
+  | 'discount_approval'
+  | 'bonus_approval'
+  | 'special_rate';
+
+export type SalesOfferStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export type SalesOfferScope = 'general' | 'expiry_batch';
+
+export interface SalesOffer {
+  id: string;
+  orgId: typeof ORG_ID;
+  offerNumber: string;
+  title: string;
+  offerType: SalesOfferType;
+  offerScope?: SalesOfferScope;
+  status: SalesOfferStatus;
+  company: string;
+  customerId?: string;
+  customerCode?: string;
+  customerName?: string;
+  customerIds?: string[];
+  customerNames?: string[];
+  productId?: string;
+  productCode?: string;
+  productName?: string;
+  productIds?: string[];
+  productCodes?: string[];
+  productNames?: string[];
+  targetExpiries?: string[];
+  targetBatches?: string[];
+  companyMailRef?: string;
+  validFrom: string;
+  validTo?: string;
+  minQty: number;
+  bonusQty: number;
+  discountPct: number;
+  flatDiscountAmount: number;
+  specialRate?: number;
+  maxQtyPerDay?: number;
+  maxQtyPerMonth?: number;
+  maxQtyTotal?: number;
+  usedQtyTotal?: number;
+  usedQtyMonthKey?: string;
+  usedQtyThisMonth?: number;
+  usedQtyDayKey?: string;
+  usedQtyToday?: number;
+  maxUsageCount?: number;
+  usedCount: number;
+  salesmanName?: string;
+  remarks?: string;
+  approvedBy?: string;
+  approvedByName?: string;
+  decisionDate?: string;
+  decisionNote?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
