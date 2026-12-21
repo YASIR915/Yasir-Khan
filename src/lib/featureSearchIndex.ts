@@ -73,7 +73,7 @@ const MODULE_RICH_META: Record<
     ],
   },
   tax_register: {
-    subtitle: 'Auto-accumulated WHT tax ledger (0.55% NTN saved / 2.5% No NTN) & Excel/PDF reports',
+    subtitle: 'Auto-accumulated WHT tax ledger (0.5% NTN saved / 2.5% No NTN) & Excel/PDF reports',
     keywords: [
       'tax',
       'tax register',
@@ -83,7 +83,7 @@ const MODULE_RICH_META: Record<
       'ntn',
       'filer',
       'non filer',
-      '0.55',
+      '0.5',
       '2.5',
       'tax report',
       't2',
@@ -272,7 +272,7 @@ const MODULE_RICH_META: Record<
     keywords: ['cash book', 'cashbook', 'roznamcha', 'cash in', 'cash out', 'bank book', 'a2'],
   },
   payment_out: {
-    subtitle: 'Dedicated outgoing payments only (Cash / Bank Transfer / Cheque) for vendors & expenses',
+    subtitle: 'Dedicated outgoing payments only (Cash / Bank Transfer / Cheque) for companies & expenses',
     keywords: ['payment out', 'cash out', 'supplier payment', 'vendor payment', 'bank payment', 'cheque', 'payout', 'outgoing', 'p2'],
   },
   banks: {
@@ -286,6 +286,14 @@ const MODULE_RICH_META: Record<
   claim_settlements: {
     subtitle: 'Settle pending claims via Credit Note, Cash/Bank refund, or Free Replacement Stock (updates inventory)',
     keywords: ['claim settlement', 'claim adjust', 'company stock', 'replacement stock', 'free stock', 'credit note', 'claim refund', 'k2'],
+  },
+  sales_offers: {
+    subtitle: 'Trade schemes, multi-customer/item offers, Day/Month/Total qty capping & approval queue',
+    keywords: ['sales offer', 'offer', 'offers', 'discount approval', 'bonus approval', 'trade offer', 'scheme', 'special rate', 'capping', 'monthly cap', 'daily cap', 'approval queue', 'ofr', 'o1'],
+  },
+  expiry_offers: {
+    subtitle: 'Company mail offers strictly for selected expiry months (e.g. 04-2027, 05-2027) or batch stock',
+    keywords: ['expiry offer', 'batch offer', 'expiry stock', 'short expiry', '04-2027', '05-2027', 'company mail offer', 'stock bonus', 'batch discount', 'o2'],
   },
   profit: {
     subtitle: 'Profit & Loss calculator including Bonus Net Cost, Doctor % & net margin',
@@ -321,7 +329,7 @@ const MODULE_RICH_META: Record<
     keywords: ['inventory', 'stock', 'warehouse', 'sku', 'batch', 'expiry', 'i2'],
   },
   procurement: {
-    subtitle: 'Purchases, Auto GRN, Company Inv Tracking, WHT 236G, Sales Tax, Carton Adj & Vendor Ledger',
+    subtitle: 'Purchases, Auto GRN, Company Inv Tracking, WHT 236G, Sales Tax, Carton Adj & Company Ledger',
     keywords: ['procurement', 'purchase', 'purchase order', 'grn', 'company invoice', 'wht', '236g', 'sales tax', 'gst', 'carton adjustment', 'remarks', 'vendor', 'supplier', 'vendor ledger', 'supplier ledger', 'payable', 'vendor statement', 'ledger report', 'po', 'p1'],
   },
   finance: {
@@ -577,6 +585,8 @@ export function buildFeatureSearchResults(params: {
       'mod:banks',
       'mod:claims',
       'mod:claim_settlements',
+      'mod:sales_offers',
+      'mod:expiry_offers',
       'mod:procurement',
       'mod:mr_targets',
       'mod:backup',
@@ -751,12 +761,12 @@ export function buildFeatureSearchResults(params: {
           scored.push({
             item: {
               id: `rec:vendor:${v.id}`,
-              title: `Vendor: ${v.company}${v.name && v.name !== v.company ? ` (${v.name})` : ''}`,
-              subtitle: `${v.category || 'Supplier'}${v.phone ? ` · ${v.phone}` : ''} · Open Purchases, Ledger & Payment Out`,
+              title: `Company: ${v.company}${v.name && v.name !== v.company ? ` (${v.name})` : ''}`,
+              subtitle: `${v.category || 'Supplier'}${v.phone ? ` · ${v.phone}` : ''} · Open Purchases, Company Ledger & Payment Out`,
               category: 'Live Records',
               moduleId: targetMod,
-              keywords: [v.company, v.name, 'vendor', 'supplier'],
-              badgeText: v.status === 'active' ? 'Vendor' : 'Inactive',
+              keywords: [v.company, v.name, 'company', 'vendor', 'supplier'],
+              badgeText: v.status === 'active' ? 'Company' : 'Inactive',
             },
             score: v.company.toLowerCase() === q ? 930 : 300,
           });

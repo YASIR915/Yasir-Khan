@@ -18,6 +18,7 @@ import type {
   CustomerClaim,
   Product,
   UserRole,
+  Vendor,
 } from '../../types/erp';
 import { buildBankBalanceMap, formatBankLabel } from '../../lib/bankLedgerEngine';
 import {
@@ -45,6 +46,7 @@ interface ClaimSettlementsViewProps {
   claims: CustomerClaim[];
   settlements: ClaimSettlement[];
   products: Product[];
+  vendors: Vendor[];
   banks: BankAccount[];
   cashBookEntries: CashBookEntry[];
   initialClaimId?: string | null;
@@ -62,6 +64,7 @@ export function ClaimSettlementsView({
   claims,
   settlements,
   products,
+  vendors,
   banks,
   cashBookEntries,
   initialClaimId,
@@ -74,6 +77,8 @@ export function ClaimSettlementsView({
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const [selectedClaimId, setSelectedClaimId] = useState('');
+  const [selectedVendorId, setSelectedVendorId] = useState('');
+  const [receivedCompanyName, setReceivedCompanyName] = useState('');
   const [settlementDate, setSettlementDate] = useState(todayIso);
   const [settlementType, setSettlementType] = useState<ClaimSettlementType>('credit_note');
   const [amount, setAmount] = useState('');
@@ -119,6 +124,45 @@ export function ClaimSettlementsView({
     [products, selectedProductId]
   );
 
+  const companyOptions = useMemo(() => {
+    const list: Array<{ id: string; label: string; isVendor: boolean }> = [];
+    const seen = new Set<string>();
+    for (const v of vendors) {
+      const label = (v.company || v.name || '').trim();
+      if (!label) continue;
+      seen.add(label.toUpperCase());
+      list.push({ id: v.id, label, isVendor: true });
+    }
+    for (const c of companies) {
+      const clean = (c || '').trim();
+      if (!clean || seen.has(clean.toUpperCase())) continue;
+      seen.add(clean.toUpperCase());
+      list.push({ id: `co:${clean}`, label: clean, isVendor: false });
+    }
+    return list.sort((a, b) => a.label.localeCompare(b.label));
+  }, [vendors, companies]);
+
+  const syncCompanyFromClaim = (claim: CustomerClaim) => {
+    const targetUpper = (claim.company || '').trim().toUpperCase();
+    const matchedVendor = vendors.find(
+      (v) =>
+        (v.company || '').trim().toUpperCase() === targetUpper ||
+        (v.name || '').trim().toUpperCase() === targetUpper
+    );
+    if (matchedVendor) {
+      setSelectedVendorId(matchedVendor.id);
+      setReceivedCompanyName(matchedVendor.company || matchedVendor.name);
+      return;
+    }
+    if (claim.company) {
+      setSelectedVendorId(`co:${claim.company}`);
+      setReceivedCompanyName(claim.company);
+    } else {
+      setSelectedVendorId('');
+      setReceivedCompanyName('');
+    }
+  };
+
   // Pre-select claim when jumped from Customer Claims view
   useEffect(() => {
     if (initialClaimId) {
@@ -126,6 +170,7 @@ export function ClaimSettlementsView({
       if (target) {
         setSelectedClaimId(target.id);
         setAmount(String(target.remainingAmount));
+        syncCompanyFromClaim(target);
       }
       onClearInitialClaim?.();
     }
@@ -152,9 +197,15 @@ export function ClaimSettlementsView({
     const q = searchTerm.trim().toLowerCase();
     return settlements.filter((s) => {
       if (typeFilter !== 'ALL' && s.settlementType !== typeFilter) return false;
-      if (companyFilter !== 'ALL' && s.company.toUpperCase() !== companyFilter) return false;
+      if (
+        companyFilter !== 'ALL' &&
+        (s.company || '').toUpperCase() !== companyFilter &&
+        (s.vendorName || '').toUpperCase() !== companyFilter
+      ) {
+        return false;
+      }
       if (q) {
-        const hay = `${s.settlementNumber} ${s.claimNumber} ${s.customerName} ${s.company} ${s.refNo || ''} ${s.productName || ''} ${s.batchCode || ''} ${s.bankName || ''} ${s.remarks || ''}`.toLowerCase();
+        const hay = `${s.settlementNumber} ${s.claimNumber} ${s.customerName} ${s.vendorName || ''} ${s.company} ${s.refNo || ''} ${s.productName || ''} ${s.batchCode || ''} ${s.bankName || ''} ${s.remarks || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -164,8 +215,11 @@ export function ClaimSettlementsView({
   const handleSelectClaim = (claimId: string) => {
     setSelectedClaimId(claimId);
     const c = pendingClaims.find((x) => x.id === claimId);
-    if (c && settlementType !== 'replacement_stock') {
-      setAmount(String(c.remainingAmount));
+    if (c) {
+      if (settlementType !== 'replacement_stock') {
+        setAmount(String(c.remainingAmount));
+      }
+      syncCompanyFromClaim(c);
     }
     setFeedback(null);
   };
@@ -186,6 +240,11 @@ export function ClaimSettlementsView({
     setFeedback(null);
     if (!selectedClaim) {
       setFeedback({ kind: 'error', text: 'Please select a pending claim to settle.' });
+      return;
+    }
+    const effectiveCompanyName = receivedCompanyName.trim();
+    if (!effectiveCompanyName) {
+      setFeedback({ kind: 'error', text: 'Please select the Company from whom the claim was received.' });
       return;
     }
     const amt = Number(amount);
@@ -214,10 +273,14 @@ export function ClaimSettlementsView({
       return;
     }
 
+    const realVendorId = selectedVendorId && !selectedVendorId.startsWith('co:') ? selectedVendorId : undefined;
+
     setSaving(true);
     try {
       const res = await recordClaimSettlement(actor, {
         claim: selectedClaim,
+        vendorId: realVendorId,
+        vendorName: effectiveCompanyName,
         settlementDate,
         settlementType,
         amount: amt,
@@ -244,7 +307,11 @@ export function ClaimSettlementsView({
       setStockQty('');
       setStockUnitRate('');
       setRemarks('');
-      if (res.nextStatus === 'settled') setSelectedClaimId('');
+      if (res.nextStatus === 'settled') {
+        setSelectedClaimId('');
+        setSelectedVendorId('');
+        setReceivedCompanyName('');
+      }
 
       const effectNote =
         settlementType === 'replacement_stock'
@@ -257,7 +324,7 @@ export function ClaimSettlementsView({
 
       setFeedback({
         kind: 'success',
-        text: `Settlement ${res.settlementNumber} posted on ${selectedClaim.claimNumber} (${formatMoney(amt, currency)}). ${effectNote}`,
+        text: `Settlement ${res.settlementNumber} from ${effectiveCompanyName} posted on ${selectedClaim.claimNumber} (${formatMoney(amt, currency)}). ${effectNote}`,
       });
       await onReload();
     } catch (err) {
@@ -276,7 +343,7 @@ export function ClaimSettlementsView({
       'Date',
       'Claim #',
       'Party',
-      'Company',
+      'Received From Company',
       'Mode',
       'Ref / Bank / Stock',
       'Amount (PKR)',
@@ -294,7 +361,7 @@ export function ClaimSettlementsView({
         s.settlementDate,
         s.claimNumber,
         s.customerName,
-        s.company,
+        s.vendorName || s.company,
         SETTLEMENT_TYPE_LABELS[s.settlementType],
         detail,
         Math.round(s.amount),
@@ -443,6 +510,33 @@ export function ClaimSettlementsView({
                   </div>
                 </div>
               )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Received From Company *
+                </label>
+                <select
+                  value={selectedVendorId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedVendorId(val);
+                    const opt = companyOptions.find((o) => o.id === val);
+                    setReceivedCompanyName(opt ? opt.label : '');
+                  }}
+                  required
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="">— Select Company (Claim Received From) —</option>
+                  {companyOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Jis company se claim receive / adjust ho raha hai uska naam zaroori hai.
+                </p>
+              </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -763,8 +857,11 @@ export function ClaimSettlementsView({
                         <div className="text-[11px] text-slate-500">{s.settlementDate}</div>
                       </td>
                       <td className="py-2.5 px-3">
-                        <div className="font-mono text-[11px] font-medium text-slate-700">
-                          {s.claimNumber} · {s.company}
+                        <div className="font-mono text-[11px] font-semibold text-blue-800">
+                          From: {s.vendorName || s.company}
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-500">
+                          {s.claimNumber}
                         </div>
                         <div className="font-medium text-slate-900">{s.customerName}</div>
                         {s.remarks && (

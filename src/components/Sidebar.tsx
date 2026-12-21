@@ -39,6 +39,8 @@ import {
   RefreshCw,
   ArrowUpRight,
   Building2,
+  BadgePercent,
+  CalendarClock,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -99,6 +101,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'procurement', label: 'Purchases & GRN', icon: Truck, group: 'Operations' },
   { id: 'claims', label: 'Customer Claims', icon: FileCheck2, group: 'Operations' },
   { id: 'claim_settlements', label: 'Claim Settlement / Stock', icon: PackageCheck, group: 'Operations' },
+  { id: 'sales_offers', label: 'Offers & Approvals', icon: BadgePercent, group: 'Operations' },
+  { id: 'expiry_offers', label: 'Expiry / Batch Offers', icon: CalendarClock, group: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
   { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
   { id: 'audit', label: 'Audit Trail', icon: ShieldAlert, group: 'Governance' },

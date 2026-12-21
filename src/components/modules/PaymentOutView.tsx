@@ -350,7 +350,7 @@ export function PaymentOutView({
     const rows = filteredOutEntries.map((r) => ({
       Date: r.entryDate,
       Category: r.category,
-      'Payee / Vendor': r.originalPartyName || r.partyName,
+      'Payee / Company': r.originalPartyName || r.partyName,
       'Paid Via': r.paymentMethod === 'bank' ? 'Bank' : 'Cash',
       Bank: r.bankName || '',
       'Cheque / Ref #': r.chequeOrRefNo || '',
@@ -378,7 +378,7 @@ export function PaymentOutView({
     );
     autoTable(doc, {
       startY: 26,
-      head: [['Date', 'Category', 'Payee / Vendor', 'Mode', 'Bank', 'Cheque/Ref #', 'Amount Out', 'Notes']],
+      head: [['Date', 'Category', 'Payee / Company', 'Mode', 'Bank', 'Cheque/Ref #', 'Amount Out', 'Notes']],
       body: filteredOutEntries.map((r) => [
         r.entryDate,
         r.category,
@@ -428,7 +428,7 @@ export function PaymentOutView({
           <div className="mt-1 text-xl font-bold font-mono text-emerald-700 tabular-nums">
             {formatMoney(summary.supplierOut, currency)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">Auto-reflected in Vendor Ledger</div>
+          <div className="mt-1 text-[11px] text-slate-500">Auto-reflected in Company Ledger</div>
         </div>
       </div>
 
@@ -596,10 +596,10 @@ export function PaymentOutView({
                 </select>
               </div>
 
-              {/* Searchable Vendor / Party Picker */}
+              {/* Searchable Company / Party Picker */}
               <div className="relative">
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Search Vendor / Payee *
+                  Search Company / Payee *
                 </label>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -617,13 +617,13 @@ export function PaymentOutView({
                       setSelectedPayeeKind('manual');
                       setShowPartyDropdown(true);
                     }}
-                    placeholder="Type vendor name, contact, or payee..."
+                    placeholder="Type company name, contact, or payee..."
                     className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
                 {selectedVendor && (
                   <div className="mt-1 text-[11px] text-emerald-700 flex items-center justify-between">
-                    <span>Selected Vendor: <strong>{selectedVendor.company}</strong></span>
+                    <span>Selected Company: <strong>{selectedVendor.company}</strong></span>
                     <span className="font-mono font-semibold">
                       Bal: {formatMoney(vendorPayableMap.get(selectedVendor.id) ?? 0, currency)}
                     </span>
@@ -636,7 +636,7 @@ export function PaymentOutView({
                       {payeeMatches.matchedVendors.length > 0 && (
                         <div>
                           <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide bg-slate-50 text-slate-500">
-                            Vendors / Suppliers ({payeeMatches.matchedVendors.length})
+                            Companies / Suppliers ({payeeMatches.matchedVendors.length})
                           </div>
                           {payeeMatches.matchedVendors.map((v) => {
                             const bal = vendorPayableMap.get(v.id) ?? 0;
@@ -825,7 +825,7 @@ export function PaymentOutView({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
                   <th className="py-2.5 px-3">Date</th>
-                  <th className="py-2.5 px-3">Payee / Vendor</th>
+                  <th className="py-2.5 px-3">Payee / Company</th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3">Mode / Bank</th>
                   <th className="py-2.5 px-3">Ref #</th>

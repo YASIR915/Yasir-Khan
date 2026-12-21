@@ -174,23 +174,23 @@ export function VendorLedgerView({
     const wsStmt = XLSX.utils.json_to_sheet([openingRow, ...stmtRows, closingRow]);
     const wsSum = XLSX.utils.json_to_sheet(summaryRows);
     XLSX.utils.book_append_sheet(wb, wsStmt, 'Ledger Statement');
-    XLSX.utils.book_append_sheet(wb, wsSum, 'Vendor Summary');
+    XLSX.utils.book_append_sheet(wb, wsSum, 'Company Summary');
 
-    const safeName = (selectedVendor ? selectedVendor.company : 'All_Vendors')
+    const safeName = (selectedVendor ? selectedVendor.company : 'All_Companies')
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .slice(0, 32);
-    XLSX.writeFile(wb, `Vendor_Ledger_${safeName}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `Company_Ledger_${safeName}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const handleExportPdf = () => {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     doc.setFontSize(15);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${settings.companyName || 'ERP'} — Vendor Ledger Report`, 14, 15);
+    doc.text(`${settings.companyName || 'ERP'} — Company Ledger Report`, 14, 15);
     doc.setFontSize(9);
     doc.setTextColor(71, 85, 105);
     doc.text(
-      `Vendor: ${selectedVendor ? selectedVendor.company : 'All Vendors'}  |  Period: ${periodLabel}  |  Filter: ${
+      `Company: ${selectedVendor ? selectedVendor.company : 'All Companies'}  |  Period: ${periodLabel}  |  Filter: ${
         receivedOnly ? 'Approved / Received Only' : 'All Active POs / GRNs'
       }`,
       14,
@@ -281,10 +281,10 @@ export function VendorLedgerView({
       },
     });
 
-    const safeName = (selectedVendor ? selectedVendor.company : 'All_Vendors')
+    const safeName = (selectedVendor ? selectedVendor.company : 'All_Companies')
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .slice(0, 32);
-    doc.save(`Vendor_Ledger_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`);
+    doc.save(`Company_Ledger_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
   return (
@@ -297,7 +297,7 @@ export function VendorLedgerView({
             onChange={(e) => setSelectedVendorId(e.target.value)}
             className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 min-w-[210px]"
           >
-            <option value="">All Vendors (Payable Summary)</option>
+            <option value="">All Companies (Payable Summary)</option>
             {vendors.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.company}
@@ -390,7 +390,7 @@ export function VendorLedgerView({
             className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>All Vendors</span>
+            <span>All Companies</span>
           </button>
         </div>
       )}
@@ -439,7 +439,7 @@ export function VendorLedgerView({
           </div>
           <div className="mt-1 text-[11px] text-slate-500">
             {ledger.closingBalance > 0
-              ? 'Amount payable to vendor'
+              ? 'Amount payable to company'
               : ledger.closingBalance < 0
               ? 'Advance / credit balance'
               : 'Settled'}
@@ -447,21 +447,21 @@ export function VendorLedgerView({
         </div>
       </div>
 
-      {/* Vendor-Wise Payable Summary Table */}
+      {/* Company-Wise Payable Summary Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
-            Vendor-Wise Payable Summary ({ledger.vendorSummaries.length})
+            Company-Wise Payable Summary ({ledger.vendorSummaries.length})
           </h3>
           {!selectedVendor && ledger.vendorSummaries.length > 0 && (
-            <span className="text-[11px] text-slate-500">Click any vendor row to view full statement</span>
+            <span className="text-[11px] text-slate-500">Click any company row to view full statement</span>
           )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
-                <th className="py-2.5 px-3">Vendor</th>
+                <th className="py-2.5 px-3">Company</th>
                 <th className="py-2.5 px-3 text-right">GRNs</th>
                 <th className="py-2.5 px-3 text-right">Payments</th>
                 <th className="py-2.5 px-3 text-right">Opening</th>
@@ -522,7 +522,7 @@ export function VendorLedgerView({
               {ledger.vendorSummaries.length === 0 && (
                 <tr>
                   <td colSpan={10} className="py-10 text-center text-slate-500">
-                    No vendor ledger activity found for the selected filters.
+                    No company ledger activity found for the selected filters.
                   </td>
                 </tr>
               )}
@@ -530,7 +530,7 @@ export function VendorLedgerView({
             {ledger.vendorSummaries.length > 1 && (
               <tfoot>
                 <tr className="bg-slate-50 border-t border-slate-300 font-semibold text-slate-900">
-                  <td className="py-2.5 px-3">Total ({ledger.vendorSummaries.length} vendors)</td>
+                  <td className="py-2.5 px-3">Total ({ledger.vendorSummaries.length} companies)</td>
                   <td className="py-2.5 px-3 text-right font-mono">{summaryTotals.grnCount}</td>
                   <td className="py-2.5 px-3 text-right font-mono">{summaryTotals.paymentCount}</td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums">

@@ -263,6 +263,8 @@ export async function deleteCustomerClaim(actor: ActorContext, claim: CustomerCl
 
 export interface SettleClaimInput {
   claim: CustomerClaim;
+  vendorId?: string;
+  vendorName: string;
   settlementDate: string;
   settlementType: ClaimSettlementType;
   amount: number;
@@ -284,6 +286,10 @@ export async function recordClaimSettlement(
   input: SettleClaimInput
 ): Promise<{ settlementId: string; settlementNumber: string; nextStatus: ClaimStatus }> {
   const settlementDate = clamp(input.settlementDate, 20) || new Date().toISOString().slice(0, 10);
+  const receivedCompany = clamp(input.vendorName, 140);
+  if (!receivedCompany) {
+    throw new Error('Please select the Company from whom the claim was received.');
+  }
   const amount = roundMoney(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Settlement amount must be greater than zero.');
@@ -367,7 +373,8 @@ export async function recordClaimSettlement(
         claimId: input.claim.id,
         claimNumber: liveClaim.claimNumber,
         customerName: clamp(liveClaim.customerName, 140),
-        company: clamp(liveClaim.company, 60),
+        company: clamp(receivedCompany || liveClaim.company, 60),
+        vendorName: receivedCompany,
         settlementDate,
         settlementType: input.settlementType,
         amount,
@@ -375,6 +382,7 @@ export async function recordClaimSettlement(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (input.vendorId?.trim()) stlPayload.vendorId = clamp(input.vendorId, 128);
       if (input.refNo?.trim()) stlPayload.refNo = clamp(input.refNo, 80);
       if (input.remarks?.trim()) stlPayload.remarks = clamp(input.remarks, 400);
       if (input.settlementType === 'bank_refund' && input.bankId) {
@@ -410,7 +418,7 @@ export async function recordClaimSettlement(
             closingUnits: qty,
             closingBonus: 0,
             date: settlementDate,
-            supplier: clamp(`Claim ${liveClaim.claimNumber} (${liveClaim.company})`, 120),
+            supplier: clamp(`Claim ${liveClaim.claimNumber} (${receivedCompany})`, 120),
             createdBy: actor.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -436,8 +444,8 @@ export async function recordClaimSettlement(
           entryDate: settlementDate,
           type: 'in',
           category: 'Other',
-          partyName: clamp(`${liveClaim.company} (Claim ${liveClaim.claimNumber})`, 140),
-          company: clamp(liveClaim.company, 60),
+          partyName: clamp(`${receivedCompany} (Claim ${liveClaim.claimNumber})`, 140),
+          company: clamp(receivedCompany || liveClaim.company, 60),
           amount,
           paymentMethod: isBank ? 'bank' : 'cash',
           notes: clamp(
@@ -471,7 +479,7 @@ export async function recordClaimSettlement(
       'SETTLE_CLAIM',
       'Claims',
       result.settlementId,
-      `Settled ${result.settlementNumber} on ${input.claim.claimNumber} (${input.settlementType}) — Rs. ${amount} → ${result.nextStatus}`
+      `Settled ${result.settlementNumber} from ${receivedCompany} on ${input.claim.claimNumber} (${input.settlementType}) — Rs. ${amount} → ${result.nextStatus}`
     );
     return result;
   } catch (error) {

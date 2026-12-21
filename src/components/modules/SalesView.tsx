@@ -1998,7 +1998,7 @@ export function SalesView({
                   <input maxLength={40} value={custForm.ntn} onChange={(e) => setCustForm({ ...custForm, ntn: e.target.value })} placeholder="7944576" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                   <div className="text-[10px] text-slate-500 mt-1">
                     {resolveWhtRateForParty(custForm.ntn).hasNtn
-                      ? 'Auto WHT on invoice: 0.55% (NTN Saved)'
+                      ? 'Auto WHT on invoice: 0.5% (NTN Saved)'
                       : 'Blank NTN → Auto WHT on invoice: 2.50%'}
                   </div>
                 </div>

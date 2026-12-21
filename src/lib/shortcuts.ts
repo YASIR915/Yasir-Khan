@@ -38,6 +38,8 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   banks: 'B2',
   claims: 'K1',
   claim_settlements: 'K2',
+  sales_offers: 'O1',
+  expiry_offers: 'O2',
   finance: 'E1',
   profit: 'L1',
   investments: 'V1',

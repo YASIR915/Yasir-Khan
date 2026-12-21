@@ -539,6 +539,7 @@ export type OfflineOutboxAction =
         costPrice: number;
         unitPrice: number;
         mrp: number;
+        distributionPct?: number;
         stockQty: number;
         reorderLevel: number;
         warehouseLocation?: string;
@@ -692,6 +693,7 @@ export type OfflineOutboxAction =
           cartonAdjustment?: number;
           adjustedQty?: number;
           bonusQty?: number;
+          discountPct?: number;
           discountAmount?: number;
           quantity: number;
           unitCost: number;

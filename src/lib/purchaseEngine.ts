@@ -144,6 +144,19 @@ export function findDuplicateCompanyInvoice<T extends CompanyInvoiceCandidate>(
   return null;
 }
 
+export function discountPctToAmount(grossAmount: number, discountPct: number): number {
+  const gross = Math.max(0, Number(grossAmount) || 0);
+  const pct = clampPct(discountPct);
+  return round2((gross * pct) / 100);
+}
+
+export function discountAmountToPct(grossAmount: number, discountAmount: number): number {
+  const gross = Math.max(0, Number(grossAmount) || 0);
+  if (gross <= 0) return 0;
+  const amt = Math.max(0, Math.min(gross, Number(discountAmount) || 0));
+  return clampPct((amt / gross) * 100);
+}
+
 export interface PurchaseLineInput {
   unitsPerCarton?: number;
   cartons?: number;
@@ -151,6 +164,7 @@ export interface PurchaseLineInput {
   cartonAdjustment?: number;
   bonusQty?: number;
   unitCost: number;
+  discountPct?: number;
   discountAmount?: number;
   quantity?: number;
 }
@@ -166,6 +180,7 @@ export interface ComputedPurchaseLine {
   bonusQty: number;
   unitCost: number;
   grossAmount: number;
+  discountPct: number;
   discountAmount: number;
   lineTotal: number;
 }
@@ -190,7 +205,12 @@ export function computePurchaseLine(input: PurchaseLineInput): ComputedPurchaseL
   const bonusQty = Math.max(0, Number(input.bonusQty) || 0);
   const unitCost = Math.max(0, Number(input.unitCost) || 0);
   const grossAmount = round2(effectiveQty * unitCost);
-  const discountAmount = round2(Math.max(0, Math.min(grossAmount, Number(input.discountAmount) || 0)));
+
+  const hasPct = input.discountPct !== undefined && Number(input.discountPct) > 0;
+  const discountPct = hasPct ? clampPct(input.discountPct) : 0;
+  const discountAmount = hasPct
+    ? discountPctToAmount(grossAmount, discountPct)
+    : round2(Math.max(0, Math.min(grossAmount, Number(input.discountAmount) || 0)));
   const lineTotal = round2(Math.max(0, grossAmount - discountAmount));
 
   return {
@@ -204,6 +224,7 @@ export function computePurchaseLine(input: PurchaseLineInput): ComputedPurchaseL
     bonusQty,
     unitCost,
     grossAmount,
+    discountPct,
     discountAmount,
     lineTotal,
   };

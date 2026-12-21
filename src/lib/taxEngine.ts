@@ -1,6 +1,6 @@
 import type { AccountOnMode } from '../types/erp.ts';
 
-export const NTN_SAVED_WHT_RATE = 0.55;
+export const NTN_SAVED_WHT_RATE = 0.5;
 export const NO_NTN_WHT_RATE = 2.5;
 
 export type TaxFilerFilter = 'all' | 'filer' | 'non_filer';
@@ -144,8 +144,8 @@ export function resolveWhtRateForParty(ntn?: string | null): PartyWhtResolution 
       hasNtn: true,
       ntn: cleaned,
       whtRate: NTN_SAVED_WHT_RATE,
-      statusLabel: `NTN Saved (${cleaned}) → 0.55%`,
-      shortLabel: 'NTN Saved (0.55%)',
+      statusLabel: `NTN Saved (${cleaned}) → 0.5%`,
+      shortLabel: 'NTN Saved (0.5%)',
     };
   }
   return {
@@ -253,7 +253,7 @@ export function buildTaxRegisterRows(
       originalPartyName: inv.customerName,
       ntn: effectiveNtn,
       hasNtn,
-      filerLabel: hasNtn ? 'NTN Saved (0.55%)' : 'No NTN (2.5%)',
+      filerLabel: hasNtn ? 'NTN Saved (0.5%)' : 'No NTN (2.5%)',
       salesmanId: inv.salesmanId || '',
       salesmanCode: inv.salesmanCode || '',
       salesmanName: inv.salesmanName || '',

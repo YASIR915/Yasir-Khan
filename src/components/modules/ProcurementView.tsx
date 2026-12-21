@@ -44,6 +44,7 @@ import {
   computePurchaseTotals,
   DEFAULT_SALES_TAX_RATE,
   DEFAULT_WHT_236G_RATE,
+  discountAmountToPct,
   findDuplicateCompanyInvoice,
   previewNextGrnNumber,
   SALES_TAX_PRESETS,
@@ -86,7 +87,10 @@ interface DraftPoLine {
   looseUnits: number;
   cartonAdjustment: number;
   bonusQty: number;
+  discountPct: number;
   discountAmount: number;
+  discountMode: 'pct' | 'amt';
+  fixedDistPct?: number;
   unitCost: number;
 }
 
@@ -298,6 +302,7 @@ export function ProcurementView({
           looseUnits: li.looseUnits,
           cartonAdjustment: li.cartonAdjustment,
           bonusQty: li.bonusQty,
+          discountPct: li.discountMode === 'pct' ? li.discountPct : undefined,
           discountAmount: li.discountAmount,
           unitCost: li.unitCost,
         })
@@ -327,20 +332,29 @@ export function ProcurementView({
     }
   };
 
-  const makeBlankLine = (p: Product): DraftPoLine => ({
-    productId: p.id,
-    batchNo: '',
-    expiryDate: '',
-    mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
-    tp: p.unitPrice || 0,
-    unitsPerCarton: 12,
-    cartons: 1,
-    looseUnits: 0,
-    cartonAdjustment: 0,
-    bonusQty: 0,
-    discountAmount: 0,
-    unitCost: p.costPrice,
-  });
+  const makeBlankLine = (p: Product): DraftPoLine => {
+    const fixedPct =
+      p.distributionPct !== undefined && Number(p.distributionPct) > 0
+        ? Math.max(0, Math.min(100, Number(p.distributionPct)))
+        : 0;
+    return {
+      productId: p.id,
+      batchNo: '',
+      expiryDate: '',
+      mrp: p.mrp && p.mrp > 0 ? p.mrp : calcMrpFromTp(p.unitPrice),
+      tp: p.unitPrice || 0,
+      unitsPerCarton: 12,
+      cartons: 1,
+      looseUnits: 0,
+      cartonAdjustment: 0,
+      bonusQty: 0,
+      discountPct: fixedPct,
+      discountAmount: 0,
+      discountMode: fixedPct > 0 ? 'pct' : 'amt',
+      fixedDistPct: fixedPct > 0 ? fixedPct : undefined,
+      unitCost: p.costPrice,
+    };
+  };
 
   const openNewPoModal = () => {
     setErrorMsg(null);
@@ -368,7 +382,7 @@ export function ProcurementView({
     e.preventDefault();
     const vendor = vendors.find((v) => v.id === vendorId);
     if (!vendor) {
-      setErrorMsg('Please select a vendor first.');
+      setErrorMsg('Please select a company first.');
       return;
     }
     const chosenSettlement =
@@ -396,6 +410,10 @@ export function ProcurementView({
           looseUnits: calc.looseUnits,
           cartonAdjustment: calc.cartonAdjustment,
           bonusQty: calc.bonusQty,
+          discountPct:
+            li.discountMode === 'pct'
+              ? calc.discountPct
+              : discountAmountToPct(calc.grossAmount, calc.discountAmount),
           discountAmount: calc.discountAmount,
           quantity: calc.effectiveQty,
           unitCost: calc.unitCost,
@@ -594,7 +612,7 @@ export function ProcurementView({
       62
     );
     doc.text(
-      `Vendor: ${po.vendorName}   |   Company Inv #: ${po.companyInvoiceNo || '—'} (${po.companyInvoiceDate || '—'})`,
+      `Company: ${po.vendorName}   |   Company Inv #: ${po.companyInvoiceNo || '—'} (${po.companyInvoiceDate || '—'})`,
       40,
       78
     );
@@ -603,7 +621,7 @@ export function ProcurementView({
     }
     autoTable(doc, {
       startY: po.remarks || po.notes ? 110 : 96,
-      head: [['SKU / Product', 'Batch', 'Exp', 'MRP', 'TP', 'Pack', 'Ctn', 'Loose', 'Ctn Adj', 'Bonus', 'Eff. Qty', 'Cost', 'Line Total']],
+      head: [['SKU / Product', 'Batch', 'Exp', 'MRP', 'TP', 'Pack', 'Ctn', 'Loose', 'Ctn Adj', 'Bonus', 'Eff. Qty', 'Cost', 'Disc %', 'Disc', 'Line Total']],
       body: lines.map((it) => [
         `${it.sku} - ${it.productName}`,
         it.batchNo || '—',
@@ -617,6 +635,8 @@ export function ProcurementView({
         String(it.bonusQty ?? 0),
         String(it.quantity),
         it.unitCost.toFixed(2),
+        it.discountPct ? `${it.discountPct}%` : '—',
+        it.discountAmount ? it.discountAmount.toFixed(2) : '0.00',
         it.lineTotal.toFixed(2),
       ]),
       styles: { fontSize: 8 },
@@ -644,7 +664,7 @@ export function ProcurementView({
       'GRN #': po.grnNumber || '—',
       'PO #': po.poNumber,
       Date: po.orderDate,
-      Vendor: po.vendorName,
+      Company: po.vendorName,
       'Company Inv #': po.companyInvoiceNo || '',
       'Company Inv Date': po.companyInvoiceDate || '',
       Status: PO_STATUS_META[po.status].label,
@@ -660,7 +680,7 @@ export function ProcurementView({
       Remarks: po.remarks || po.notes || '',
     }));
     const vendorRows = filteredTaxSummary.byVendor.map((v) => ({
-      Vendor: v.vendorName,
+      Company: v.vendorName,
       'GRN Count': v.count,
       Cartons: v.totalCartons,
       'Carton Adj': v.cartonAdjustmentTotal,
@@ -671,7 +691,7 @@ export function ProcurementView({
     }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Purchase Tax Ledger');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(vendorRows), 'Vendor Summary');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(vendorRows), 'Company Summary');
     XLSX.writeFile(wb, `Purchase_GRN_Tax_236G_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
@@ -687,7 +707,7 @@ export function ProcurementView({
     );
     autoTable(doc, {
       startY: 72,
-      head: [['GRN #', 'Date', 'Vendor', 'Comp Inv #', 'Ctn / Adj', 'Subtotal', 'ST %', 'Sales Tax', '236G %', 'WHT 236G', 'Total', 'Remarks']],
+      head: [['GRN #', 'Date', 'Company', 'Comp Inv #', 'Ctn / Adj', 'Subtotal', 'ST %', 'Sales Tax', '236G %', 'WHT 236G', 'Total', 'Remarks']],
       body: filteredTaxPOs.map((po) => [
         po.grnNumber || po.poNumber,
         po.orderDate,
@@ -851,7 +871,7 @@ export function ProcurementView({
               tab === 'vendor_ledger' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Vendor Ledger
+            Company Ledger
           </button>
           <button
             type="button"
@@ -860,7 +880,7 @@ export function ProcurementView({
               tab === 'vendors' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Vendors ({vendors.length})
+            Companies ({vendors.length})
           </button>
         </div>
 
@@ -922,7 +942,7 @@ export function ProcurementView({
               className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>Add Vendor</span>
+              <span>Add Company</span>
             </button>
           )}
         </div>
@@ -945,7 +965,7 @@ export function ProcurementView({
               type="text"
               value={originalPartyFilter}
               onChange={(e) => setOriginalPartyFilter(e.target.value)}
-              placeholder="Filter Original Vendor..."
+              placeholder="Filter Original Company..."
               className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg w-48"
             />
             <input
@@ -981,7 +1001,7 @@ export function ProcurementView({
               onChange={(e) => setTaxVendorFilter(e.target.value)}
               className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
             >
-              <option value="">All Vendors</option>
+              <option value="">All Companies</option>
               {vendors.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.company}
@@ -1024,7 +1044,7 @@ export function ProcurementView({
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">GRN # / PO #</th>
                   <th className="py-3 px-4">Company Inv #</th>
-                  <th className="py-3 px-4">Vendor</th>
+                  <th className="py-3 px-4">Company</th>
                   <th className="py-3 px-4">Date</th>
                   <th className="py-3 px-4 text-right">Ctn / Adj</th>
                   <th className="py-3 px-4 text-right">Sales Tax</th>
@@ -1198,7 +1218,7 @@ export function ProcurementView({
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
                 <Receipt className="w-4 h-4 text-emerald-700" />
-                Vendor-Wise Purchase Tax Summary (Sales Tax &amp; WHT u/s 236G)
+                Company-Wise Purchase Tax Summary (Sales Tax &amp; WHT u/s 236G)
               </h3>
               <span className="text-xs font-mono text-slate-500">
                 Total: ST {formatMoney(filteredTaxSummary.totalSalesTax, currency)} · 236G{' '}
@@ -1209,7 +1229,7 @@ export function ProcurementView({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
-                    <th className="py-2.5 px-4">Vendor</th>
+                    <th className="py-2.5 px-4">Company</th>
                     <th className="py-2.5 px-4 text-right">GRNs</th>
                     <th className="py-2.5 px-4 text-right">Cartons</th>
                     <th className="py-2.5 px-4 text-right">Ctn Adj</th>
@@ -1274,7 +1294,7 @@ export function ProcurementView({
                   <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
                     <th className="py-2.5 px-3">GRN #</th>
                     <th className="py-2.5 px-3">Date</th>
-                    <th className="py-2.5 px-3">Vendor</th>
+                    <th className="py-2.5 px-3">Company</th>
                     <th className="py-2.5 px-3">Company Inv #</th>
                     <th className="py-2.5 px-3 text-right">Subtotal</th>
                     <th className="py-2.5 px-3 text-right">Sales Tax</th>
@@ -1403,7 +1423,7 @@ export function ProcurementView({
                 {filteredVendors.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-12 text-center text-sm text-slate-500">
-                      No vendors found.
+                      No companies found.
                     </td>
                   </tr>
                 )}
@@ -1442,7 +1462,7 @@ export function ProcurementView({
               {/* Vendor, Status, Dates, Company Invoice Tracking */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Vendor / Company *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Company *</label>
                   <select
                     required
                     value={vendorId}
@@ -1606,7 +1626,7 @@ export function ProcurementView({
                 </div>
 
                 <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                  <table className="w-full text-left border-collapse text-[11px] min-w-[1060px]">
+                  <table className="w-full text-left border-collapse text-[11px] min-w-[1150px]">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                         <th className="py-2 px-2 w-[190px]">Product</th>
@@ -1621,7 +1641,8 @@ export function ProcurementView({
                         <th className="py-2 px-1.5 w-[56px] text-right">Bonus</th>
                         <th className="py-2 px-1.5 w-[58px] text-right">Eff. Qty</th>
                         <th className="py-2 px-1.5 w-[72px] text-right">Cost</th>
-                        <th className="py-2 px-1.5 w-[64px] text-right">Disc</th>
+                        <th className="py-2 px-1.5 w-[68px] text-right text-blue-800">Disc %</th>
+                        <th className="py-2 px-1.5 w-[68px] text-right">Disc PKR</th>
                         <th className="py-2 px-2 w-[82px] text-right">Line Total</th>
                         <th className="py-2 px-1 w-[28px]"></th>
                       </tr>
@@ -1643,12 +1664,20 @@ export function ProcurementView({
                                       ? prod.mrp
                                       : calcMrpFromTp(prod.unitPrice)
                                     : li.mrp;
+                                  const nextFixedDist =
+                                    prod?.distributionPct !== undefined && Number(prod.distributionPct) > 0
+                                      ? Math.max(0, Math.min(100, Number(prod.distributionPct)))
+                                      : 0;
                                   copy[idx] = {
                                     ...copy[idx],
                                     productId: e.target.value,
                                     mrp: nextMrp,
                                     tp: nextTp,
                                     unitCost: prod ? prod.costPrice : li.unitCost,
+                                    discountPct: nextFixedDist,
+                                    discountAmount: 0,
+                                    discountMode: nextFixedDist > 0 ? 'pct' : 'amt',
+                                    fixedDistPct: nextFixedDist > 0 ? nextFixedDist : undefined,
                                   };
                                   setItems(copy);
                                 }}
@@ -1815,11 +1844,57 @@ export function ProcurementView({
                               <input
                                 type="number"
                                 min={0}
+                                max={100}
                                 step="0.01"
-                                value={li.discountAmount}
+                                value={
+                                  li.discountMode === 'pct'
+                                    ? li.discountPct
+                                    : discountAmountToPct(calc.grossAmount, calc.discountAmount)
+                                }
                                 onChange={(e) => {
+                                  const nextPct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
                                   const copy = [...items];
-                                  copy[idx].discountAmount = Math.max(0, Number(e.target.value) || 0);
+                                  copy[idx] = {
+                                    ...copy[idx],
+                                    discountPct: nextPct,
+                                    discountMode: 'pct',
+                                  };
+                                  setItems(copy);
+                                }}
+                                title={
+                                  li.fixedDistPct
+                                    ? `Auto-filled from item fixed Distribution % (${li.fixedDistPct}%)`
+                                    : 'Discount percentage (0-100%)'
+                                }
+                                className={`w-full px-1.5 py-1.5 font-mono text-right border rounded ${
+                                  li.fixedDistPct && li.discountMode === 'pct'
+                                    ? 'border-blue-400 bg-blue-50/50 text-blue-900 font-semibold'
+                                    : 'border-blue-200 bg-white'
+                                }`}
+                              />
+                              {li.fixedDistPct && li.discountMode === 'pct' && (
+                                <div className="text-[9px] text-blue-700 text-right font-medium leading-tight mt-0.5">
+                                  Fixed
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={
+                                  li.discountMode === 'pct' ? calc.discountAmount : li.discountAmount
+                                }
+                                onChange={(e) => {
+                                  const nextAmt = Math.max(0, Number(e.target.value) || 0);
+                                  const copy = [...items];
+                                  copy[idx] = {
+                                    ...copy[idx],
+                                    discountAmount: nextAmt,
+                                    discountPct: discountAmountToPct(calc.grossAmount, nextAmt),
+                                    discountMode: 'amt',
+                                  };
                                   setItems(copy);
                                 }}
                                 className="w-full px-1.5 py-1.5 font-mono text-right border border-slate-300 rounded"
@@ -2108,6 +2183,7 @@ export function ProcurementView({
                       <th className="py-2.5 px-2 text-right">Bonus</th>
                       <th className="py-2.5 px-2 text-right">Eff. Qty</th>
                       <th className="py-2.5 px-2 text-right">Cost</th>
+                      <th className="py-2.5 px-2 text-right">Disc %</th>
                       <th className="py-2.5 px-3 text-right">Total</th>
                     </tr>
                   </thead>
@@ -2213,6 +2289,13 @@ export function ProcurementView({
                           <td className="py-2 px-2 text-right font-mono">{it.bonusQty ?? 0}</td>
                           <td className="py-2 px-2 text-right font-mono font-semibold">{it.quantity}</td>
                           <td className="py-2 px-2 text-right font-mono">{formatMoney(it.unitCost, currency)}</td>
+                          <td className="py-2 px-2 text-right font-mono text-blue-700">
+                            {it.discountPct && it.discountPct > 0
+                              ? `${it.discountPct}%`
+                              : it.discountAmount && it.discountAmount > 0
+                              ? formatMoney(it.discountAmount, currency)
+                              : '—'}
+                          </td>
                           <td className="py-2 px-3 text-right font-mono font-medium">
                             {formatMoney(it.lineTotal, currency)}
                           </td>
@@ -2221,7 +2304,7 @@ export function ProcurementView({
                     })}
                     {inspectPoItems.length === 0 && (
                       <tr>
-                        <td colSpan={11} className="py-8 text-center text-slate-500">
+                        <td colSpan={12} className="py-8 text-center text-slate-500">
                           No line items found for this purchase order.
                         </td>
                       </tr>
@@ -2275,7 +2358,7 @@ export function ProcurementView({
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
-                {editingVendor ? 'Edit Vendor' : 'Add Vendor'}
+                {editingVendor ? 'Edit Company' : 'Add Company'}
               </h3>
               <button
                 type="button"
@@ -2409,7 +2492,7 @@ export function ProcurementView({
                   disabled={busy}
                   className="px-4 py-2 text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
                 >
-                  {busy ? 'Saving...' : 'Save Vendor'}
+                  {busy ? 'Saving...' : 'Save Company'}
                 </button>
               </div>
             </form>

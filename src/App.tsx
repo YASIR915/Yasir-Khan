@@ -74,8 +74,11 @@ import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
 import { SalesmanView } from './components/modules/SalesmanView';
 import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
+import { SalesOffersView } from './components/modules/SalesOffersView';
+import { ExpiryOffersView } from './components/modules/ExpiryOffersView';
 import { fetchSalesmen } from './lib/salesmanService';
 import { fetchClaims, fetchClaimSettlements } from './lib/claimsService';
+import { fetchSalesOffers } from './lib/salesOffersService';
 import {
   ALL_MODULES_META,
   AttendanceLog,
@@ -104,6 +107,7 @@ import {
   RecoveryVoucher,
   RepLocationPing,
   SalesmanDocument,
+  SalesOffer,
   SalesRep,
   SalesRepTarget,
   StockBatch,
@@ -204,6 +208,8 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   banks: 'Banks & Ledgers',
   claims: 'Customer Discount Claims (20–30 Day Tracker)',
   claim_settlements: 'Claim Settlement (Credit Note / Cash / Stock)',
+  sales_offers: 'Sales Offers & Discount / Bonus Approvals',
+  expiry_offers: 'Expiry & Batch Stock Offers (Company Mail Rules)',
   party_ledger: 'Party Balance Ledger & Under Salesman',
   cash_receipt: 'Cash Receipt — Single Party',
   invoice_receipt: 'Invoice-Wise Cash Receipt',
@@ -213,11 +219,11 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   profit: 'Profit & Loss (Bonus Net Cost & Dr %)',
   items: 'Item List (Code, Name, Comp, MRP, TP, Cost, %)',
   sales: 'Sales & Distribution Invoices (Admin Only)',
-  tax_register: 'Tax Register (WHT 0.55% NTN / 2.5% Non-NTN)',
+  tax_register: 'Tax Register (WHT 0.5% NTN / 2.5% Non-NTN)',
   booker: 'My Targets & 9 AM / 5 PM CP Hazri',
   tracking: 'Live Field Map, Telemetry & Attendance Sheet',
   inventory: 'Inventory & Stock',
-  procurement: 'Procurement & Vendors',
+  procurement: 'Procurement & Companies',
   finance: 'Finance & Expenses',
   team: 'Team & Access Control',
   audit: 'Audit Trail',
@@ -275,6 +281,7 @@ function ErpWorkspace() {
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [claims, setClaims] = useState<CustomerClaim[]>([]);
   const [claimSettlements, setClaimSettlements] = useState<ClaimSettlement[]>([]);
+  const [salesOffers, setSalesOffers] = useState<SalesOffer[]>([]);
   const [pendingSettleClaimId, setPendingSettleClaimId] = useState<string | null>(null);
   const [salesReps, setSalesReps] = useState<SalesRep[]>([]);
   const [salesRepTargets, setSalesRepTargets] = useState<SalesRepTarget[]>([]);
@@ -404,6 +411,7 @@ function ErpWorkspace() {
         setBanks([]);
         setClaims([]);
         setClaimSettlements([]);
+        setSalesOffers([]);
       }
       setSalesReps(ds.salesReps || []);
       setSalesRepTargets(ds.salesRepTargets || []);
@@ -561,6 +569,7 @@ function ErpWorkspace() {
         bankList,
         claimList,
         claimSettlementList,
+        salesOfferList,
       ] = await Promise.all([
         fetchOrgSettings(),
         fetchCustomers(),
@@ -590,11 +599,13 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as BankAccount[]) : fetchBanks().catch(() => [] as BankAccount[]),
         isRestrictedMR ? Promise.resolve([] as CustomerClaim[]) : fetchClaims().catch(() => [] as CustomerClaim[]),
         isRestrictedMR ? Promise.resolve([] as ClaimSettlement[]) : fetchClaimSettlements().catch(() => [] as ClaimSettlement[]),
+        isRestrictedMR ? Promise.resolve([] as SalesOffer[]) : fetchSalesOffers().catch(() => [] as SalesOffer[]),
       ]);
       if (!isRestrictedMR) {
         setBanks(bankList);
         setClaims(claimList);
         setClaimSettlements(claimSettlementList);
+        setSalesOffers(salesOfferList);
       }
       const fullDataset: ErpBackupDataset = {
         settings: cfg,
@@ -1956,12 +1967,50 @@ function ErpWorkspace() {
               claims={claims}
               settlements={claimSettlements}
               products={products}
+              vendors={vendors}
               banks={banks}
               cashBookEntries={cashBookEntries}
               initialClaimId={pendingSettleClaimId}
               onClearInitialClaim={() => setPendingSettleClaimId(null)}
               onReload={loadWorkspaceData}
               onOpenBanks={() => setActiveModule('banks')}
+            />
+          )}
+
+          {activeModule === 'sales_offers' && canAccessModule(effectiveRole, 'sales_offers', customModules) && (
+            <SalesOffersView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              customers={customers}
+              distributionSales={distributionSales}
+              products={products}
+              stockBatches={stockBatches}
+              salesReps={salesReps}
+              salesmen={salesmen}
+              offers={salesOffers}
+              onReload={loadWorkspaceData}
+              onOpenExpiryOffers={() => setActiveModule('expiry_offers')}
+            />
+          )}
+
+          {activeModule === 'expiry_offers' && canAccessModule(effectiveRole, 'expiry_offers', customModules) && (
+            <ExpiryOffersView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              customers={customers}
+              distributionSales={distributionSales}
+              products={products}
+              stockBatches={stockBatches}
+              salesReps={salesReps}
+              salesmen={salesmen}
+              offers={salesOffers}
+              onReload={loadWorkspaceData}
             />
           )}
 

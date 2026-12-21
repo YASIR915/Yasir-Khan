@@ -27,11 +27,11 @@ test('cleanNtnValue and hasValidNtn treat blank and placeholders as missing', ()
   assert.equal(hasValidNtn('42101-1234567-1'), true);
 });
 
-test('resolveWhtRateForParty applies 0.55% when NTN is saved and 2.5% when missing', () => {
+test('resolveWhtRateForParty applies 0.5% when NTN is saved and 2.5% when missing', () => {
   const filer = resolveWhtRateForParty('1234567-8');
   assert.equal(filer.hasNtn, true);
   assert.equal(filer.whtRate, NTN_SAVED_WHT_RATE);
-  assert.equal(filer.whtRate, 0.55);
+  assert.equal(filer.whtRate, 0.5);
   assert.equal(filer.ntn, '1234567-8');
 
   const nonFiler = resolveWhtRateForParty('');
@@ -95,9 +95,9 @@ test('buildTaxRegisterRows and summarizeTaxRegister aggregate filer, non-filer, 
       issueDate: '2026-12-01',
       status: 'issued',
       subtotal: 10000,
-      whtRate: 0.55,
-      whtAmount: 55,
-      totalAmount: 10055,
+      whtRate: 0.5,
+      whtAmount: 50,
+      totalAmount: 10050,
     },
     {
       id: 'i2',
@@ -131,9 +131,9 @@ test('buildTaxRegisterRows and summarizeTaxRegister aggregate filer, non-filer, 
       issueDate: '2026-12-03',
       status: 'issued',
       subtotal: 10000,
-      whtRate: 0.55,
-      whtAmount: 55,
-      totalAmount: 10055,
+      whtRate: 0.5,
+      whtAmount: 50,
+      totalAmount: 10050,
     },
     {
       id: 'i4',
@@ -160,8 +160,8 @@ test('buildTaxRegisterRows and summarizeTaxRegister aggregate filer, non-filer, 
   assert.equal(summary.filerCount, 2);
   assert.equal(summary.nonFilerCount, 1);
   assert.equal(summary.totalTaxableSubtotal, 40000);
-  assert.equal(summary.totalWhtAmount, 610);
-  assert.equal(summary.filerWhtAmount, 110);
+  assert.equal(summary.totalWhtAmount, 600);
+  assert.equal(summary.filerWhtAmount, 100);
   assert.equal(summary.nonFilerWhtAmount, 500);
   assert.equal(summary.partySummary.length, 3);
   assert.equal(summary.partySummary[0].partyName, 'Cash Medicos');

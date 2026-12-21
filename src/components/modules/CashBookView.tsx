@@ -597,7 +597,7 @@ export function CashBookView({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Select Vendor / ERP Party (Optional — Auto-fills Dual Account)
+                  Select Company / ERP Party (Optional — Auto-fills Dual Account)
                 </label>
                 <select
                   value={selectedOriginalPartyId}
@@ -606,10 +606,10 @@ export function CashBookView({
                 >
                   <option value="">-- Manual / Free-Text Party Below --</option>
                   {vendors.length > 0 && (
-                    <optgroup label={`Vendors / Suppliers (${vendors.length})`}>
+                    <optgroup label={`Companies / Suppliers (${vendors.length})`}>
                       {vendors.map((v) => (
                         <option key={v.id} value={v.id}>
-                          [VENDOR] {v.company}
+                          [COMPANY] {v.company}
                           {v.name && v.name !== v.company ? ` — ${v.name}` : ''}
                         </option>
                       ))}

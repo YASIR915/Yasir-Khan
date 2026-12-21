@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   computePurchaseLine,
   computePurchaseTotals,
+  discountAmountToPct,
+  discountPctToAmount,
   findDuplicateCompanyInvoice,
   formatAnnualGrnNumber,
   getGrnCounterDocId,
@@ -129,4 +131,48 @@ test('summarizePurchaseTax aggregates active orders and excludes cancelled recor
   assert.equal(summary.totalCartonAdj, -1);
   assert.equal(summary.byVendor.length, 1);
   assert.equal(summary.byVendor[0].vendorName, 'Lisko Pharma');
+});
+
+test('purchase discountPct auto-calculates discountAmount and clamps 0-100', () => {
+  const line = computePurchaseLine({
+    unitsPerCarton: 12,
+    cartons: 10,
+    looseUnits: 0,
+    unitCost: 100,
+    discountPct: 12.5,
+  });
+
+  assert.equal(line.effectiveQty, 120);
+  assert.equal(line.grossAmount, 12000);
+  assert.equal(line.discountPct, 12.5);
+  assert.equal(line.discountAmount, 1500);
+  assert.equal(line.lineTotal, 10500);
+
+  // Changing carton adjustment recalculates percentage discount automatically
+  const adjusted = computePurchaseLine({
+    unitsPerCarton: 12,
+    cartons: 10,
+    cartonAdjustment: -2,
+    unitCost: 100,
+    discountPct: 12.5,
+  });
+  assert.equal(adjusted.grossAmount, 9600);
+  assert.equal(adjusted.discountAmount, 1200);
+  assert.equal(adjusted.lineTotal, 8400);
+
+  // Clamp over 100%
+  const over = computePurchaseLine({
+    unitsPerCarton: 1,
+    looseUnits: 10,
+    unitCost: 50,
+    discountPct: 150,
+  });
+  assert.equal(over.discountPct, 100);
+  assert.equal(over.discountAmount, 500);
+  assert.equal(over.lineTotal, 0);
+
+  // Helpers round-trip safely
+  assert.equal(discountPctToAmount(2000, 7.5), 150);
+  assert.equal(discountAmountToPct(2000, 150), 7.5);
+  assert.equal(discountAmountToPct(0, 150), 0);
 });

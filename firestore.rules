@@ -177,7 +177,7 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['orgId', 'sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'stockQty', 'reorderLevel', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'distributionPct', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 && data.sku.matches('^[A-Z0-9\\-_]+$')
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
@@ -186,6 +186,7 @@ service cloud.firestore {
         && data.costPrice is number && data.costPrice >= 0
         && data.unitPrice is number && data.unitPrice >= 0
         && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
+        && isOptPct(data, 'distributionPct')
         && data.stockQty is number && data.stockQty >= 0
         && data.reorderLevel is number && data.reorderLevel >= 0
         && (!('warehouseLocation' in data) || (data.warehouseLocation is string && data.warehouseLocation.size() <= 60))
@@ -355,7 +356,7 @@ service cloud.firestore {
 
     function isValidPurchaseOrderItem(data) {
       return data.keys().hasAll(['productId', 'sku', 'productName', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['productId', 'sku', 'productName', 'batchNo', 'expiryDate', 'unitsPerCarton', 'cartons', 'looseUnits', 'cartonAdjustment', 'adjustedQty', 'bonusQty', 'discountAmount', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'sku', 'productName', 'batchNo', 'expiryDate', 'unitsPerCarton', 'cartons', 'looseUnits', 'cartonAdjustment', 'adjustedQty', 'bonusQty', 'discountPct', 'discountAmount', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'createdAt', 'updatedAt'])
         && isValidId(data.productId)
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
@@ -367,6 +368,7 @@ service cloud.firestore {
         && (!('cartonAdjustment' in data) || data.cartonAdjustment is number)
         && (!('adjustedQty' in data) || data.adjustedQty is number)
         && isOptNonNeg(data, 'bonusQty')
+        && isOptPct(data, 'discountPct')
         && isOptNonNeg(data, 'discountAmount')
         && isOptNonNeg(data, 'mrp')
         && isOptNonNeg(data, 'tp')
@@ -594,13 +596,15 @@ service cloud.firestore {
 
     function isValidClaimSettlement(data) {
       return data.keys().hasAll(['orgId', 'settlementNumber', 'claimId', 'claimNumber', 'customerName', 'company', 'settlementDate', 'settlementType', 'amount', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'settlementNumber', 'claimId', 'claimNumber', 'customerName', 'company', 'settlementDate', 'settlementType', 'amount', 'refNo', 'bankId', 'bankName', 'cashBookEntryId', 'productId', 'productCode', 'productName', 'batchCode', 'expiryDate', 'stockQty', 'stockUnitRate', 'stockBatchId', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'settlementNumber', 'claimId', 'claimNumber', 'customerName', 'company', 'vendorId', 'vendorName', 'settlementDate', 'settlementType', 'amount', 'refNo', 'bankId', 'bankName', 'cashBookEntryId', 'productId', 'productCode', 'productName', 'batchCode', 'expiryDate', 'stockQty', 'stockUnitRate', 'stockBatchId', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.settlementNumber is string && data.settlementNumber.size() >= 7 && data.settlementNumber.size() <= 32 && data.settlementNumber.matches('^STL-[0-9]{4}-[0-9]{4,}$')
         && isValidId(data.claimId)
         && data.claimNumber is string && data.claimNumber.size() >= 7 && data.claimNumber.size() <= 32
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && (!('vendorId' in data) || (data.vendorId is string && data.vendorId.size() <= 128))
+        && (!('vendorName' in data) || (data.vendorName is string && data.vendorName.size() <= 140))
         && data.settlementDate is string && data.settlementDate.size() >= 4 && data.settlementDate.size() <= 20
         && data.settlementType in ['cash_refund', 'bank_refund', 'credit_note', 'replacement_stock']
         && data.amount is number && data.amount > 0
@@ -618,6 +622,59 @@ service cloud.firestore {
         && (!('stockBatchId' in data) || (data.stockBatchId is string && data.stockBatchId.size() <= 128))
         && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 400))
         && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesOffer(data) {
+      return data.keys().hasAll(['orgId', 'offerNumber', 'title', 'offerType', 'status', 'company', 'validFrom', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'usedCount', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'offerNumber', 'title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.offerNumber is string && data.offerNumber.size() >= 7 && data.offerNumber.size() <= 32 && data.offerNumber.matches('^OFR-[0-9]{4}-[0-9]{4,}$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.offerType in ['trade_offer', 'discount_approval', 'bonus_approval', 'special_rate']
+        && (!('offerScope' in data) || data.offerScope in ['general', 'expiry_batch'])
+        && data.status in ['pending', 'approved', 'rejected', 'expired']
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && isOptStr(data, 'customerId', 128)
+        && isOptStr(data, 'customerCode', 40)
+        && isOptStr(data, 'customerName', 140)
+        && (!('customerIds' in data) || isStringList(data.customerIds, 150))
+        && (!('customerNames' in data) || isStringList(data.customerNames, 150))
+        && isOptStr(data, 'productId', 128)
+        && isOptStr(data, 'productCode', 40)
+        && isOptStr(data, 'productName', 140)
+        && (!('productIds' in data) || isStringList(data.productIds, 150))
+        && (!('productCodes' in data) || isStringList(data.productCodes, 150))
+        && (!('productNames' in data) || isStringList(data.productNames, 150))
+        && (!('targetExpiries' in data) || isStringList(data.targetExpiries, 30))
+        && (!('targetBatches' in data) || isStringList(data.targetBatches, 40))
+        && isOptStr(data, 'companyMailRef', 120)
+        && data.validFrom is string && data.validFrom.size() >= 4 && data.validFrom.size() <= 20
+        && isOptStr(data, 'validTo', 20)
+        && data.minQty is number && data.minQty >= 1
+        && data.bonusQty is number && data.bonusQty >= 0
+        && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
+        && data.flatDiscountAmount is number && data.flatDiscountAmount >= 0
+        && isOptNonNeg(data, 'specialRate')
+        && isOptNonNeg(data, 'maxQtyPerDay')
+        && isOptNonNeg(data, 'maxQtyPerMonth')
+        && isOptNonNeg(data, 'maxQtyTotal')
+        && isOptNonNeg(data, 'usedQtyTotal')
+        && isOptStr(data, 'usedQtyMonthKey', 10)
+        && isOptNonNeg(data, 'usedQtyThisMonth')
+        && isOptStr(data, 'usedQtyDayKey', 20)
+        && isOptNonNeg(data, 'usedQtyToday')
+        && isOptNonNeg(data, 'maxUsageCount')
+        && data.usedCount is number && data.usedCount >= 0
+        && isOptStr(data, 'salesmanName', 120)
+        && isOptStr(data, 'remarks', 400)
+        && isOptStr(data, 'approvedBy', 128)
+        && isOptStr(data, 'approvedByName', 100)
+        && isOptStr(data, 'decisionDate', 20)
+        && isOptStr(data, 'decisionNote', 300)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1102,7 +1159,8 @@ service cloud.firestore {
         || (counterId.matches('^invoice_[0-9]{4}$') && isAdmin())
         || (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff())
         || (counterId.matches('^claim_[0-9]{4}$') && isManagerOrAdmin())
-        || (counterId.matches('^stl_[0-9]{4}$') && isManagerOrAdmin());
+        || (counterId.matches('^stl_[0-9]{4}$') && isManagerOrAdmin())
+        || (counterId.matches('^offer_[0-9]{4}$') && isActiveStaff());
     }
 
     // -------------------------------------------------------------------------
@@ -1295,7 +1353,7 @@ service cloud.firestore {
         && (
           (
             isManagerOrAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'distributionPct', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'updatedAt'])
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
@@ -1436,7 +1494,7 @@ service cloud.firestore {
           && isValidPurchaseOrderItem(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['batchNo', 'expiryDate', 'unitsPerCarton', 'cartons', 'looseUnits', 'cartonAdjustment', 'adjustedQty', 'bonusQty', 'discountAmount', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['batchNo', 'expiryDate', 'unitsPerCarton', 'cartons', 'looseUnits', 'cartonAdjustment', 'adjustedQty', 'bonusQty', 'discountPct', 'discountAmount', 'mrp', 'tp', 'quantity', 'unitCost', 'lineTotal', 'updatedAt'])
           && exists(/databases/$(database)/documents/purchaseOrders/$(poId))
           && (
             isManagerOrAdmin() ||
@@ -1720,6 +1778,44 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['settlementDate', 'refNo', 'remarks', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(settlementId);
+    }
+
+    // Sales Trade Offers, Schemes & Special Discount / Bonus Approvals
+    match /salesOffers/{offerId} {
+      allow get: if isActiveStaff() && isValidId(offerId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isActiveStaff()
+        && isValidId(offerId)
+        && isValidSalesOffer(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().status == 'pending' ||
+          (incoming().status == 'approved' && isManagerOrAdmin())
+        );
+      allow update: if isActiveStaff()
+        && isValidId(offerId)
+        && isValidSalesOffer(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().offerNumber == existing().offerNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isManagerOrAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'updatedAt'])
+          ) ||
+          (
+            existing().createdBy == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'offerType', 'offerScope', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'maxUsageCount', 'salesmanName', 'remarks', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(offerId);
     }
 
     // Medical Sales Reps (MRs) directory & daily 5 PM report settings
@@ -2081,8 +2177,7 @@ service cloud.firestore {
         && isValidSalesman(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && !exists(/databases/$(database)/documents/salesmanCodeLocks/$(incoming().salesmanCode));
+        && incoming().updatedAt == request.time;
       allow update: if isManagerOrAdmin()
         && isValidId(salesmanId)
         && isValidSalesman(incoming())
@@ -2120,8 +2215,7 @@ service cloud.firestore {
         && isValidSalesmanCodeLock(incoming())
         && lockId == incoming().salesmanCode
         && incoming().lockedByUid == request.auth.uid
-        && incoming().createdAt == request.time
-        && !exists(/databases/$(database)/documents/salesmanCodeLocks/$(lockId));
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
@@ -2155,7 +2249,8 @@ service cloud.firestore {
     match /erpCounters/{counterId} {
       allow get: if isValidId(counterId) && (
         isManagerOrAdmin() ||
-        (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff())
+        (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff()) ||
+        (counterId.matches('^offer_[0-9]{4}$') && isActiveStaff())
       );
       allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
       allow create: if isValidId(counterId)

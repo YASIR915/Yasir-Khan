@@ -881,6 +881,7 @@ export async function saveProduct(
     costPrice: number;
     unitPrice: number;
     mrp?: number;
+    distributionPct?: number;
     stockQty: number;
     reorderLevel: number;
     warehouseLocation?: string;
@@ -902,6 +903,10 @@ export async function saveProduct(
   const cleanCategory = clampText(input.category, FIELD_LIMITS.MAX_CATEGORY) || 'General';
   const cleanUnit = clampText(input.unit, FIELD_LIMITS.MAX_UNIT) || 'pcs';
   const cleanCost = Math.max(0, Number(input.costPrice) || 0);
+  const cleanDistPct =
+    input.distributionPct !== undefined && Number.isFinite(Number(input.distributionPct))
+      ? Number(Math.max(0, Math.min(100, Number(input.distributionPct))).toFixed(2))
+      : undefined;
   const cleanStock = Math.max(0, Number(input.stockQty) || 0);
   const cleanReorder = Math.max(0, Number(input.reorderLevel) || 0);
   const cleanLoc = input.warehouseLocation?.trim() ? clampText(input.warehouseLocation, 60) : undefined;
@@ -922,6 +927,7 @@ export async function saveProduct(
         costPrice: cleanCost,
         unitPrice: finalUnitPrice,
         mrp: mrpVal,
+        ...(cleanDistPct !== undefined ? { distributionPct: cleanDistPct } : {}),
         stockQty: cleanStock,
         reorderLevel: cleanReorder,
         warehouseLocation: cleanLoc,
@@ -958,6 +964,9 @@ export async function saveProduct(
     };
     if (cleanLoc) {
       baseData.warehouseLocation = cleanLoc;
+    }
+    if (cleanDistPct !== undefined) {
+      baseData.distributionPct = cleanDistPct;
     }
     if (cleanBatchNo) {
       baseData.batchNo = cleanBatchNo;
@@ -1212,7 +1221,7 @@ export async function createInvoiceWithItems(
   const settForm9No = settParty?.form9No?.trim() || input.dualAccount?.settlementForm9No?.trim() || '';
   const settForm9Exp = settParty?.form9Expiry?.trim() || input.dualAccount?.settlementForm9Expiry?.trim() || '';
 
-  // Strict NTN-based WHT rule: NTN saved -> 0.55%, No NTN -> 2.5%
+  // Strict NTN-based WHT rule: NTN saved -> 0.5%, No NTN -> 2.5%
   const effectiveNtn = resolveInvoiceEffectiveNtn({
     accountOn: effectiveMode,
     customerNtn: input.customer.ntn,
@@ -2044,6 +2053,7 @@ export async function createPurchaseOrderWithItems(
       looseUnits?: number;
       cartonAdjustment?: number;
       bonusQty?: number;
+      discountPct?: number;
       discountAmount?: number;
     }>;
   }
@@ -2058,6 +2068,7 @@ export async function createPurchaseOrderWithItems(
       cartonAdjustment: item.cartonAdjustment,
       bonusQty: item.bonusQty,
       unitCost: item.unitCost,
+      discountPct: item.discountPct,
       discountAmount: item.discountAmount,
       quantity: item.quantity,
     });
@@ -2086,6 +2097,7 @@ export async function createPurchaseOrderWithItems(
       cartonAdjustment: computed.cartonAdjustment,
       adjustedQty: computed.adjustedUnits,
       bonusQty: computed.bonusQty,
+      discountPct: computed.discountPct,
       discountAmount: computed.discountAmount,
       mrp: pricing.mrp > 0 ? pricing.mrp : undefined,
       tp: pricing.tp > 0 ? pricing.tp : undefined,
@@ -2308,6 +2320,7 @@ export async function createPurchaseOrderWithItems(
         cartonAdjustment: item.cartonAdjustment,
         adjustedQty: item.adjustedQty,
         bonusQty: item.bonusQty,
+        discountPct: item.discountPct,
         discountAmount: item.discountAmount,
         quantity: item.quantity,
         unitCost: item.unitCost,
@@ -7237,6 +7250,7 @@ export async function flushOfflineOutbox(
           costPrice: p.costPrice,
           unitPrice: p.unitPrice,
           mrp: p.mrp,
+          distributionPct: p.distributionPct,
           stockQty: p.stockQty,
           reorderLevel: p.reorderLevel,
           warehouseLocation: p.warehouseLocation,
@@ -7412,6 +7426,7 @@ export async function flushOfflineOutbox(
             looseUnits: it.looseUnits,
             cartonAdjustment: it.cartonAdjustment,
             bonusQty: it.bonusQty,
+            discountPct: it.discountPct,
             discountAmount: it.discountAmount,
           })),
         });

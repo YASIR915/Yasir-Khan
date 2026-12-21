@@ -44,7 +44,9 @@ export type ModuleId =
   | 'payment_out'
   | 'banks'
   | 'claims'
-  | 'claim_settlements';
+  | 'claim_settlements'
+  | 'sales_offers'
+  | 'expiry_offers';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -112,15 +114,17 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'banks', label: 'Banks & Ledgers', category: 'Operations' },
   { id: 'claims', label: 'Customer Claims (Discount)', category: 'Operations' },
   { id: 'claim_settlements', label: 'Claim Settlement (Adjust / Stock)', category: 'Operations' },
+  { id: 'sales_offers', label: 'Sales Offers & Approvals', category: 'Operations' },
+  { id: 'expiry_offers', label: 'Expiry / Batch Offers', category: 'Operations' },
   { id: 'profit', label: 'Profit & Loss (Bonus Net Cost)', category: 'Operations' },
   { id: 'items', label: 'Item List (Code/TP/Cost/%)', category: 'Operations' },
   { id: 'sales', label: 'Sales & Invoices (Admin Only)', category: 'Operations' },
-  { id: 'tax_register', label: 'Tax Register (WHT 0.55% / 2.5%)', category: 'Reports' },
+  { id: 'tax_register', label: 'Tax Register (WHT 0.5% / 2.5%)', category: 'Reports' },
   { id: 'booker', label: 'MR Targets & 9 AM / 5 PM CP', category: 'Operations' },
   { id: 'mr_sales', label: 'MR Sales (Area / Party / Date)', category: 'Operations' },
   { id: 'tracking', label: 'Live Field Map & Attendance Sheet', category: 'Operations' },
   { id: 'inventory', label: 'Inventory & SKU Catalog', category: 'Operations' },
-  { id: 'procurement', label: 'Procurement & Vendors', category: 'Operations' },
+  { id: 'procurement', label: 'Procurement & Companies', category: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', category: 'Operations' },
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
@@ -284,6 +288,7 @@ export interface Product {
   costPrice: number;
   unitPrice: number;
   mrp?: number;
+  distributionPct?: number;
   stockQty: number;
   reorderLevel: number;
   warehouseLocation?: string;
@@ -426,6 +431,7 @@ export interface PurchaseOrderItem {
   cartonAdjustment?: number;
   adjustedQty?: number;
   bonusQty?: number;
+  discountPct?: number;
   discountAmount?: number;
   quantity: number;
   unitCost: number;
@@ -1223,6 +1229,8 @@ export interface ClaimSettlement {
   claimNumber: string;
   customerName: string;
   company: string;
+  vendorId?: string;
+  vendorName?: string;
   settlementDate: string;
   settlementType: ClaimSettlementType;
   amount: number;
@@ -1240,6 +1248,68 @@ export interface ClaimSettlement {
   stockBatchId?: string;
   remarks?: string;
   createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type SalesOfferType =
+  | 'trade_offer'
+  | 'discount_approval'
+  | 'bonus_approval'
+  | 'special_rate';
+
+export type SalesOfferStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export type SalesOfferScope = 'general' | 'expiry_batch';
+
+export interface SalesOffer {
+  id: string;
+  orgId: typeof ORG_ID;
+  offerNumber: string;
+  title: string;
+  offerType: SalesOfferType;
+  offerScope?: SalesOfferScope;
+  status: SalesOfferStatus;
+  company: string;
+  customerId?: string;
+  customerCode?: string;
+  customerName?: string;
+  customerIds?: string[];
+  customerNames?: string[];
+  productId?: string;
+  productCode?: string;
+  productName?: string;
+  productIds?: string[];
+  productCodes?: string[];
+  productNames?: string[];
+  targetExpiries?: string[];
+  targetBatches?: string[];
+  companyMailRef?: string;
+  validFrom: string;
+  validTo?: string;
+  minQty: number;
+  bonusQty: number;
+  discountPct: number;
+  flatDiscountAmount: number;
+  specialRate?: number;
+  maxQtyPerDay?: number;
+  maxQtyPerMonth?: number;
+  maxQtyTotal?: number;
+  usedQtyTotal?: number;
+  usedQtyMonthKey?: string;
+  usedQtyThisMonth?: number;
+  usedQtyDayKey?: string;
+  usedQtyToday?: number;
+  maxUsageCount?: number;
+  usedCount: number;
+  salesmanName?: string;
+  remarks?: string;
+  approvedBy?: string;
+  approvedByName?: string;
+  decisionDate?: string;
+  decisionNote?: string;
+  createdBy: string;
+  createdByName: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

@@ -118,6 +118,7 @@
         "costPrice": { "type": "number" },
         "unitPrice": { "type": "number", "description": "Trade Price (TP = MRP - 15%)" },
         "mrp": { "type": "number", "description": "Maximum Retail Price (MRP)" },
+        "distributionPct": { "type": "number", "description": "Fixed default distribution discount percentage auto-applied on purchases (0-100)" },
         "stockQty": { "type": "number" },
         "reorderLevel": { "type": "number" },
         "warehouseLocation": { "type": "string", "maxLength": 60 },
@@ -255,6 +256,8 @@
         "unitCost": { "type": "number" },
         "mrp": { "type": "number" },
         "tp": { "type": "number" },
+        "discountPct": { "type": "number", "description": "Purchase line discount percentage (0-100)" },
+        "discountAmount": { "type": "number" },
         "lineTotal": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -978,6 +981,8 @@
         "claimNumber": { "type": "string", "minLength": 7, "maxLength": 32 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
         "company": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "vendorId": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 140 },
         "settlementDate": { "type": "string", "minLength": 4, "maxLength": 20 },
         "settlementType": { "type": "string", "enum": ["cash_refund", "bank_refund", "credit_note", "replacement_stock"] },
         "amount": { "type": "number" },
@@ -999,6 +1004,62 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "settlementNumber", "claimId", "claimNumber", "customerName", "company", "settlementDate", "settlementType", "amount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SalesOffer": {
+      "title": "SalesOffer",
+      "description": "Sales trade offers, expiry/batch stock schemes, and special discount/bonus approval requests with qty capping.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "offerNumber": { "type": "string", "minLength": 7, "maxLength": 32, "pattern": "^OFR-[0-9]{4}-[0-9]{4,}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "offerType": { "type": "string", "enum": ["trade_offer", "discount_approval", "bonus_approval", "special_rate"] },
+        "offerScope": { "type": "string", "enum": ["general", "expiry_batch"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "expired"] },
+        "company": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerCode": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "customerIds": { "type": "array", "description": "Multiple selected customer IDs or keys (empty means all customers)." },
+        "customerNames": { "type": "array", "description": "Multiple selected customer names." },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 40 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "productIds": { "type": "array", "description": "Multiple selected product IDs (empty means all items)." },
+        "productCodes": { "type": "array", "description": "Multiple selected product SKU codes." },
+        "productNames": { "type": "array", "description": "Multiple selected product names." },
+        "targetExpiries": { "type": "array", "description": "Eligible expiry months in MM-YYYY format (e.g. 04-2027, 05-2027)." },
+        "targetBatches": { "type": "array", "description": "Optional specific eligible batch codes." },
+        "companyMailRef": { "type": "string", "maxLength": 120 },
+        "validFrom": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "validTo": { "type": "string", "maxLength": 20 },
+        "minQty": { "type": "number" },
+        "bonusQty": { "type": "number" },
+        "discountPct": { "type": "number" },
+        "flatDiscountAmount": { "type": "number" },
+        "specialRate": { "type": "number" },
+        "maxQtyPerDay": { "type": "number" },
+        "maxQtyPerMonth": { "type": "number" },
+        "maxQtyTotal": { "type": "number" },
+        "usedQtyTotal": { "type": "number" },
+        "usedQtyMonthKey": { "type": "string", "maxLength": 10 },
+        "usedQtyThisMonth": { "type": "number" },
+        "usedQtyDayKey": { "type": "string", "maxLength": 20 },
+        "usedQtyToday": { "type": "number" },
+        "maxUsageCount": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "salesmanName": { "type": "string", "maxLength": 120 },
+        "remarks": { "type": "string", "maxLength": 400 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "approvedByName": { "type": "string", "maxLength": 100 },
+        "decisionDate": { "type": "string", "maxLength": 20 },
+        "decisionNote": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "offerNumber", "title", "offerType", "status", "company", "validFrom", "minQty", "bonusQty", "discountPct", "flatDiscountAmount", "usedCount", "createdBy", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1153,6 +1214,10 @@
     "/claimSettlements/{settlementId}": {
       "schema": { "$ref": "#/entities/ClaimSettlement" },
       "description": "Company claim settlements via cash, bank transfer, credit note, or free replacement stock."
+    },
+    "/salesOffers/{offerId}": {
+      "schema": { "$ref": "#/entities/SalesOffer" },
+      "description": "Sales trade offers, schemes, and special discount/bonus approval requests."
     }
   }
 }

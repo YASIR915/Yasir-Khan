@@ -54,7 +54,7 @@ export const PERMISSION_MATRIX: PermissionMatrixRow[] = [
   { capability: 'SSR (Sales & Stock) & Sales Drop/Up Focus', module: 'Reports', admin: true, manager: true, employee: false },
   { capability: 'Manage MRs, Targets & Custom Date Plan Reports', module: 'MR Targets', admin: true, manager: true, employee: false },
   { capability: 'Create, Issue, Mark Paid or Void Sales Invoices', module: 'Invoices (Admin Only)', admin: true, manager: false, employee: false },
-  { capability: 'View & Export WHT Tax Register (0.55% NTN / 2.5% Non-NTN)', module: 'Tax Register (Admin Only)', admin: true, manager: false, employee: false },
+  { capability: 'View & Export WHT Tax Register (0.5% NTN / 2.5% Non-NTN)', module: 'Tax Register (Admin Only)', admin: true, manager: false, employee: false },
   { capability: 'Manage Item List (Code, MRP, TP, Cost & %)', module: 'Item List', admin: true, manager: true, employee: false },
   { capability: 'Inspect Bonus Net Cost Profit & Loss', module: 'Profit & Loss', admin: true, manager: true, employee: false },
   { capability: 'Manage Doctor % Investments & Cash Book', module: 'Investments', admin: true, manager: true, employee: false },
@@ -109,6 +109,8 @@ export function canAccessModule(
     case 'banks':
     case 'claims':
     case 'claim_settlements':
+    case 'sales_offers':
+    case 'expiry_offers':
     case 'party_ledger':
     case 'cash_receipt':
     case 'invoice_receipt':
