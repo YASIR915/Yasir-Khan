@@ -20,7 +20,7 @@ Ye project ab **Standalone Offline Android APK** build ke liye ready hai. Comple
 2. GitHub repo kholein → upar **Actions** tab par click karein.
 3. Left side se **"Build Offline Android APK (Capacitor)"** select karein.
 4. **"Run workflow"** button dabayein:
-   - `api_base_url`: Apna **published live ERP HTTPS URL** daalein (e.g. `https://ais-pre-hh345xjqz4jumjv763urbq-1036318784812.asia-east1.run.app`).
+   - `api_base_url`: Apna **published live ERP HTTPS URL** daalein (e.g. `https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app`).
    - `google_maps_api_key`: Optional (Field Tracking map ke liye).
 5. Build complete hone par (~5–8 minutes), usi run ke neeche **Artifacts** section se **`AlHarram-ERP-offline-apk`** download aur unzip karein.
 6. Andar **`AlHarram-ERP-offline-debug.apk`** file milegi — phone par copy karke install karein (*Install unknown apps* allow karein).
@@ -40,11 +40,11 @@ npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @cap
 
 # 3. Offline bundle build karein (live server URL ke saath)
 # PowerShell (Windows):
-$env:VITE_API_BASE_URL="https://ais-pre-hh345xjqz4jumjv763urbq-1036318784812.asia-east1.run.app"
+$env:VITE_API_BASE_URL="https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app"
 npm run build
 
 # macOS / Linux:
-# VITE_API_BASE_URL="https://ais-pre-hh345xjqz4jumjv763urbq-1036318784812.asia-east1.run.app" npm run build
+# VITE_API_BASE_URL="https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app" npm run build
 
 # 4. Android project add aur sync karein
 npx cap add android

@@ -57,7 +57,7 @@ interface TeamAccessViewProps {
   onWorkspaceReset?: () => Promise<void>;
 }
 
-const SHARED_APP_URL = 'https://ais-pre-lrhfi55l62qcytszoz6vpb-1036318784812.asia-east1.run.app';
+const SHARED_APP_URL = 'https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app';
 const REPORT_ONLY_MODULES: ModuleId[] = ['dashboard', 'distribution', 'sales_drops', 'targets', 'mr_targets'];
 const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales'];
 const ASSIGNABLE_MODULES = ALL_MODULES_META.filter(

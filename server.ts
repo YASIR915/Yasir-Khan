@@ -44,8 +44,24 @@ const BOOTSTRAP_ADMINS = new Set<string>([
   'alharramenterprises@gmail.com',
 ]);
 
-// Ephemeral random signing secret if ERP_SESSION_SECRET is not provided in environment
-const SESSION_SECRET = process.env.ERP_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+// Load or persist a random signing secret in .data/ when ERP_SESSION_SECRET is not provided in environment
+function resolveSessionSecret(): string {
+  if (process.env.ERP_SESSION_SECRET) return process.env.ERP_SESSION_SECRET;
+  const secretFile = path.join(DATA_DIR, 'session-secret');
+  try {
+    ensureDataDir();
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+const SESSION_SECRET = resolveSessionSecret();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 16; // 16 hours
 
 // Load Firebase projectId solely for verifyIdToken() (no IAM needed)
