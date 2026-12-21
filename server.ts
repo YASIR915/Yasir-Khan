@@ -258,40 +258,66 @@ interface AuthenticatedCaller {
   ccvPermissions?: string[];
 }
 
-async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> {
+type CallerFailureReason =
+  | 'missing_token'
+  | 'staff_inactive'
+  | 'no_admin_app'
+  | 'email_unverified'
+  | 'invalid_token';
+
+async function resolveCallerDetailed(
+  req: Request
+): Promise<{ caller: AuthenticatedCaller | null; reason?: CallerFailureReason; detail?: string }> {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) return null;
+  if (!authHeader.startsWith('Bearer ')) {
+    return { caller: null, reason: 'missing_token' };
+  }
   const token = authHeader.slice(7).trim();
-  if (!token) return null;
+  if (!token) {
+    return { caller: null, reason: 'missing_token' };
+  }
 
   // 1. Check server-issued staff session token first
   const staffPayload = verifySessionToken(token);
   if (staffPayload) {
     const state = loadState();
     const cred = state.credentials.find((c) => c.id === staffPayload.uid);
-    if (!cred || cred.status !== 'active') return null;
+    if (!cred || cred.status !== 'active') {
+      return { caller: null, reason: 'staff_inactive' };
+    }
     return {
-      kind: 'staff',
-      uid: cred.id,
-      username: cred.username,
-      displayName: cred.displayName,
-      role: cred.role,
-      department: cred.department,
-      jobTitle: cred.jobTitle,
-      repId: cred.repId,
-      allowedModules: cred.allowedModules,
-      ccvPermissions: cred.ccvPermissions,
+      caller: {
+        kind: 'staff',
+        uid: cred.id,
+        username: cred.username,
+        displayName: cred.displayName,
+        role: cred.role,
+        department: cred.department,
+        jobTitle: cred.jobTitle,
+        repId: cred.repId,
+        allowedModules: cred.allowedModules,
+        ccvPermissions: cred.ccvPermissions,
+      },
     };
   }
 
   // 2. Otherwise verify Firebase ID token (zero IAM needed)
-  if (adminApp) {
-    try {
-      const decoded = await getAuth(adminApp).verifyIdToken(token);
-      if (!decoded.email_verified) return null;
-      const emailLower = (decoded.email || '').toLowerCase();
-      const role: 'admin' | 'manager' | 'employee' = BOOTSTRAP_ADMINS.has(emailLower) ? 'admin' : 'manager';
-      return {
+  if (!adminApp) {
+    return { caller: null, reason: 'no_admin_app' };
+  }
+  const lowerToken = token.toLowerCase();
+  if (lowerToken === 'null' || lowerToken === 'undefined' || token.split('.').length !== 3) {
+    return { caller: null, reason: 'invalid_token', detail: 'Malformed bearer token.' };
+  }
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    if (!decoded.email_verified) {
+      return { caller: null, reason: 'email_unverified' };
+    }
+    const emailLower = (decoded.email || '').toLowerCase();
+    const role: 'admin' | 'manager' | 'employee' = BOOTSTRAP_ADMINS.has(emailLower) ? 'admin' : 'manager';
+    return {
+      caller: {
         kind: 'firebase',
         uid: decoded.uid,
         email: emailLower,
@@ -299,13 +325,61 @@ async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> 
         role,
         department: 'Executive',
         jobTitle: role === 'admin' ? 'Administrator' : 'Staff',
-      };
-    } catch {
-      return null;
-    }
+      },
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    const detail =
+      code === 'auth/id-token-expired'
+        ? 'Your Google Admin session expired. Refresh the page and sign in again.'
+        : 'Admin session verification failed. Please refresh the page and sign in again with Google.';
+    return { caller: null, reason: 'invalid_token', detail };
   }
+}
 
-  return null;
+async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> {
+  const result = await resolveCallerDetailed(req);
+  return result.caller;
+}
+
+function sendAdminAuthError(
+  res: Response,
+  authResult: { caller: AuthenticatedCaller | null; reason?: CallerFailureReason; detail?: string }
+): void {
+  if (!authResult.caller) {
+    if (authResult.reason === 'missing_token') {
+      res.status(401).json({
+        error: 'Online Admin session required. Please sign in online with your Google Admin account (not Offline PIN).',
+      });
+      return;
+    }
+    if (authResult.reason === 'invalid_token') {
+      res.status(401).json({
+        error:
+          authResult.detail ||
+          'Admin session verification failed. Please refresh the page and sign in again with Google.',
+      });
+      return;
+    }
+    if (authResult.reason === 'email_unverified') {
+      res.status(403).json({
+        error: 'Your Google account email is not verified. Verify your email and sign in again.',
+      });
+      return;
+    }
+    if (authResult.reason === 'no_admin_app') {
+      res.status(500).json({
+        error: 'Server Firebase verification is not configured (missing projectId in firebase-applet-config.json).',
+      });
+      return;
+    }
+    res.status(401).json({ error: 'Authentication required. Please sign in again as Admin.' });
+    return;
+  }
+  const who = authResult.caller.email || authResult.caller.username || authResult.caller.displayName;
+  res.status(403).json({
+    error: `Administrator access required. Signed in as ${who} (${authResult.caller.role}).`,
+  });
 }
 
 // Login brute-force throttle map: key -> timestamps[]
@@ -488,9 +562,9 @@ async function createServer() {
 
   // Admin: List staff username/password credentials (password hashes NEVER returned)
   app.get('/api/auth/credentials', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || caller.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
       return;
     }
     const state = loadState();
@@ -499,11 +573,12 @@ async function createServer() {
 
   // Admin: Create or update staff username & password account
   app.post('/api/auth/credentials', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || caller.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
       return;
     }
+    const caller = authResult.caller;
 
     const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') : '';
@@ -589,7 +664,14 @@ async function createServer() {
         updatedAt: nowIso,
       };
       state.credentials[idx] = updated;
-      saveState(state);
+      try {
+        saveState(state);
+      } catch (err) {
+        res.status(500).json({
+          error: `Failed to save staff account on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+        });
+        return;
+      }
       res.json({ credential: sanitizeCredential(updated) });
       return;
     }
@@ -618,15 +700,22 @@ async function createServer() {
       updatedAt: nowIso,
     };
     state.credentials.unshift(created);
-    saveState(state);
+    try {
+      saveState(state);
+    } catch (err) {
+      res.status(500).json({
+        error: `Failed to save staff account on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+      });
+      return;
+    }
     res.status(201).json({ credential: sanitizeCredential(created) });
   });
 
   // Admin: Delete a staff credential
   app.delete('/api/auth/credentials/:id', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || caller.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
       return;
     }
     const targetId = req.params.id;
@@ -637,7 +726,14 @@ async function createServer() {
       res.status(404).json({ error: 'Staff credential not found.' });
       return;
     }
-    saveState(state);
+    try {
+      saveState(state);
+    } catch (err) {
+      res.status(500).json({
+        error: `Failed to delete staff account on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+      });
+      return;
+    }
     res.json({ deleted: true });
   });
 

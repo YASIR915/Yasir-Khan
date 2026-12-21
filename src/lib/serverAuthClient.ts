@@ -76,10 +76,18 @@ export function setFirebaseTokenProvider(provider: (() => Promise<string | null>
 }
 
 export async function getActiveBearerToken(): Promise<string | null> {
-  if (memoryBearerToken) return memoryBearerToken;
+  const clean = (raw: string | null | undefined): string | null => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'undefined') {
+      return null;
+    }
+    return trimmed;
+  };
+  const staffTok = clean(memoryBearerToken);
+  if (staffTok) return staffTok;
   if (firebaseTokenProvider) {
     try {
-      return await firebaseTokenProvider();
+      return clean(await firebaseTokenProvider());
     } catch {
       return null;
     }
@@ -108,13 +116,33 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(resolveApiUrl(url), { ...init, headers });
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
-  try {
-    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    parsed = {};
+  let isJson = false;
+  if (text) {
+    try {
+      const jsonVal = JSON.parse(text);
+      if (jsonVal && typeof jsonVal === 'object') {
+        parsed = jsonVal as Record<string, unknown>;
+        isJson = true;
+      }
+    } catch {
+      isJson = false;
+    }
   }
   if (!res.ok) {
-    throw new Error(typeof parsed.error === 'string' ? parsed.error : `Request failed (${res.status})`);
+    if (typeof parsed.error === 'string') {
+      throw new Error(parsed.error);
+    }
+    if (!isJson && text.trim().startsWith('<')) {
+      throw new Error(
+        `Server returned an HTML error page (HTTP ${res.status}). Make sure you are signed in online on the live ERP server URL.`
+      );
+    }
+    throw new Error(`Request failed (HTTP ${res.status}).`);
+  }
+  if (!isJson) {
+    throw new Error(
+      `Unexpected non-JSON response from server for ${url}. Verify the server is running properly.`
+    );
   }
   return parsed as T;
 }
@@ -133,15 +161,61 @@ export async function staffUsernameLogin(
   username: string,
   password: string
 ): Promise<{ token: string; user: StaffCredentialView }> {
-  const res = await fetch(resolveApiUrl('/api/auth/login'), {
+  const isNativeCapacitor =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+    );
+  if (isNativeCapacitor && !API_BASE_URL) {
+    throw new Error(
+      'This APK was built without a live server URL (api_base_url was blank). Rebuild the APK in GitHub Actions with your Published public .run.app URL.'
+    );
+  }
+
+  const loginUrl = resolveApiUrl('/api/auth/login');
+  const res = await fetch(loginUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   });
-  const data = (await res.json()) as { token?: string; user?: StaffCredentialView; error?: string };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Invalid username or password.');
+
+  const rawText = await res.text();
+  let data: { token?: string; user?: StaffCredentialView; error?: string } = {};
+  let isJson = false;
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as { token?: string; user?: StaffCredentialView; error?: string };
+        isJson = true;
+      }
+    } catch {
+      isJson = false;
+    }
   }
+
+  if (!res.ok) {
+    if (res.status === 403 && !isJson) {
+      throw new Error(
+        'Server blocked this request (HTTP 403). Preview URLs (ais-pre / ais-dev) cannot be used in the APK — rebuild the APK with your Published public .run.app URL.'
+      );
+    }
+    if (res.status === 404 || (!isJson && rawText.trim().startsWith('<'))) {
+      throw new Error(
+        `Login endpoint unreachable (HTTP ${res.status}). Verify VITE_API_BASE_URL points to your Published ERP server URL.`
+      );
+    }
+    throw new Error(data.error || `Login failed (HTTP ${res.status}).`);
+  }
+
+  if (!isJson || !data.token || !data.user) {
+    throw new Error(
+      !isJson
+        ? 'Unexpected server response instead of login data. Verify VITE_API_BASE_URL points to your Published ERP server URL.'
+        : data.error || 'Invalid username or password.'
+    );
+  }
+
   return { token: data.token, user: data.user };
 }
 
@@ -163,10 +237,13 @@ export async function saveStaffCredential(input: {
   ccvPermissions?: CCVPermissionKey[];
   status: 'active' | 'suspended';
 }): Promise<StaffCredentialView> {
-  const data = await apiFetch<{ credential: StaffCredentialView }>('/api/auth/credentials', {
+  const data = await apiFetch<{ credential?: StaffCredentialView }>('/api/auth/credentials', {
     method: 'POST',
     body: JSON.stringify(input),
   });
+  if (!data.credential || !data.credential.id) {
+    throw new Error('Server did not return the saved staff account.');
+  }
   return data.credential;
 }
 

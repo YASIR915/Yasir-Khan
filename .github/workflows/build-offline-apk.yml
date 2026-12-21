@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: 'Live ERP server HTTPS URL for /api/* sync (leave blank for Firestore-only offline APK)'
+        description: 'Published public ERP server HTTPS URL for /api/* sync (do NOT use ais-pre/ais-dev preview URLs, which return 403 to APKs)'
         required: false
-        default: 'https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app'
+        default: ''
       google_maps_api_key:
         description: 'Optional VITE_GOOGLE_MAPS_API_KEY'
         required: false
