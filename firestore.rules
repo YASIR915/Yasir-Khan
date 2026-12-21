@@ -1796,7 +1796,7 @@ service cloud.firestore {
         );
       allow update: if isActiveStaff()
         && isValidId(offerId)
-        && isValidSalesOffer(incoming())
+        && isOrgData(incoming())
         && incoming().orgId == existing().orgId
         && incoming().offerNumber == existing().offerNumber
         && incoming().createdBy == existing().createdBy
@@ -1806,12 +1806,29 @@ service cloud.firestore {
         && (
           (
             isManagerOrAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'usedCount', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'updatedAt'])
+            && incoming().status in ['pending', 'approved', 'rejected', 'expired']
+            && isOptStr(incoming(), 'approvedBy', 128)
+            && isOptStr(incoming(), 'approvedByName', 100)
+            && isOptStr(incoming(), 'decisionDate', 20)
+            && isOptStr(incoming(), 'decisionNote', 300)
+            && incoming().usedCount is number && incoming().usedCount >= 0
+            && isOptNonNeg(incoming(), 'usedQtyTotal')
+            && isOptStr(incoming(), 'usedQtyMonthKey', 10)
+            && isOptNonNeg(incoming(), 'usedQtyThisMonth')
+            && isOptStr(incoming(), 'usedQtyDayKey', 20)
+            && isOptNonNeg(incoming(), 'usedQtyToday')
+          ) ||
+          (
+            isManagerOrAdmin()
+            && isValidSalesOffer(incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'updatedAt'])
           ) ||
           (
             existing().createdBy == request.auth.uid
             && existing().status == 'pending'
             && incoming().status == 'pending'
+            && isValidSalesOffer(incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'offerType', 'offerScope', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'maxUsageCount', 'salesmanName', 'remarks', 'updatedAt'])
           )
         );

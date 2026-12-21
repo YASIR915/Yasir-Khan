@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -498,30 +499,34 @@ export async function recordSalesOfferUsage(
   const dayKey = (usageDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const monthKey = dayKey.slice(0, 7);
   const path = `salesOffers/${offer.id}`;
+  const ref = doc(db, 'salesOffers', offer.id);
 
+  const buildUsageUpdate = (data: Partial<SalesOffer>): Record<string, unknown> => {
+    const prevCount = Math.max(0, Math.floor(Number(data.usedCount) || 0));
+    const prevTotal = Math.max(0, Math.floor(Number(data.usedQtyTotal) || 0));
+    const prevMonth =
+      data.usedQtyMonthKey === monthKey ? Math.max(0, Math.floor(Number(data.usedQtyThisMonth) || 0)) : 0;
+    const prevDay =
+      data.usedQtyDayKey === dayKey ? Math.max(0, Math.floor(Number(data.usedQtyToday) || 0)) : 0;
+    return {
+      usedCount: Number.isFinite(prevCount) ? prevCount + 1 : 1,
+      usedQtyTotal: Number.isFinite(prevTotal) ? prevTotal + qty : qty,
+      usedQtyMonthKey: monthKey,
+      usedQtyThisMonth: Number.isFinite(prevMonth) ? prevMonth + qty : qty,
+      usedQtyDayKey: dayKey,
+      usedQtyToday: Number.isFinite(prevDay) ? prevDay + qty : qty,
+      updatedAt: serverTimestamp(),
+    };
+  };
+
+  let lastUpdatePayload: Record<string, unknown> | null = null;
   try {
     await runTransaction(db, async (tx) => {
-      const ref = doc(db, 'salesOffers', offer.id);
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('Offer record not found.');
-      const data = snap.data() as SalesOffer;
-
-      const prevCount = Math.max(0, Number(data.usedCount) || 0);
-      const prevTotal = Math.max(0, Number(data.usedQtyTotal) || 0);
-      const prevMonth =
-        data.usedQtyMonthKey === monthKey ? Math.max(0, Number(data.usedQtyThisMonth) || 0) : 0;
-      const prevDay =
-        data.usedQtyDayKey === dayKey ? Math.max(0, Number(data.usedQtyToday) || 0) : 0;
-
-      tx.update(ref, {
-        usedCount: prevCount + 1,
-        usedQtyTotal: prevTotal + qty,
-        usedQtyMonthKey: monthKey,
-        usedQtyThisMonth: prevMonth + qty,
-        usedQtyDayKey: dayKey,
-        usedQtyToday: prevDay + qty,
-        updatedAt: serverTimestamp(),
-      });
+      const updatePayload = buildUsageUpdate(snap.data() as Partial<SalesOffer>);
+      lastUpdatePayload = updatePayload;
+      tx.update(ref, updatePayload);
     });
 
     try {
@@ -536,7 +541,63 @@ export async function recordSalesOfferUsage(
       console.warn('Sales offer usage audit log skipped:', auditErr);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const errMsg = error instanceof Error ? error.message : String(error);
+    const isPermErr = /permission-denied|Missing or insufficient permissions/i.test(errMsg);
+    if (isPermErr) {
+      // Fallback to direct getDoc + updateDoc if runTransaction itself hit permission-denied
+      try {
+        let fallbackPayload: Record<string, unknown> | null = lastUpdatePayload;
+        if (!fallbackPayload) {
+          const snap = await getDoc(ref);
+          fallbackPayload = buildUsageUpdate(
+            snap.exists() ? (snap.data() as Partial<SalesOffer>) : offer
+          );
+        }
+        const safeFallbackPayload = fallbackPayload as Record<string, unknown>;
+        await updateDoc(ref, safeFallbackPayload);
+        console.warn(
+          'Sales offer usage updated via direct updateDoc fallback:',
+          JSON.stringify({ offerId: offer.id, offerNumber: offer.offerNumber, qty, dayKey })
+        );
+        try {
+          await logAudit(
+            { ...actor, uid: authUser.uid },
+            'sales_offer.usage',
+            'SalesOffers',
+            offer.id,
+            `Logged ${qty} qty on ${offer.offerNumber} (${dayKey})`
+          );
+        } catch (auditErr) {
+          console.warn('Sales offer usage audit log skipped:', auditErr);
+        }
+        return;
+      } catch (directErr) {
+        let tokEmail: string | null = null;
+        let tokVer: boolean | null = null;
+        try {
+          const tok = await auth.currentUser?.getIdTokenResult();
+          tokEmail = typeof tok?.claims?.email === 'string' ? tok.claims.email : null;
+          tokVer = typeof tok?.claims?.email_verified === 'boolean' ? tok.claims.email_verified : null;
+        } catch {
+          // ignore
+        }
+        const capturedPayload = lastUpdatePayload as Record<string, unknown> | null;
+        console.error(
+          'SALES_OFFER_UPDATE_PROBE:',
+          JSON.stringify({
+            op: 'usage',
+            offerId: offer.id,
+            offerNumber: offer.offerNumber,
+            payloadKeys: capturedPayload ? Object.keys(capturedPayload) : null,
+            tokEmail,
+            tokVer,
+            err: directErr instanceof Error ? directErr.message : String(directErr),
+          })
+        );
+        handleFirestoreError(directErr, OperationType.UPDATE, `${path} [usage]`);
+      }
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `${path} [usage]`);
   }
 }
 
@@ -551,7 +612,7 @@ export async function reviewSalesOffer(
   const path = `salesOffers/${offer.id}`;
   const today = new Date().toISOString().slice(0, 10);
   const note = clamp(decisionNote, 300) || (decision === 'approved' ? 'Approved' : 'Rejected');
-  const reviewerName = clamp(actor.displayName || authUser.displayName || 'Manager', 100);
+  const reviewerName = clamp(actor.displayName || authUser.displayName || 'Manager', 100) || 'Manager';
 
   try {
     await updateDoc(doc(db, 'salesOffers', offer.id), {
@@ -574,7 +635,46 @@ export async function reviewSalesOffer(
       console.warn('Sales offer audit log skipped:', auditErr);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    let tokEmail: string | null = null;
+    let tokVer: boolean | null = null;
+    let existingInfo: Record<string, unknown> | null = null;
+    try {
+      const tok = await auth.currentUser?.getIdTokenResult();
+      tokEmail = typeof tok?.claims?.email === 'string' ? tok.claims.email : null;
+      tokVer = typeof tok?.claims?.email_verified === 'boolean' ? tok.claims.email_verified : null;
+      const snap = await getDoc(doc(db, 'salesOffers', offer.id));
+      if (snap.exists()) {
+        const d = snap.data() as Record<string, unknown>;
+        existingInfo = {
+          orgId: d.orgId,
+          status: d.status,
+          hasCreatedAt: 'createdAt' in d && d.createdAt != null,
+          createdByEq: d.createdBy === authUser.uid,
+          usedCountType: typeof d.usedCount,
+          usedCountVal: d.usedCount,
+          keysCount: Object.keys(d).length,
+          keys: Object.keys(d),
+        };
+      }
+    } catch {
+      // ignore probe read failure
+    }
+    console.error(
+      'SALES_OFFER_UPDATE_PROBE:',
+      JSON.stringify({
+        op: 'review',
+        offerId: offer.id,
+        offerNumber: offer.offerNumber,
+        decision,
+        reviewerName,
+        tokEmail,
+        tokVer,
+        noteLen: note.length,
+        existingInfo,
+        err: error instanceof Error ? error.message : String(error),
+      })
+    );
+    handleFirestoreError(error, OperationType.UPDATE, `${path} [review]`);
   }
 }
 
@@ -603,7 +703,17 @@ export async function updateSalesOfferStatus(
       console.warn('Sales offer audit log skipped:', auditErr);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    console.error(
+      'SALES_OFFER_UPDATE_PROBE:',
+      JSON.stringify({
+        op: 'status',
+        offerId: offer.id,
+        offerNumber: offer.offerNumber,
+        nextStatus,
+        err: error instanceof Error ? error.message : String(error),
+      })
+    );
+    handleFirestoreError(error, OperationType.UPDATE, `${path} [status]`);
   }
 }
 
