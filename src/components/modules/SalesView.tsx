@@ -25,6 +25,7 @@ import {
   OrgSettings,
   Product,
   SalesmanDocument,
+  SalesOffer,
   SalesRep,
   StockBatch,
   UserRole,
@@ -58,6 +59,11 @@ import { createDistributionInvoicePdfFile, exportDistributionInvoicePdf } from '
 import { getOfflineQueue, OFFLINE_QUEUE_EVENT } from '../../lib/offlineQueue';
 import { useUnsavedWorkGuard } from '../../lib/updateManager';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
+import {
+  formatOfferRuleSummary,
+  resolveInvoiceLinesWithOffers,
+} from '../../lib/salesOffersEngine';
+import { recordSalesOfferUsage } from '../../lib/salesOffersService';
 
 interface SalesViewProps {
   role: UserRole;
@@ -70,6 +76,7 @@ interface SalesViewProps {
   stockBatches?: StockBatch[];
   salesReps?: SalesRep[];
   salesmen?: SalesmanDocument[];
+  salesOffers?: SalesOffer[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
 }
@@ -95,6 +102,16 @@ interface DraftInvoiceLine {
   bonus: number;
   cartons: number;
   discountAmount: number;
+  appliedOfferId?: string;
+  appliedOfferNumber?: string;
+  appliedOfferRule?: string;
+  appliedEligibleQty?: number;
+  appliedFullRateQty?: number;
+  appliedRemainingCap?: number | null;
+  appliedLimitingCap?: 'day' | 'month' | 'total' | 'none';
+  appliedCapExhausted?: boolean;
+  appliedHintText?: string;
+  offerManualOverride?: boolean;
 }
 
 export function SalesView({
@@ -108,6 +125,7 @@ export function SalesView({
   stockBatches = [],
   salesReps = [],
   salesmen = [],
+  salesOffers = [],
   newInvoiceTrigger = 0,
   onReload,
 }: SalesViewProps) {
@@ -321,6 +339,82 @@ export function SalesView({
     }
   };
 
+  const applyOffersToDraftLines = (
+    drafts: DraftInvoiceLine[],
+    custId: string,
+    asOf: string
+  ): DraftInvoiceLine[] => {
+    if (salesOffers.length === 0 || drafts.length === 0) return drafts;
+    const cust = customers.find((c) => c.id === custId);
+    const resolved = resolveInvoiceLinesWithOffers(
+      salesOffers,
+      drafts.map((li) => {
+        const prod = products.find((p) => p.id === li.productId);
+        const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
+        const matchedBatch = prod
+          ? stockBatches.find(
+              (b) =>
+                (b.prodCode || '').trim().toLowerCase() === (prod.sku || '').trim().toLowerCase() &&
+                (!locked?.batchNo ||
+                  (b.batchCode || '').trim().toUpperCase() === locked.batchNo.trim().toUpperCase())
+            )
+          : undefined;
+        return {
+          productId: li.productId,
+          productCode: prod?.sku || '',
+          company: matchedBatch?.company || prod?.category || '',
+          batchNo: locked?.batchNo || li.batchNo,
+          expiryDate: locked?.isLocked ? locked.expiryDate : li.expiryDate,
+          quantity: li.quantity,
+          unitPrice: locked?.isPriceLocked ? locked.tp : li.unitPrice,
+          manualOverride: li.offerManualOverride,
+        };
+      }),
+      {
+        asOfDate: asOf || new Date().toISOString().slice(0, 10),
+        customerId: cust?.id,
+        customerName: cust?.company || cust?.name,
+      }
+    );
+
+    return drafts.map((li, idx) => {
+      const r = resolved[idx];
+      if (!r) return li;
+      if (r.appliedOffer) {
+        return {
+          ...li,
+          bonus: li.offerManualOverride ? li.bonus : r.bonusQty,
+          discountAmount: li.offerManualOverride ? li.discountAmount : r.discountAmount,
+          appliedOfferId: r.appliedOffer.id,
+          appliedOfferNumber: r.appliedOffer.offerNumber,
+          appliedOfferRule: formatOfferRuleSummary(r.appliedOffer),
+          appliedEligibleQty: r.eligibleQty,
+          appliedFullRateQty: r.fullRateQty,
+          appliedRemainingCap: r.remainingCapAfterLine,
+          appliedLimitingCap: r.limitingCap,
+          appliedCapExhausted: r.capExhausted,
+          appliedHintText: undefined,
+        };
+      }
+      return {
+        ...li,
+        bonus: li.offerManualOverride ? li.bonus : 0,
+        discountAmount: li.offerManualOverride ? li.discountAmount : 0,
+        appliedOfferId: undefined,
+        appliedOfferNumber: undefined,
+        appliedOfferRule: undefined,
+        appliedEligibleQty: 0,
+        appliedFullRateQty: li.quantity,
+        appliedRemainingCap: null,
+        appliedLimitingCap: 'none',
+        appliedCapExhausted: false,
+        appliedHintText: r.pendingMinQtyOffer
+          ? `${r.pendingMinQtyOffer.offer.offerNumber} applies from qty ${r.pendingMinQtyOffer.minQty}`
+          : undefined,
+      };
+    });
+  };
+
   const openNewInvoiceModal = () => {
     setErrorMsg(null);
     const firstCust = customers.find((c) => c.status === 'active') || customers[0];
@@ -335,29 +429,28 @@ export function SalesView({
     setSelectedSalesmanObj(null);
     setInvoiceStatus(rbac.canIssueOrPayInvoice(role) ? 'issued' : 'draft');
     setInvoiceNotes('');
-    setLineItems(
-      firstProd
-        ? (() => {
-            const locked = resolveLockedBatchForProduct(firstProd, stockBatches);
-            return [
-              {
-                productId: firstProd.id,
-                batchNo: locked.batchNo,
-                expiryDate: locked.expiryDate,
-                batchExp: locked.batchExp,
-                batchLocked: locked.isLocked,
-                priceLocked: locked.isPriceLocked,
-                mrp: locked.mrp,
-                unitPrice: locked.tp,
-                quantity: 10,
-                bonus: 1,
-                cartons: 0,
-                discountAmount: 0,
-              },
-            ];
-          })()
-        : []
-    );
+    const initialLines: DraftInvoiceLine[] = firstProd
+      ? (() => {
+          const locked = resolveLockedBatchForProduct(firstProd, stockBatches);
+          return [
+            {
+              productId: firstProd.id,
+              batchNo: locked.batchNo,
+              expiryDate: locked.expiryDate,
+              batchExp: locked.batchExp,
+              batchLocked: locked.isLocked,
+              priceLocked: locked.isPriceLocked,
+              mrp: locked.mrp,
+              unitPrice: locked.tp,
+              quantity: 1,
+              bonus: 0,
+              cartons: 0,
+              discountAmount: 0,
+            },
+          ];
+        })()
+      : [];
+    setLineItems(applyOffersToDraftLines(initialLines, custId, issueDate));
     setShowInvoiceModal(true);
   };
 
@@ -450,19 +543,58 @@ export function SalesView({
         items: validLines,
       });
       setShowInvoiceModal(false);
-      await onReload();
       const q = await getOfflineQueue();
       const queuedOffline = q.some((it) => it.kind === 'create_invoice' && it.payload.clientDocId === createdId);
+
+      // Record consumed offer quantities against day/month/total caps when saved online
+      const capFailures: string[] = [];
+      let loggedOffersCount = 0;
+      if (!queuedOffline && enforcedStatus !== 'void') {
+        const consumedByOffer = new Map<string, number>();
+        for (const li of lineItems) {
+          if (
+            !li.offerManualOverride &&
+            li.appliedOfferId &&
+            (li.appliedEligibleQty || 0) > 0 &&
+            (li.bonus > 0 || li.discountAmount > 0)
+          ) {
+            consumedByOffer.set(
+              li.appliedOfferId,
+              (consumedByOffer.get(li.appliedOfferId) || 0) + (li.appliedEligibleQty || 0)
+            );
+          }
+        }
+        for (const [offerId, usedQty] of consumedByOffer.entries()) {
+          const offerObj = salesOffers.find((o) => o.id === offerId);
+          if (!offerObj || usedQty <= 0) continue;
+          try {
+            await recordSalesOfferUsage(actor, offerObj, usedQty, issueDate);
+            loggedOffersCount += 1;
+          } catch {
+            capFailures.push(offerObj.offerNumber);
+          }
+        }
+      }
+
+      await onReload();
       setStatusNotice(
         queuedOffline || (typeof navigator !== 'undefined' && !navigator.onLine)
           ? {
               tone: 'offline',
               text: `Offline Mode: Invoice #${assignedInvoiceNumber} saved locally on this device — will auto-sync when internet connects.`,
             }
-          : {
-              tone: 'success',
-              text: `Distribution Invoice #${assignedInvoiceNumber} saved successfully.`,
-            }
+          : capFailures.length > 0
+            ? {
+                tone: 'offline',
+                text: `Invoice #${assignedInvoiceNumber} saved, but offer cap usage could not update for: ${capFailures.join(', ')}. Log manually in Sales Offers.`,
+              }
+            : {
+                tone: 'success',
+                text:
+                  loggedOffersCount > 0
+                    ? `Distribution Invoice #${assignedInvoiceNumber} saved & offer cap usage updated (${loggedOffersCount} offer${loggedOffersCount > 1 ? 's' : ''}).`
+                    : `Distribution Invoice #${assignedInvoiceNumber} saved successfully.`,
+              }
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create invoice.');
@@ -1088,8 +1220,16 @@ export function SalesView({
                     required
                     value={selectedCustomerId}
                     onChange={(e) => {
-                      setSelectedCustomerId(e.target.value);
-                      syncDraftDualFromCustomer(e.target.value);
+                      const nextCustId = e.target.value;
+                      setSelectedCustomerId(nextCustId);
+                      syncDraftDualFromCustomer(nextCustId);
+                      setLineItems((prev) =>
+                        applyOffersToDraftLines(
+                          prev.map((li) => ({ ...li, offerManualOverride: false })),
+                          nextCustId,
+                          issueDate
+                        )
+                      );
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
@@ -1252,7 +1392,19 @@ export function SalesView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
-                  <input type="date" required value={issueDate} onChange={(e) => setIssueDate(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    type="date"
+                    required
+                    value={issueDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setIssueDate(nextDate);
+                      setLineItems((prev) =>
+                        applyOffersToDraftLines(prev, selectedCustomerId, nextDate)
+                      );
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Due Date</label>
@@ -1289,7 +1441,7 @@ export function SalesView({
                       const p = products[0];
                       if (p) {
                         const locked = resolveLockedBatchForProduct(p, stockBatches);
-                        setLineItems([
+                        const nextLines: DraftInvoiceLine[] = [
                           ...lineItems,
                           {
                             productId: p.id,
@@ -1305,7 +1457,8 @@ export function SalesView({
                             cartons: 0,
                             discountAmount: 0,
                           },
-                        ]);
+                        ];
+                        setLineItems(applyOffersToDraftLines(nextLines, selectedCustomerId, issueDate));
                       }
                     }}
                     className="text-xs font-medium text-blue-700 hover:text-blue-800"
@@ -1340,7 +1493,8 @@ export function SalesView({
                           options: [],
                         };
                     return (
-                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center min-w-[740px]">
+                    <div key={idx} className="space-y-1 min-w-[740px]">
+                    <div className="grid grid-cols-12 gap-1.5 items-center">
                       <select
                         value={li.productId}
                         onChange={(e) => {
@@ -1368,8 +1522,9 @@ export function SalesView({
                             priceLocked: locked.isPriceLocked,
                             unitPrice: locked.tp,
                             mrp: locked.mrp,
+                            offerManualOverride: false,
                           };
-                          setLineItems(copy);
+                          setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                         }}
                         className="col-span-3 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                       >
@@ -1395,8 +1550,9 @@ export function SalesView({
                               priceLocked: chosen.tp > 0 || chosen.mrp > 0,
                               mrp: chosen.mrp,
                               unitPrice: chosen.tp,
+                              offerManualOverride: false,
                             };
-                            setLineItems(copy);
+                            setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                           }}
                           title="Locked to Purchase batches — select batch to load its fixed Expiry, MRP & TP"
                           className="col-span-2 px-2 py-1.5 text-xs font-mono border border-emerald-300 bg-emerald-50/40 text-slate-900 rounded-lg"
@@ -1454,7 +1610,7 @@ export function SalesView({
                             const copy = [...lineItems];
                             copy[idx].mrp = mrpVal;
                             copy[idx].unitPrice = calcTpFromMrp(mrpVal);
-                            setLineItems(copy);
+                            setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                           }}
                           className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
                         />
@@ -1481,7 +1637,7 @@ export function SalesView({
                             const copy = [...lineItems];
                             copy[idx].unitPrice = tpVal;
                             copy[idx].mrp = calcMrpFromTp(tpVal);
-                            setLineItems(copy);
+                            setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                           }}
                           className="col-span-2 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
                         />
@@ -1492,8 +1648,12 @@ export function SalesView({
                         value={li.quantity}
                         onChange={(e) => {
                           const copy = [...lineItems];
-                          copy[idx].quantity = Math.max(1, Number(e.target.value) || 1);
-                          setLineItems(copy);
+                          copy[idx] = {
+                            ...copy[idx],
+                            quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                            offerManualOverride: false,
+                          };
+                          setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                         }}
                         className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
                       />
@@ -1503,10 +1663,18 @@ export function SalesView({
                         value={li.bonus}
                         onChange={(e) => {
                           const copy = [...lineItems];
-                          copy[idx].bonus = Math.max(0, Number(e.target.value) || 0);
+                          copy[idx] = {
+                            ...copy[idx],
+                            bonus: Math.max(0, Number(e.target.value) || 0),
+                            offerManualOverride: true,
+                          };
                           setLineItems(copy);
                         }}
-                        className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                        className={`col-span-1 px-2 py-1.5 text-xs font-mono text-right border rounded-lg ${
+                          li.appliedOfferId && !li.offerManualOverride && li.bonus > 0
+                            ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
+                            : 'border-slate-300'
+                        }`}
                       />
                       <input
                         type="number"
@@ -1515,19 +1683,77 @@ export function SalesView({
                         value={li.discountAmount}
                         onChange={(e) => {
                           const copy = [...lineItems];
-                          copy[idx].discountAmount = Math.max(0, Number(e.target.value) || 0);
+                          copy[idx] = {
+                            ...copy[idx],
+                            discountAmount: Math.max(0, Number(e.target.value) || 0),
+                            offerManualOverride: true,
+                          };
                           setLineItems(copy);
                         }}
-                        className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                        className={`col-span-1 px-2 py-1.5 text-xs font-mono text-right border rounded-lg ${
+                          li.appliedOfferId && !li.offerManualOverride && li.discountAmount > 0
+                            ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
+                            : 'border-slate-300'
+                        }`}
                       />
                       <button
                         type="button"
-                        onClick={() => setLineItems(lineItems.filter((_, i) => i !== idx))}
+                        onClick={() =>
+                          setLineItems(
+                            applyOffersToDraftLines(
+                              lineItems.filter((_, i) => i !== idx),
+                              selectedCustomerId,
+                              issueDate
+                            )
+                          )
+                        }
                         className="col-span-1 p-1.5 text-slate-400 hover:text-red-700 justify-self-end"
                         aria-label="Remove line"
                       >
                         <X className="w-4 h-4" />
                       </button>
+                    </div>
+                    {(li.appliedOfferId || li.appliedHintText) && (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] leading-tight border bg-slate-50/80 border-slate-200/80">
+                        {li.appliedOfferId ? (
+                          li.appliedCapExhausted ? (
+                            <span className="text-rose-700 font-medium">
+                              {li.appliedOfferNumber}: {li.appliedLimitingCap !== 'none' ? `${li.appliedLimitingCap} ` : ''}cap reached — billed at regular TP
+                            </span>
+                          ) : li.offerManualOverride ? (
+                            <span className="text-slate-600">
+                              {li.appliedOfferNumber} ({li.appliedOfferRule}) · Manual override active
+                            </span>
+                          ) : (li.appliedFullRateQty || 0) > 0 ? (
+                            <span className="text-amber-800 font-medium">
+                              {li.appliedOfferNumber} ({li.appliedOfferRule}) · {li.appliedEligibleQty} on offer, {li.appliedFullRateQty} at regular TP ({li.appliedLimitingCap} cap)
+                            </span>
+                          ) : (
+                            <span className="text-emerald-800 font-medium">
+                              {li.appliedOfferNumber} ({li.appliedOfferRule}) · Auto-applied
+                              {li.appliedRemainingCap !== null && li.appliedLimitingCap !== 'none'
+                                ? ` · ${li.appliedRemainingCap} left (${li.appliedLimitingCap})`
+                                : ''}
+                            </span>
+                          )
+                        ) : (
+                          <span className="text-slate-500">{li.appliedHintText}</span>
+                        )}
+                        {li.appliedOfferId && li.offerManualOverride && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const copy = [...lineItems];
+                              copy[idx] = { ...copy[idx], offerManualOverride: false };
+                              setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
+                            }}
+                            className="text-blue-700 hover:text-blue-900 font-semibold whitespace-nowrap"
+                          >
+                            Re-apply offer
+                          </button>
+                        )}
+                      </div>
+                    )}
                     </div>
                     );
                   })}

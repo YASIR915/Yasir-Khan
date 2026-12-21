@@ -13,6 +13,7 @@ import {
   matchStockBatchesToOffers,
   normalizeExpiryMonth,
   parseExpiryList,
+  resolveInvoiceLinesWithOffers,
   summarizeSalesOffers,
 } from './salesOffersEngine.ts';
 
@@ -249,4 +250,94 @@ test('summarizeSalesOffers and formatOfferRuleSummary work accurately', () => {
     ),
     '5% Disc · Buy 10 + 2 Bonus · Cap: 100/Mo · Exp: 04-2027'
   );
+});
+
+test('resolveInvoiceLinesWithOffers auto-applies 1+1 bonus, discount %, and shares cap across invoice lines', () => {
+  const offers: SalesOffer[] = [
+    makeOffer({
+      id: 'one_plus_one',
+      offerNumber: 'OFR-2026-0010',
+      company: 'GETZ',
+      productIds: ['p1'],
+      productCodes: ['GZ-1'],
+      minQty: 1,
+      bonusQty: 1,
+      discountPct: 0,
+      maxQtyPerDay: 5,
+      usedQtyDayKey: '2026-12-21',
+      usedQtyToday: 0,
+    }),
+    makeOffer({
+      id: 'disc_cap',
+      offerNumber: 'OFR-2026-0011',
+      company: 'GETZ',
+      productIds: ['p2'],
+      productCodes: ['GZ-2'],
+      minQty: 1,
+      bonusQty: 0,
+      discountPct: 10,
+      maxQtyPerMonth: 100,
+      usedQtyMonthKey: '2026-12',
+      usedQtyThisMonth: 96,
+    }),
+    makeOffer({
+      id: 'slab_offer',
+      offerNumber: 'OFR-2026-0012',
+      company: 'GETZ',
+      productIds: ['p3'],
+      productCodes: ['GZ-3'],
+      minQty: 5,
+      bonusQty: 1,
+      discountPct: 0,
+    }),
+  ];
+
+  // Press "1" on 1+1 offer -> immediately gets 1 bonus, 4 remaining today
+  const single = resolveInvoiceLinesWithOffers(
+    offers,
+    [{ productId: 'p1', productCode: 'GZ-1', company: 'GETZ', quantity: 1, unitPrice: 100 }],
+    { asOfDate: '2026-12-21' }
+  );
+  assert.equal(single[0].appliedOffer?.id, 'one_plus_one');
+  assert.equal(single[0].bonusQty, 1);
+  assert.equal(single[0].eligibleQty, 1);
+  assert.equal(single[0].fullRateQty, 0);
+  assert.equal(single[0].remainingCapAfterLine, 4);
+
+  // Two lines sharing 1+1 daily cap of 5: line 1 qty 3 -> 3 bonus (2 left), line 2 qty 4 -> 2 bonus + 2 regular TP (0 left)
+  const shared = resolveInvoiceLinesWithOffers(
+    offers,
+    [
+      { productId: 'p1', productCode: 'GZ-1', company: 'GETZ', quantity: 3, unitPrice: 100 },
+      { productId: 'p1', productCode: 'GZ-1', company: 'GETZ', quantity: 4, unitPrice: 100 },
+      { productId: 'p1', productCode: 'GZ-1', company: 'GETZ', quantity: 2, unitPrice: 100 },
+      { productId: 'p2', productCode: 'GZ-2', company: 'GETZ', quantity: 10, unitPrice: 200 },
+      { productId: 'p3', productCode: 'GZ-3', company: 'GETZ', quantity: 1, unitPrice: 50 },
+    ],
+    { asOfDate: '2026-12-21' }
+  );
+
+  assert.equal(shared[0].bonusQty, 3);
+  assert.equal(shared[0].remainingCapAfterLine, 2);
+
+  assert.equal(shared[1].bonusQty, 2);
+  assert.equal(shared[1].eligibleQty, 2);
+  assert.equal(shared[1].fullRateQty, 2);
+  assert.equal(shared[1].remainingCapAfterLine, 0);
+
+  assert.equal(shared[2].capExhausted, true);
+  assert.equal(shared[2].bonusQty, 0);
+  assert.equal(shared[2].fullRateQty, 2);
+
+  // Monthly cap 100 with 96 used -> only 4 get 10% off (4 * 200 * 0.1 = 80), 6 at regular TP
+  assert.equal(shared[3].appliedOffer?.id, 'disc_cap');
+  assert.equal(shared[3].eligibleQty, 4);
+  assert.equal(shared[3].fullRateQty, 6);
+  assert.equal(shared[3].discountAmount, 80);
+  assert.equal(shared[3].limitingCap, 'month');
+
+  // Slab offer minQty=5 when qty=1 -> 0 bonus, helpful minQty hint
+  assert.equal(shared[4].appliedOffer, null);
+  assert.equal(shared[4].bonusQty, 0);
+  assert.equal(shared[4].pendingMinQtyOffer?.minQty, 5);
 });

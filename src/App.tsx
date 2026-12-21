@@ -2251,6 +2251,7 @@ function ErpWorkspace() {
               stockBatches={stockBatches}
               salesReps={salesReps}
               salesmen={salesmen}
+              salesOffers={salesOffers}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}
             />

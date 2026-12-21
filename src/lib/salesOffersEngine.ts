@@ -699,3 +699,164 @@ export function summarizeSalesOffers(
     bonusApprovalsPending,
   };
 }
+
+export interface InvoiceOfferDraftLine {
+  productId: string;
+  productCode?: string;
+  company?: string;
+  batchNo?: string;
+  expiryDate?: string;
+  quantity: number;
+  unitPrice: number;
+  manualOverride?: boolean;
+}
+
+export interface InvoiceLineOfferResolution {
+  appliedOffer: SalesOffer | null;
+  bonusQty: number;
+  discountAmount: number;
+  eligibleQty: number;
+  fullRateQty: number;
+  remainingCapAfterLine: number | null;
+  limitingCap: OfferCapSplit['limitingCap'];
+  capExhausted: boolean;
+  pendingMinQtyOffer: { offer: SalesOffer; minQty: number } | null;
+  manualOverride: boolean;
+}
+
+/**
+ * Evaluates all invoice lines sequentially against active approved offers so:
+ * - Typing qty (e.g. "1" on a 1+1 approval) immediately auto-fills bonus & discount
+ * - Multiple lines sharing the same offer share its remaining Day / Month / Total cap
+ * - Any quantity above the remaining cap bills at regular TP (zero extra bonus/discount)
+ */
+export function resolveInvoiceLinesWithOffers(
+  offers: SalesOffer[],
+  lines: InvoiceOfferDraftLine[],
+  context: { asOfDate: string; customerId?: string; customerName?: string }
+): InvoiceLineOfferResolution[] {
+  const inInvoiceUsedByOffer = new Map<string, number>();
+
+  return lines.map((line) => {
+    const qty = Math.max(0, Math.floor(Number(line.quantity) || 0));
+    const unitPrice = Math.max(0, Number(line.unitPrice) || 0);
+
+    if (!line.productId || qty <= 0) {
+      return {
+        appliedOffer: null,
+        bonusQty: 0,
+        discountAmount: 0,
+        eligibleQty: 0,
+        fullRateQty: qty,
+        remainingCapAfterLine: null,
+        limitingCap: 'none',
+        capExhausted: false,
+        pendingMinQtyOffer: null,
+        manualOverride: Boolean(line.manualOverride),
+      };
+    }
+
+    const candidates = findApplicableOffers(offers, {
+      asOfDate: context.asOfDate,
+      company: line.company,
+      customerId: context.customerId,
+      customerName: context.customerName,
+      productId: line.productId,
+      productCode: line.productCode,
+      expiryDate: line.expiryDate,
+      batchCode: line.batchNo,
+      qty,
+      unitPrice,
+      includeExhausted: true,
+    });
+
+    if (candidates.length === 0) {
+      // Check if an active offer exists for this item/customer/batch with a higher minQty
+      const minQtyCandidates = findApplicableOffers(offers, {
+        asOfDate: context.asOfDate,
+        company: line.company,
+        customerId: context.customerId,
+        customerName: context.customerName,
+        productId: line.productId,
+        productCode: line.productCode,
+        expiryDate: line.expiryDate,
+        batchCode: line.batchNo,
+        qty: 999999,
+        unitPrice,
+        includeExhausted: false,
+      }).filter((m) => Math.max(1, Math.floor(Number(m.offer.minQty) || 1)) > qty);
+
+      const bestHint = minQtyCandidates[0];
+      return {
+        appliedOffer: null,
+        bonusQty: 0,
+        discountAmount: 0,
+        eligibleQty: 0,
+        fullRateQty: qty,
+        remainingCapAfterLine: null,
+        limitingCap: 'none',
+        capExhausted: false,
+        pendingMinQtyOffer: bestHint
+          ? { offer: bestHint.offer, minQty: Math.max(1, Math.floor(Number(bestHint.offer.minQty) || 1)) }
+          : null,
+        manualOverride: Boolean(line.manualOverride),
+      };
+    }
+
+    // Re-evaluate each candidate with its own in-invoice running usage offset
+    const scored = candidates.map((m) => {
+      const priorInInvoice = inInvoiceUsedByOffer.get(m.offer.id) || 0;
+      const base = getEffectiveUsedQty(m.offer, context.asOfDate);
+      const capSplit = computeOfferCapSplit(m.offer, qty, unitPrice, context.asOfDate, {
+        usedToday: base.usedToday + priorInInvoice,
+        usedThisMonth: base.usedThisMonth + priorInInvoice,
+        usedTotal: base.usedTotal + priorInInvoice,
+      });
+      return {
+        offer: m.offer,
+        specificityScore: m.specificityScore,
+        capSplit,
+      };
+    });
+
+    scored.sort((a, b) => {
+      const aAvail = !a.capSplit.capExhausted && a.capSplit.eligibleQty > 0 ? 1 : 0;
+      const bAvail = !b.capSplit.capExhausted && b.capSplit.eligibleQty > 0 ? 1 : 0;
+      if (bAvail !== aAvail) return bAvail - aAvail;
+      if (b.specificityScore !== a.specificityScore) return b.specificityScore - a.specificityScore;
+      if (b.capSplit.discountAmount !== a.capSplit.discountAmount) {
+        return b.capSplit.discountAmount - a.capSplit.discountAmount;
+      }
+      return b.capSplit.bonusQty - a.capSplit.bonusQty;
+    });
+
+    const winner = scored[0];
+    const { capSplit, offer } = winner;
+    const isManual = Boolean(line.manualOverride);
+
+    if (!isManual && !capSplit.capExhausted && capSplit.eligibleQty > 0) {
+      inInvoiceUsedByOffer.set(
+        offer.id,
+        (inInvoiceUsedByOffer.get(offer.id) || 0) + capSplit.eligibleQty
+      );
+    }
+
+    const remainingCapAfterLine =
+      capSplit.remainingCapQty !== null
+        ? Math.max(0, capSplit.remainingCapQty - (isManual ? 0 : capSplit.eligibleQty))
+        : null;
+
+    return {
+      appliedOffer: offer,
+      bonusQty: capSplit.bonusQty,
+      discountAmount: capSplit.discountAmount,
+      eligibleQty: capSplit.eligibleQty,
+      fullRateQty: capSplit.fullRateQty,
+      remainingCapAfterLine,
+      limitingCap: capSplit.limitingCap,
+      capExhausted: capSplit.capExhausted,
+      pendingMinQtyOffer: null,
+      manualOverride: isManual,
+    };
+  });
+}
