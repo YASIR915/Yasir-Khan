@@ -1241,10 +1241,22 @@ async function createServer() {
           receiverType: 'salesman' | 'staff' | 'custom';
           receiverMobile?: string;
           signatureDataUrl?: string;
+          receivingPhotoDataUrl?: string;
           otpCode?: string;
           remarks?: string;
         };
         if (!h.receiverName?.trim()) throw new Error('Receiver name is required.');
+        const safeSig =
+          h.signatureDataUrl && /^data:image\/(jpeg|jpg|png|webp);base64,/.test(h.signatureDataUrl) && h.signatureDataUrl.length <= 88000
+            ? h.signatureDataUrl
+            : undefined;
+        const safePhoto =
+          h.receivingPhotoDataUrl && /^data:image\/(jpeg|jpg|png|webp);base64,/.test(h.receivingPhotoDataUrl) && h.receivingPhotoDataUrl.length <= 155000
+            ? h.receivingPhotoDataUrl
+            : undefined;
+        const safeOtp = h.otpCode?.trim() || undefined;
+        const proofType =
+          safeSig && safePhoto ? 'both' : safeSig ? 'signature' : safePhoto ? 'photo' : safeOtp ? 'otp' : 'none';
         const updated: CCVDocument = {
           ...current,
           status: 'Handed Over',
@@ -1253,8 +1265,10 @@ async function createServer() {
             receiverName: h.receiverName.trim(),
             receiverType: h.receiverType || 'salesman',
             receiverMobile: h.receiverMobile?.trim() || undefined,
-            signatureDataUrl: h.signatureDataUrl,
-            otpCode: h.otpCode?.trim() || undefined,
+            signatureDataUrl: safeSig,
+            receivingPhotoDataUrl: safePhoto,
+            receivingProofType: proofType,
+            otpCode: safeOtp,
             handoverAt: nowIso,
             handedOverByUid: caller.uid,
             handedOverByName: caller.displayName,

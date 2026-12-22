@@ -626,17 +626,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidSalesOffer(data) {
+    function isValidSalesOfferKeys(data) {
       return data.keys().hasAll(['orgId', 'offerNumber', 'title', 'offerType', 'status', 'company', 'validFrom', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'usedCount', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'offerNumber', 'title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
-        && isOrgData(data)
+        && data.keys()
+          .removeAll(['orgId', 'offerNumber', 'title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty'])
+          .removeAll(['discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+          .size() == 0;
+    }
+
+    function isValidSalesOfferCore(data) {
+      return isOrgData(data)
         && data.offerNumber is string && data.offerNumber.size() >= 7 && data.offerNumber.size() <= 32 && data.offerNumber.matches('^OFR-[0-9]{4}-[0-9]{4,}$')
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.offerType in ['trade_offer', 'discount_approval', 'bonus_approval', 'special_rate']
         && (!('offerScope' in data) || data.offerScope in ['general', 'expiry_batch'])
         && data.status in ['pending', 'approved', 'rejected', 'expired']
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
-        && isOptStr(data, 'customerId', 128)
+        && data.validFrom is string && data.validFrom.size() >= 4 && data.validFrom.size() <= 20
+        && isOptStr(data, 'validTo', 20);
+    }
+
+    function isValidSalesOfferTargets(data) {
+      return isOptStr(data, 'customerId', 128)
         && isOptStr(data, 'customerCode', 40)
         && isOptStr(data, 'customerName', 140)
         && (!('customerIds' in data) || isStringList(data.customerIds, 150))
@@ -649,10 +660,11 @@ service cloud.firestore {
         && (!('productNames' in data) || isStringList(data.productNames, 150))
         && (!('targetExpiries' in data) || isStringList(data.targetExpiries, 30))
         && (!('targetBatches' in data) || isStringList(data.targetBatches, 40))
-        && isOptStr(data, 'companyMailRef', 120)
-        && data.validFrom is string && data.validFrom.size() >= 4 && data.validFrom.size() <= 20
-        && isOptStr(data, 'validTo', 20)
-        && data.minQty is number && data.minQty >= 1
+        && isOptStr(data, 'companyMailRef', 120);
+    }
+
+    function isValidSalesOfferTerms(data) {
+      return data.minQty is number && data.minQty >= 1
         && data.bonusQty is number && data.bonusQty >= 0
         && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
         && data.flatDiscountAmount is number && data.flatDiscountAmount >= 0
@@ -666,8 +678,11 @@ service cloud.firestore {
         && isOptStr(data, 'usedQtyDayKey', 20)
         && isOptNonNeg(data, 'usedQtyToday')
         && isOptNonNeg(data, 'maxUsageCount')
-        && data.usedCount is number && data.usedCount >= 0
-        && isOptStr(data, 'salesmanName', 120)
+        && data.usedCount is number && data.usedCount >= 0;
+    }
+
+    function isValidSalesOfferAudit(data) {
+      return isOptStr(data, 'salesmanName', 120)
         && isOptStr(data, 'remarks', 400)
         && isOptStr(data, 'approvedBy', 128)
         && isOptStr(data, 'approvedByName', 100)
@@ -677,6 +692,14 @@ service cloud.firestore {
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesOffer(data) {
+      return isValidSalesOfferKeys(data)
+        && isValidSalesOfferCore(data)
+        && isValidSalesOfferTargets(data)
+        && isValidSalesOfferTerms(data)
+        && isValidSalesOfferAudit(data);
     }
 
     function isValidCashBookEntry(data) {
@@ -974,11 +997,13 @@ service cloud.firestore {
     function isValidCCVHandover(handover) {
       return handover is map
         && handover.keys().hasAll(['receiverName', 'receiverType', 'handoverAt', 'handedOverByUid', 'handedOverByName'])
-        && handover.keys().hasOnly(['receiverName', 'receiverType', 'receiverMobile', 'signatureDataUrl', 'otpCode', 'handoverAt', 'handedOverByUid', 'handedOverByName', 'remarks'])
+        && handover.keys().hasOnly(['receiverName', 'receiverType', 'receiverMobile', 'signatureDataUrl', 'receivingPhotoDataUrl', 'receivingProofType', 'otpCode', 'handoverAt', 'handedOverByUid', 'handedOverByName', 'remarks'])
         && handover.receiverName is string && handover.receiverName.size() >= 1 && handover.receiverName.size() <= 120
         && handover.receiverType in ['salesman', 'staff', 'custom']
         && (!('receiverMobile' in handover) || (handover.receiverMobile is string && handover.receiverMobile.size() <= 40))
-        && (!('signatureDataUrl' in handover) || (handover.signatureDataUrl is string && handover.signatureDataUrl.size() <= 90000))
+        && (!('signatureDataUrl' in handover) || (handover.signatureDataUrl is string && handover.signatureDataUrl.size() <= 90000 && handover.signatureDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('receivingPhotoDataUrl' in handover) || (handover.receivingPhotoDataUrl is string && handover.receivingPhotoDataUrl.size() <= 160000 && handover.receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('receivingProofType' in handover) || handover.receivingProofType in ['signature', 'photo', 'both', 'otp', 'none'])
         && (!('otpCode' in handover) || (handover.otpCode is string && handover.otpCode.size() <= 16))
         && handover.handoverAt is string && handover.handoverAt.size() <= 40
         && isValidId(handover.handedOverByUid)
@@ -1161,6 +1186,155 @@ service cloud.firestore {
         || (counterId.matches('^claim_[0-9]{4}$') && isManagerOrAdmin())
         || (counterId.matches('^stl_[0-9]{4}$') && isManagerOrAdmin())
         || (counterId.matches('^offer_[0-9]{4}$') && isActiveStaff());
+    }
+
+    function isValidPharmaReturn(data) {
+      return data.keys().hasAll(['orgId', 'returnNumber', 'returnType', 'returnDate', 'company', 'partyName', 'prodCode', 'prodName', 'qty', 'rate', 'totalAmount', 'condition', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'returnNumber', 'returnType', 'returnDate', 'company', 'partyName', 'partyCode', 'prodCode', 'prodName', 'batchCode', 'expiryDate', 'qty', 'rate', 'totalAmount', 'condition', 'status', 'refNo', 'remarks', 'collectedByName', 'verifiedQty', 'approvedBy', 'approvedByName', 'approvedDate', 'verificationNote', 'erpAdjusted', 'adjustedAt', 'stockAdjustedQty', 'stockBatchId', 'ledgerNoteId', 'addToStock', 'postCreditNote', 'matchStatus', 'soldRefInvoice', 'soldQtyRef', 'requiresAdminApproval', 'adminExceptionApproved', 'adminApprovedBy', 'adminApprovedByName', 'adminApprovedAt', 'exceptionReason', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.returnNumber is string && data.returnNumber.size() >= 4 && data.returnNumber.size() <= 40
+        && data.returnType in ['sales_return', 'company_return']
+        && data.returnDate is string && data.returnDate.size() >= 4 && data.returnDate.size() <= 20
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 140
+        && isOptStr(data, 'partyCode', 40)
+        && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
+        && data.prodName is string && data.prodName.size() >= 1 && data.prodName.size() <= 140
+        && isOptStr(data, 'batchCode', 40)
+        && isOptStr(data, 'expiryDate', 20)
+        && data.qty is number && data.qty > 0
+        && data.rate is number && data.rate >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.condition in ['resaleable', 'short_expiry', 'expired', 'damaged']
+        && data.status in ['pending', 'approved', 'settled', 'rejected']
+        && isOptStr(data, 'refNo', 80)
+        && isOptStr(data, 'remarks', 400)
+        && isOptStr(data, 'collectedByName', 100)
+        && isOptNonNeg(data, 'verifiedQty')
+        && isOptStr(data, 'approvedBy', 128)
+        && isOptStr(data, 'approvedByName', 100)
+        && isOptStr(data, 'approvedDate', 20)
+        && isOptStr(data, 'verificationNote', 300)
+        && (!('erpAdjusted' in data) || data.erpAdjusted is bool)
+        && isOptStr(data, 'adjustedAt', 40)
+        && isOptNonNeg(data, 'stockAdjustedQty')
+        && isOptStr(data, 'stockBatchId', 128)
+        && isOptStr(data, 'ledgerNoteId', 128)
+        && (!('addToStock' in data) || data.addToStock is bool)
+        && (!('postCreditNote' in data) || data.postCreditNote is bool)
+        && (!('matchStatus' in data) || data.matchStatus in ['matched', 'qty_exceeded', 'batch_mismatch', 'item_not_sold', 'customer_no_history'])
+        && isOptStr(data, 'soldRefInvoice', 60)
+        && isOptNonNeg(data, 'soldQtyRef')
+        && (!('requiresAdminApproval' in data) || data.requiresAdminApproval is bool)
+        && (!('adminExceptionApproved' in data) || data.adminExceptionApproved is bool)
+        && isOptStr(data, 'adminApprovedBy', 128)
+        && isOptStr(data, 'adminApprovedByName', 100)
+        && isOptStr(data, 'adminApprovedAt', 40)
+        && isOptStr(data, 'exceptionReason', 400)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBatchRecall(data) {
+      return data.keys().hasAll(['orgId', 'recallNumber', 'recallDate', 'company', 'prodCode', 'prodName', 'batchCode', 'severity', 'reason', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'recallNumber', 'recallDate', 'company', 'prodCode', 'prodName', 'batchCode', 'severity', 'authorityRef', 'reason', 'status', 'resolvedBy', 'resolvedByName', 'resolvedDate', 'resolutionNote', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.recallNumber is string && data.recallNumber.size() >= 4 && data.recallNumber.size() <= 40
+        && data.recallDate is string && data.recallDate.size() >= 4 && data.recallDate.size() <= 20
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
+        && data.prodName is string && data.prodName.size() >= 1 && data.prodName.size() <= 140
+        && data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 40
+        && data.severity in ['critical_drap', 'company_recall', 'quality_hold']
+        && isOptStr(data, 'authorityRef', 100)
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 400
+        && data.status in ['active', 'returned_to_company', 'resolved']
+        && isOptStr(data, 'resolvedBy', 128)
+        && isOptStr(data, 'resolvedByName', 100)
+        && isOptStr(data, 'resolvedDate', 20)
+        && isOptStr(data, 'resolutionNote', 300)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDamagedStock(data) {
+      return data.keys().hasAll(['orgId', 'damageNumber', 'damageDate', 'company', 'prodCode', 'prodName', 'batchCode', 'qty', 'transferredQty', 'remainingQty', 'rate', 'totalValue', 'reason', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'damageNumber', 'damageDate', 'company', 'prodCode', 'prodName', 'batchCode', 'expiryDate', 'qty', 'transferredQty', 'remainingQty', 'rate', 'totalValue', 'reason', 'status', 'sourceStockBatchId', 'sourceReturnId', 'transferType', 'transferTo', 'transferRef', 'transferDate', 'receiverName', 'receiverMobile', 'signatureDataUrl', 'receivingPhotoDataUrl', 'remarks', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.damageNumber is string && data.damageNumber.size() >= 4 && data.damageNumber.size() <= 40
+        && data.damageDate is string && data.damageDate.size() >= 4 && data.damageDate.size() <= 20
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
+        && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
+        && data.prodName is string && data.prodName.size() >= 1 && data.prodName.size() <= 140
+        && data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 40
+        && isOptStr(data, 'expiryDate', 20)
+        && data.qty is number && data.qty > 0
+        && data.transferredQty is number && data.transferredQty >= 0
+        && data.remainingQty is number && data.remainingQty >= 0
+        && data.rate is number && data.rate >= 0
+        && data.totalValue is number && data.totalValue >= 0
+        && data.reason in ['breakage', 'box_crushed', 'moisture', 'transport', 'temp_excursion', 'other']
+        && data.status in ['in_damage', 'partial_out', 'transferred_out', 'disposed', 'restored']
+        && isOptStr(data, 'sourceStockBatchId', 128)
+        && isOptStr(data, 'sourceReturnId', 128)
+        && (!('transferType' in data) || data.transferType in ['company_return', 'quarantine_transfer', 'disposal'])
+        && isOptStr(data, 'transferTo', 140)
+        && isOptStr(data, 'transferRef', 80)
+        && isOptStr(data, 'transferDate', 20)
+        && isOptStr(data, 'receiverName', 120)
+        && isOptStr(data, 'receiverMobile', 40)
+        && (!('signatureDataUrl' in data) || (data.signatureDataUrl is string && data.signatureDataUrl.size() <= 90000 && data.signatureDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('receivingPhotoDataUrl' in data) || (data.receivingPhotoDataUrl is string && data.receivingPhotoDataUrl.size() <= 160000 && data.receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && isOptStr(data, 'remarks', 400)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPdcCheque(data) {
+      return data.keys().hasAll(['orgId', 'direction', 'chequeNo', 'bankName', 'partyName', 'issueDate', 'clearingDate', 'amount', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'direction', 'chequeNo', 'bankName', 'partyName', 'company', 'issueDate', 'clearingDate', 'amount', 'status', 'remarks', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.direction in ['received', 'issued']
+        && data.chequeNo is string && data.chequeNo.size() >= 1 && data.chequeNo.size() <= 40
+        && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100
+        && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 140
+        && isOptStr(data, 'company', 60)
+        && data.issueDate is string && data.issueDate.size() >= 4 && data.issueDate.size() <= 20
+        && data.clearingDate is string && data.clearingDate.size() >= 4 && data.clearingDate.size() <= 20
+        && data.amount is number && data.amount > 0
+        && data.status in ['pending', 'deposited', 'cleared', 'bounced']
+        && isOptStr(data, 'remarks', 400)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComplianceLog(data) {
+      return data.keys().hasAll(['orgId', 'logType', 'logDate', 'unitOrItem', 'checkedBy', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'logType', 'logDate', 'logTime', 'unitOrItem', 'tempC', 'inRange', 'batchCode', 'qty', 'actionType', 'partyOrRef', 'checkedBy', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.logType in ['cold_chain', 'narcotics']
+        && data.logDate is string && data.logDate.size() >= 4 && data.logDate.size() <= 20
+        && isOptStr(data, 'logTime', 12)
+        && data.unitOrItem is string && data.unitOrItem.size() >= 1 && data.unitOrItem.size() <= 140
+        && (!('tempC' in data) || (data.tempC is number && data.tempC >= -40 && data.tempC <= 60))
+        && (!('inRange' in data) || data.inRange is bool)
+        && isOptStr(data, 'batchCode', 40)
+        && isOptNonNeg(data, 'qty')
+        && (!('actionType' in data) || data.actionType in ['receipt', 'issue', 'check', 'alert'])
+        && isOptStr(data, 'partyOrRef', 140)
+        && data.checkedBy is string && data.checkedBy.size() >= 1 && data.checkedBy.size() <= 100
+        && isOptStr(data, 'remarks', 400)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // -------------------------------------------------------------------------
@@ -2287,6 +2461,177 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // Sales Returns (Credit Notes) & Company Returns (Debit Notes)
+    // Two-stage workflow: staff creates strictly 'pending' (not ERP-adjusted); Manager/Admin verifies & approves to post ERP stock/ledger.
+    match /pharmaReturns/{returnId} {
+      allow get: if isActiveStaff() && isValidId(returnId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isActiveStaff()
+        && isValidId(returnId)
+        && isValidPharmaReturn(incoming())
+        && incoming().status == 'pending'
+        && (!('erpAdjusted' in incoming()) || incoming().erpAdjusted == false)
+        && (!('adminExceptionApproved' in incoming()) || incoming().adminExceptionApproved == false)
+        && !('adminApprovedBy' in incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(returnId)
+        && isOrgData(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().returnNumber == existing().returnNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'condition', 'verifiedQty', 'totalAmount', 'refNo', 'remarks', 'approvedBy', 'approvedByName', 'approvedDate', 'verificationNote', 'erpAdjusted', 'adjustedAt', 'stockAdjustedQty', 'stockBatchId', 'ledgerNoteId', 'addToStock', 'postCreditNote', 'adminExceptionApproved', 'adminApprovedBy', 'adminApprovedByName', 'adminApprovedAt', 'updatedAt'])
+        && (
+          isAdmin()
+          || (
+            !incoming().diff(existing()).affectedKeys().hasAny(['adminExceptionApproved', 'adminApprovedBy', 'adminApprovedByName', 'adminApprovedAt'])
+            && (
+              !('requiresAdminApproval' in existing())
+              || existing().requiresAdminApproval == false
+              || ('adminExceptionApproved' in existing() && existing().adminExceptionApproved == true)
+              || incoming().status == 'rejected'
+            )
+          )
+        )
+        && incoming().status in ['pending', 'approved', 'settled', 'rejected']
+        && incoming().condition in ['resaleable', 'short_expiry', 'expired', 'damaged']
+        && isOptNonNeg(incoming(), 'verifiedQty')
+        && incoming().totalAmount is number && incoming().totalAmount >= 0
+        && isOptStr(incoming(), 'refNo', 80)
+        && isOptStr(incoming(), 'remarks', 400)
+        && isOptStr(incoming(), 'approvedBy', 128)
+        && isOptStr(incoming(), 'approvedByName', 100)
+        && isOptStr(incoming(), 'approvedDate', 20)
+        && isOptStr(incoming(), 'verificationNote', 300)
+        && (!('erpAdjusted' in incoming()) || incoming().erpAdjusted is bool)
+        && isOptStr(incoming(), 'adjustedAt', 40)
+        && isOptNonNeg(incoming(), 'stockAdjustedQty')
+        && isOptStr(incoming(), 'stockBatchId', 128)
+        && isOptStr(incoming(), 'ledgerNoteId', 128)
+        && (!('addToStock' in incoming()) || incoming().addToStock is bool)
+        && (!('postCreditNote' in incoming()) || incoming().postCreditNote is bool)
+        && (!('adminExceptionApproved' in incoming()) || incoming().adminExceptionApproved is bool)
+        && isOptStr(incoming(), 'adminApprovedBy', 128)
+        && isOptStr(incoming(), 'adminApprovedByName', 100)
+        && isOptStr(incoming(), 'adminApprovedAt', 40);
+      allow delete: if isAdmin() && isValidId(returnId);
+    }
+
+    // Post-Dated Cheques (PDC) Tracker
+    match /pdcCheques/{chequeId} {
+      allow get: if isActiveStaff() && isValidId(chequeId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(chequeId)
+        && isValidPdcCheque(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(chequeId)
+        && isOrgData(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'clearingDate', 'remarks', 'updatedAt'])
+        && incoming().status in ['pending', 'deposited', 'cleared', 'bounced']
+        && incoming().clearingDate is string && incoming().clearingDate.size() >= 4 && incoming().clearingDate.size() <= 20
+        && isOptStr(incoming(), 'remarks', 400);
+      allow delete: if isAdmin() && isValidId(chequeId);
+    }
+
+    // Cold-Chain Temperature & Narcotics Compliance Register
+    match /complianceLogs/{logId} {
+      allow get: if isActiveStaff() && isValidId(logId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isActiveStaff()
+        && isValidId(logId)
+        && isValidComplianceLog(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(logId)
+        && isOrgData(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['remarks', 'inRange', 'updatedAt'])
+        && isOptStr(incoming(), 'remarks', 400)
+        && (!('inRange' in incoming()) || incoming().inRange is bool);
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    // Batch Recall & Quarantine Protocol (DRAP / Company Recalls & Quality Holds)
+    match /batchRecalls/{recallId} {
+      allow get: if isActiveStaff() && isValidId(recallId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(recallId)
+        && isValidBatchRecall(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(recallId)
+        && isOrgData(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().recallNumber == existing().recallNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'severity', 'authorityRef', 'reason', 'resolvedBy', 'resolvedByName', 'resolvedDate', 'resolutionNote', 'updatedAt'])
+        && incoming().status in ['active', 'returned_to_company', 'resolved']
+        && incoming().severity in ['critical_drap', 'company_recall', 'quality_hold']
+        && isOptStr(incoming(), 'authorityRef', 100)
+        && incoming().reason is string && incoming().reason.size() >= 1 && incoming().reason.size() <= 400
+        && isOptStr(incoming(), 'resolvedBy', 128)
+        && isOptStr(incoming(), 'resolvedByName', 100)
+        && isOptStr(incoming(), 'resolvedDate', 20)
+        && isOptStr(incoming(), 'resolutionNote', 300);
+      allow delete: if isAdmin() && isValidId(recallId);
+    }
+
+    // Damage Stock Quarantine & Transfer Out (excluded from Sales Invoices, allowed in Transfer Out)
+    match /damagedStock/{damageId} {
+      allow get: if isActiveStaff() && isValidId(damageId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(damageId)
+        && isValidDamagedStock(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(damageId)
+        && isOrgData(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().damageNumber == existing().damageNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['transferredQty', 'remainingQty', 'status', 'transferType', 'transferTo', 'transferRef', 'transferDate', 'receiverName', 'receiverMobile', 'signatureDataUrl', 'receivingPhotoDataUrl', 'remarks', 'updatedAt'])
+        && incoming().transferredQty is number && incoming().transferredQty >= 0
+        && incoming().remainingQty is number && incoming().remainingQty >= 0
+        && incoming().status in ['in_damage', 'partial_out', 'transferred_out', 'disposed', 'restored']
+        && (!('transferType' in incoming()) || incoming().transferType in ['company_return', 'quarantine_transfer', 'disposal'])
+        && isOptStr(incoming(), 'transferTo', 140)
+        && isOptStr(incoming(), 'transferRef', 80)
+        && isOptStr(incoming(), 'transferDate', 20)
+        && isOptStr(incoming(), 'receiverName', 120)
+        && isOptStr(incoming(), 'receiverMobile', 40)
+        && (!('signatureDataUrl' in incoming()) || (incoming().signatureDataUrl is string && incoming().signatureDataUrl.size() <= 90000 && incoming().signatureDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('receivingPhotoDataUrl' in incoming()) || (incoming().receivingPhotoDataUrl is string && incoming().receivingPhotoDataUrl.size() <= 160000 && incoming().receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && isOptStr(incoming(), 'remarks', 400);
+      allow delete: if isAdmin() && isValidId(damageId);
     }
   }
 }

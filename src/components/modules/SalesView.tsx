@@ -22,6 +22,8 @@ import {
   Invoice,
   InvoiceItem,
   InvoiceStatus,
+  BatchRecall,
+  DamagedStockEntry,
   OrgSettings,
   Product,
   SalesmanDocument,
@@ -32,7 +34,11 @@ import {
 } from '../../types/erp';
 import { SalesmanSelect } from '../SalesmanSelect';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } from '../../lib/rbac';
-import { resolveLockedBatchForProduct } from '../../lib/batchLock';
+import { getAvailableProductBatches, resolveLockedBatchForProduct } from '../../lib/batchLock';
+import { formatDaysLeftLabel, pickFefoBatchNo } from '../../lib/expiryAlerts';
+import { checkCustomerLicense } from '../../lib/licenseAlerts';
+import { findActiveBatchRecall } from '../../lib/batchRecallEngine';
+import { inspectBatchDamageHold } from '../../lib/damageStockEngine';
 import { previewNextInvoiceNumber } from '../../lib/invoiceNumberEngine';
 import {
   resolveInvoiceEffectiveNtn,
@@ -77,6 +83,8 @@ interface SalesViewProps {
   salesReps?: SalesRep[];
   salesmen?: SalesmanDocument[];
   salesOffers?: SalesOffer[];
+  batchRecalls?: BatchRecall[];
+  damagedStock?: DamagedStockEntry[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
 }
@@ -126,6 +134,8 @@ export function SalesView({
   salesReps = [],
   salesmen = [],
   salesOffers = [],
+  batchRecalls = [],
+  damagedStock = [],
   newInvoiceTrigger = 0,
   onReload,
 }: SalesViewProps) {
@@ -415,6 +425,16 @@ export function SalesView({
     });
   };
 
+  const resolveFefoLockedBatch = (prod: Product, refDate: string) => {
+    const candidates = getAvailableProductBatches(prod, stockBatches).filter(
+      (b) =>
+        !findActiveBatchRecall(prod.sku, b.batchNo, batchRecalls) &&
+        !inspectBatchDamageHold(prod.sku, b.batchNo, stockBatches, damagedStock).isFullyInDamage
+    );
+    const fefo = pickFefoBatchNo(candidates, refDate || new Date().toISOString().slice(0, 10));
+    return resolveLockedBatchForProduct(prod, stockBatches, fefo?.batchNo);
+  };
+
   const openNewInvoiceModal = () => {
     setErrorMsg(null);
     const firstCust = customers.find((c) => c.status === 'active') || customers[0];
@@ -431,7 +451,7 @@ export function SalesView({
     setInvoiceNotes('');
     const initialLines: DraftInvoiceLine[] = firstProd
       ? (() => {
-          const locked = resolveLockedBatchForProduct(firstProd, stockBatches);
+          const locked = resolveFefoLockedBatch(firstProd, issueDate);
           return [
             {
               productId: firstProd.id,
@@ -503,6 +523,33 @@ export function SalesView({
     if (validLines.length === 0) {
       setErrorMsg('Add at least one valid item line.');
       return;
+    }
+
+    for (const li of lineItems) {
+      const prod = products.find((p) => p.id === li.productId);
+      const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
+      const batchNoToCheck = locked?.batchNo || li.batchNo;
+      const recalled = findActiveBatchRecall(prod?.sku, batchNoToCheck, batchRecalls);
+      if (recalled) {
+        setErrorMsg(
+          `BLOCKED — Batch ${recalled.batchCode} of ${recalled.prodName} is under active ${recalled.severity.replace(/_/g, ' ').toUpperCase()} (${recalled.recallNumber}). Choose another batch or remove this line.`
+        );
+        return;
+      }
+      const dmgHold = inspectBatchDamageHold(prod?.sku, batchNoToCheck, stockBatches, damagedStock);
+      const requestedQty = Math.max(1, li.quantity) + Math.max(0, li.bonus);
+      if (dmgHold.isFullyInDamage) {
+        setErrorMsg(
+          `BLOCKED — All units (${dmgHold.damagedQty}) of batch ${batchNoToCheck} are in Damage Hold. Damaged items cannot be added to Sales Invoices — use Damage Transfer Out (D2).`
+        );
+        return;
+      }
+      if (dmgHold.damagedQty > 0 && dmgHold.saleableQty !== null && requestedQty > dmgHold.saleableQty) {
+        setErrorMsg(
+          `BLOCKED — Only ${dmgHold.saleableQty} saleable units left in batch ${batchNoToCheck} (${dmgHold.damagedQty} units held in Damage Stock). Reduce Qty or use Damage Transfer Out (D2).`
+        );
+        return;
+      }
     }
 
     setBusy(true);
@@ -1240,6 +1287,34 @@ export function SalesView({
                       </option>
                     ))}
                   </select>
+                  {(() => {
+                    const selCust = customers.find((c) => c.id === selectedCustomerId);
+                    if (!selCust) return null;
+                    const lic = checkCustomerLicense(selCust, issueDate || new Date().toISOString().slice(0, 10), 90);
+                    if (!lic.needsAttention) return null;
+                    const isExpired = lic.overallStatus === 'expired';
+                    return (
+                      <div
+                        className={`mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                          isExpired
+                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        <strong className="uppercase">{isExpired ? 'License Alert:' : 'Renewal Soon:'}</strong>
+                        {(lic.licenseStatus === 'expired' || lic.licenseStatus === 'critical' || lic.licenseStatus === 'expiring') && (
+                          <span>
+                            Drug Lic {lic.licenseNo || ''} ({formatDaysLeftLabel(lic.licenseDaysLeft)})
+                          </span>
+                        )}
+                        {(lic.form9Status === 'expired' || lic.form9Status === 'critical' || lic.form9Status === 'expiring') && (
+                          <span>
+                            Form-9 {lic.form9No || ''} ({formatDaysLeftLabel(lic.form9DaysLeft)})
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div>
@@ -1433,14 +1508,14 @@ export function SalesView({
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold text-slate-700">
-                    Items (Batch, Expiry, MRP &amp; TP are auto-locked from Purchase)
+                    Items (FEFO auto-picks earliest valid batch · Batch, Expiry, MRP &amp; TP locked)
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       const p = products[0];
                       if (p) {
-                        const locked = resolveLockedBatchForProduct(p, stockBatches);
+                        const locked = resolveFefoLockedBatch(p, issueDate);
                         const nextLines: DraftInvoiceLine[] = [
                           ...lineItems,
                           {
@@ -1500,7 +1575,7 @@ export function SalesView({
                         onChange={(e) => {
                           const prod = products.find((p) => p.id === e.target.value);
                           const locked = prod
-                            ? resolveLockedBatchForProduct(prod, stockBatches)
+                            ? resolveFefoLockedBatch(prod, issueDate)
                             : {
                                 batchNo: '',
                                 expiryDate: '',
@@ -1713,6 +1788,47 @@ export function SalesView({
                         <X className="w-4 h-4" />
                       </button>
                     </div>
+                    {(() => {
+                      const recalled = findActiveBatchRecall(
+                        lineProd?.sku,
+                        batchInfo.batchNo || li.batchNo,
+                        batchRecalls
+                      );
+                      const dmgHold = inspectBatchDamageHold(
+                        lineProd?.sku,
+                        batchInfo.batchNo || li.batchNo,
+                        stockBatches,
+                        damagedStock
+                      );
+                      return (
+                        <>
+                          {recalled && (
+                            <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-600 text-white flex items-center justify-between gap-2">
+                              <span>
+                                BLOCKED / QUARANTINED — {recalled.recallNumber} ({recalled.batchCode}): {recalled.reason}
+                              </span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Cannot Bill</span>
+                            </div>
+                          )}
+                          {dmgHold.isFullyInDamage ? (
+                            <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-700 text-white flex items-center justify-between gap-2">
+                              <span>
+                                DAMAGE HOLD — All {dmgHold.damagedQty} units of batch {batchInfo.batchNo || li.batchNo} are in Damage Stock (available in Transfer Out only).
+                              </span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Cannot Bill</span>
+                            </div>
+                          ) : dmgHold.damagedQty > 0 ? (
+                            <div className="px-2.5 py-1 rounded text-[11px] font-medium bg-amber-50 border border-amber-300 text-amber-900 flex items-center justify-between gap-2">
+                              <span>
+                                Damage Hold Active: {dmgHold.damagedQty} unit(s) excluded from Sales Invoice
+                                {dmgHold.saleableQty !== null ? ` · ${dmgHold.saleableQty} saleable left` : ''}
+                              </span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Transfer Out Only</span>
+                            </div>
+                          ) : null}
+                        </>
+                      );
+                    })()}
                     {(li.appliedOfferId || li.appliedHintText) && (
                       <div className="flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] leading-tight border bg-slate-50/80 border-slate-200/80">
                         {li.appliedOfferId ? (

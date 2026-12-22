@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Eraser, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import { CCVDocument, CCVMenuLabel, CCVPermissionKey, SalesmanDocument, SalesRep } from '../../../types/erp';
 import { ActorContext } from '../../../lib/erpService';
 import { fetchStaffRoster, StaffRosterItem } from '../../../lib/serverAuthClient';
 import { handoverCCV } from '../../../lib/ccvService';
+import { ReceivingProofCapture, ReceivingProofValue } from '../../ReceivingProofCapture';
 
 interface CCVHandoverModalProps {
   ccv: CCVDocument | null;
@@ -34,19 +35,18 @@ export function CCVHandoverModal({
   const [otpCode, setOtpCode] = useState('');
   const [remarks, setRemarks] = useState('');
   const [staffRoster, setStaffRoster] = useState<StaffRosterItem[]>([]);
-  const [hasSignature, setHasSignature] = useState(false);
+  const [proof, setProof] = useState<ReceivingProofValue>({});
+  const [requireProof, setRequireProof] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const drawingRef = useRef(false);
 
   useEffect(() => {
     if (!ccv) return;
     setErrorMsg(null);
     setOtpCode('');
     setRemarks('');
-    setHasSignature(false);
+    setProof({});
+    setRequireProof(true);
 
     const activeSalesmen = salesmen.filter((s) => s.status === 'active');
     const matchedMaster = activeSalesmen.find(
@@ -90,55 +90,6 @@ export function CCVHandoverModal({
 
   if (!ccv) return null;
 
-  const getPointerPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / Math.max(1, rect.width);
-    const scaleY = canvas.height / Math.max(1, rect.height);
-    return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
-    };
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (!canvas || !ctx) return;
-    canvas.setPointerCapture(e.pointerId);
-    drawingRef.current = true;
-    const pos = getPointerPos(e);
-    ctx.beginPath();
-    ctx.moveTo(pos.x, pos.y);
-    ctx.lineWidth = 2.2;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#0f172a';
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current) return;
-    const ctx = canvasRef.current?.getContext('2d');
-    if (!ctx) return;
-    const pos = getPointerPos(e);
-    ctx.lineTo(pos.x, pos.y);
-    ctx.stroke();
-    setHasSignature(true);
-  };
-
-  const handlePointerUp = () => {
-    drawingRef.current = false;
-  };
-
-  const clearSignature = () => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (!canvas || !ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    setHasSignature(false);
-  };
-
   const generateOtp = () => {
     const code = String(Math.floor(1000 + Math.random() * 9000));
     setOtpCode(code);
@@ -153,9 +104,14 @@ export function CCVHandoverModal({
       return;
     }
 
-    let signatureDataUrl: string | undefined;
-    if (hasSignature && canvasRef.current) {
-      signatureDataUrl = canvasRef.current.toDataURL('image/png');
+    const hasAnyProof = Boolean(
+      proof.signatureDataUrl || proof.receivingPhotoDataUrl || otpCode.trim()
+    );
+    if (requireProof && !hasAnyProof) {
+      setErrorMsg(
+        'Receiving proof lazmi hai: Screen par Signature karein, Signed Page ki Photo upload karein, ya OTP code dalein.'
+      );
+      return;
     }
 
     setBusy(true);
@@ -167,7 +123,8 @@ export function CCVHandoverModal({
           receiverName: cleanName,
           receiverType,
           receiverMobile: receiverMobile.trim() || undefined,
-          signatureDataUrl,
+          signatureDataUrl: proof.signatureDataUrl,
+          receivingPhotoDataUrl: proof.receivingPhotoDataUrl,
           otpCode: otpCode.trim() || undefined,
           remarks: remarks.trim() || undefined,
         },
@@ -392,30 +349,22 @@ export function CCVHandoverModal({
             </div>
           </div>
 
-          {/* Signature Pad */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-medium text-slate-700">Receiver Signature (Optional)</span>
-              <button
-                type="button"
-                onClick={clearSignature}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
-              >
-                <Eraser className="w-3 h-3" />
-                <span>Clear Pad</span>
-              </button>
-            </div>
-            <canvas
-              ref={canvasRef}
-              width={440}
-              height={130}
-              data-testid="ccv-signature-canvas"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={handlePointerUp}
-              className="w-full h-32 bg-slate-50 border border-dashed border-slate-300 rounded-lg touch-none cursor-crosshair"
+          {/* Receiving Proof: Sign on Screen OR Camera / Upload Signed Page Photo */}
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+            <ReceivingProofCapture
+              value={proof}
+              onChange={setProof}
+              testIdPrefix="ccv-signature"
+              label="Receiving Proof (Sign Here OR Upload Signed Page Photo)"
             />
+            <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer pt-1 border-t border-slate-200">
+              <input
+                type="checkbox"
+                checked={requireProof}
+                onChange={(e) => setRequireProof(e.target.checked)}
+              />
+              <span>Require Receiving Proof (Signature, Signed Page Photo, or OTP) before handover</span>
+            </label>
           </div>
 
           <div>

@@ -385,7 +385,12 @@ export async function createSalesOffer(
       // (mirrors the proven erpService.ts createInvoice fallback for bundled tx writes).
       try {
         currentPath = `${safePathBase} [isolated:offer_only]`;
-        await setDoc(doc(db, 'salesOffers', offerId), attempt.payload);
+        const fallbackOfferPayload: Record<string, unknown> = {
+          ...attempt.payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'salesOffers', offerId), fallbackOfferPayload);
       } catch (offerOnlyErr) {
         const allowedKeys = new Set([
           'orgId', 'offerNumber', 'title', 'offerType', 'offerScope', 'status', 'company',
@@ -413,6 +418,85 @@ export async function createSalesOffer(
         const badLists = Object.entries(p)
           .filter(([, v]) => Array.isArray(v) && v.some((item) => typeof item !== 'string'))
           .map(([k]) => k);
+        const optStrLimits: Record<string, number> = {
+          customerId: 128,
+          customerCode: 40,
+          customerName: 140,
+          productId: 128,
+          productCode: 40,
+          productName: 140,
+          companyMailRef: 120,
+          validTo: 20,
+          usedQtyMonthKey: 10,
+          usedQtyDayKey: 20,
+          salesmanName: 120,
+          remarks: 400,
+          approvedBy: 128,
+          approvedByName: 100,
+          decisionDate: 20,
+          decisionNote: 300,
+        };
+        const badOptStrs = Object.entries(optStrLimits)
+          .filter(([k, max]) => k in p && (typeof p[k] !== 'string' || (p[k] as string).length > max))
+          .map(([k]) => `${k}:${typeof p[k]}(${typeof p[k] === 'string' ? (p[k] as string).length : String(p[k])})`);
+        const listLimits: Record<string, number> = {
+          customerIds: 150,
+          customerNames: 150,
+          productIds: 150,
+          productCodes: 150,
+          productNames: 150,
+          targetExpiries: 30,
+          targetBatches: 40,
+        };
+        const listSizes: Record<string, number> = {};
+        const badListLens: string[] = [];
+        for (const [k, max] of Object.entries(listLimits)) {
+          if (k in p) {
+            const arr = p[k];
+            const len = Array.isArray(arr) ? arr.length : -1;
+            listSizes[k] = len;
+            if (!Array.isArray(arr) || len > max || (len > 0 && typeof arr[0] !== 'string')) {
+              badListLens.push(`${k}=${len}`);
+            }
+          }
+        }
+        const idRe = /^[a-zA-Z0-9_-]+$/;
+        const offerNumRe = /^OFR-[0-9]{4}-[0-9]{4,}$/;
+        const predicates = {
+          offerIdOk: typeof offerId === 'string' && offerId.length > 0 && offerId.length <= 128 && idRe.test(offerId),
+          orgOk: p.orgId === 'atlas-hq',
+          offerNumOk:
+            typeof p.offerNumber === 'string' &&
+            p.offerNumber.length >= 7 &&
+            p.offerNumber.length <= 32 &&
+            offerNumRe.test(p.offerNumber),
+          titleOk: typeof p.title === 'string' && p.title.length >= 1 && p.title.length <= 140,
+          titleLen: typeof p.title === 'string' ? p.title.length : -1,
+          companyOk: typeof p.company === 'string' && p.company.length >= 1 && p.company.length <= 60,
+          companyLen: typeof p.company === 'string' ? p.company.length : -1,
+          validFrom: p.validFrom,
+          validFromOk: typeof p.validFrom === 'string' && p.validFrom.length >= 4 && p.validFrom.length <= 20,
+          validTo: p.validTo ?? null,
+          minQtyOk: typeof p.minQty === 'number' && p.minQty >= 1,
+          minQty: p.minQty,
+          bonusQty: p.bonusQty,
+          discountPctOk: typeof p.discountPct === 'number' && p.discountPct >= 0 && p.discountPct <= 100,
+          discountPct: p.discountPct,
+          flatDiscountAmount: p.flatDiscountAmount,
+          createdByOk:
+            typeof p.createdBy === 'string' &&
+            p.createdBy.length > 0 &&
+            p.createdBy.length <= 128 &&
+            idRe.test(p.createdBy),
+          createdByNameOk:
+            typeof p.createdByName === 'string' &&
+            p.createdByName.length >= 1 &&
+            p.createdByName.length <= 100,
+          createdByNameLen: typeof p.createdByName === 'string' ? p.createdByName.length : -1,
+          badOptStrs,
+          listSizes,
+          badListLens,
+        };
         let tokEmail: string | null = null;
         let tokVer: boolean | null = null;
         try {
@@ -438,6 +522,7 @@ export async function createSalesOffer(
             missingKeys,
             badNums,
             badLists,
+            predicates,
             counterExists: attempt.counterExists,
             err: offerOnlyErr instanceof Error ? offerOnlyErr.message : String(offerOnlyErr),
           })

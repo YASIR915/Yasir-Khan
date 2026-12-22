@@ -29,6 +29,7 @@ import { markCCVNotificationSeen, updateCCVWarehouseStatus } from '../../lib/ccv
 import { formatMoney, hasCcvPermission } from '../../lib/rbac';
 import { CCVPrintPreviewModal } from './ccv/CCVPrintPreviewModal';
 import { CCVHandoverModal } from './ccv/CCVHandoverModal';
+import { ReceivingProofModal, ReceivingProofViewerData } from '../ReceivingProofCapture';
 
 interface WarehouseQueueViewProps {
   role: UserRole;
@@ -94,6 +95,7 @@ export function WarehouseQueueView({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [previewCcv, setPreviewCcv] = useState<CCVDocument | null>(null);
   const [handoverTarget, setHandoverTarget] = useState<CCVDocument | null>(null);
+  const [proofViewer, setProofViewer] = useState<ReceivingProofViewerData | null>(null);
 
   const queueCcvs = useMemo(
     () =>
@@ -391,6 +393,31 @@ export function WarehouseQueueView({
                       <span>Handover Goods</span>
                     </button>
                   )}
+
+                  {selectedCcv.handover && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProofViewer({
+                          title: `${ccvLabel} Receiving Proof`,
+                          refNumber: selectedCcv.ccvNumber,
+                          receiverName: selectedCcv.handover!.receiverName,
+                          receiverMobile: selectedCcv.handover!.receiverMobile,
+                          receivedAt: selectedCcv.handover!.handoverAt,
+                          handedOverBy: selectedCcv.handover!.handedOverByName,
+                          otpCode: selectedCcv.handover!.otpCode,
+                          remarks: selectedCcv.handover!.remarks,
+                          proofType: selectedCcv.handover!.receivingProofType,
+                          signatureDataUrl: selectedCcv.handover!.signatureDataUrl,
+                          receivingPhotoDataUrl: selectedCcv.handover!.receivingPhotoDataUrl,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 text-emerald-900 rounded-lg"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>View Receiving Proof</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -521,6 +548,8 @@ export function WarehouseQueueView({
           await onReload();
         }}
       />
+
+      <ReceivingProofModal proof={proofViewer} onClose={() => setProofViewer(null)} />
     </div>
   );
 }

@@ -70,6 +70,7 @@ export const PERMISSION_MATRIX: PermissionMatrixRow[] = [
 export const MR_ONLY_ALLOWED_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>([
   'booker',
   'mr_sales',
+  'returns_hub',
 ]);
 
 export function canAccessModule(
@@ -111,6 +112,15 @@ export function canAccessModule(
     case 'claim_settlements':
     case 'sales_offers':
     case 'expiry_offers':
+    case 'short_expiry':
+    case 'license_alerts':
+    case 'reorder_planner':
+    case 'returns_hub':
+    case 'pdc_tracker':
+    case 'aging_profit':
+    case 'compliance_log':
+    case 'batch_recall':
+    case 'damage_stock':
     case 'party_ledger':
     case 'cash_receipt':
     case 'invoice_receipt':

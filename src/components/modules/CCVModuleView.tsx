@@ -68,6 +68,7 @@ import {
 import { formatMoney, hasCcvPermission } from '../../lib/rbac';
 import { CCVPrintPreviewModal } from './ccv/CCVPrintPreviewModal';
 import { CCVHandoverModal } from './ccv/CCVHandoverModal';
+import { ReceivingProofModal, ReceivingProofViewerData } from '../ReceivingProofCapture';
 
 interface CCVModuleViewProps {
   activeModule: ModuleId;
@@ -223,6 +224,7 @@ export function CCVModuleView({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [previewCcv, setPreviewCcv] = useState<CCVDocument | null>(null);
   const [handoverTarget, setHandoverTarget] = useState<CCVDocument | null>(null);
+  const [proofViewer, setProofViewer] = useState<ReceivingProofViewerData | null>(null);
   const [historyTarget, setHistoryTarget] = useState<CCVDocument | null>(null);
   const [reasonModal, setReasonModal] = useState<{
     mode: 'cancel' | 'reopen';
@@ -1282,6 +1284,33 @@ export function CCVModuleView({
                               {ccv.handover.receiverMobile || ccv.handover.handoverAt.slice(0, 10)}
                               {ccv.handover.otpCode ? ` · OTP ${ccv.handover.otpCode}` : ''}
                             </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProofViewer({
+                                  title: `${ccvLabel} Receiving Proof`,
+                                  refNumber: ccv.ccvNumber,
+                                  receiverName: ccv.handover!.receiverName,
+                                  receiverMobile: ccv.handover!.receiverMobile,
+                                  receivedAt: ccv.handover!.handoverAt,
+                                  handedOverBy: ccv.handover!.handedOverByName,
+                                  otpCode: ccv.handover!.otpCode,
+                                  remarks: ccv.handover!.remarks,
+                                  proofType: ccv.handover!.receivingProofType,
+                                  signatureDataUrl: ccv.handover!.signatureDataUrl,
+                                  receivingPhotoDataUrl: ccv.handover!.receivingPhotoDataUrl,
+                                })
+                              }
+                              className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
+                            >
+                              {ccv.handover.signatureDataUrl && ccv.handover.receivingPhotoDataUrl
+                                ? 'Sign + Photo'
+                                : ccv.handover.receivingPhotoDataUrl
+                                ? 'View Photo'
+                                : ccv.handover.signatureDataUrl
+                                ? 'View Sign'
+                                : 'View Receipt'}
+                            </button>
                           </div>
                         ) : (
                           <span className="text-slate-400">—</span>
@@ -1822,6 +1851,8 @@ export function CCVModuleView({
           await onReload();
         }}
       />
+
+      <ReceivingProofModal proof={proofViewer} onClose={() => setProofViewer(null)} />
 
       {/* Mandatory Reason Modal for Cancel / Reopen */}
       {reasonModal && (

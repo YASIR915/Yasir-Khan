@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   BellRing,
   CheckCircle2,
@@ -76,6 +77,32 @@ import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
 import { SalesOffersView } from './components/modules/SalesOffersView';
 import { ExpiryOffersView } from './components/modules/ExpiryOffersView';
+import { ShortExpiryView } from './components/modules/ShortExpiryView';
+import { LicenseAlertsView } from './components/modules/LicenseAlertsView';
+import { ReorderPlannerView } from './components/modules/ReorderPlannerView';
+import { ReturnsHubView } from './components/modules/ReturnsHubView';
+import { PdcTrackerView } from './components/modules/PdcTrackerView';
+import { AgingProfitView } from './components/modules/AgingProfitView';
+import { ComplianceLogView } from './components/modules/ComplianceLogView';
+import { BatchRecallView } from './components/modules/BatchRecallView';
+import { DamageStockView } from './components/modules/DamageStockView';
+import {
+  fetchBatchRecalls,
+  fetchComplianceLogs,
+  fetchDamagedStock,
+  fetchPdcCheques,
+  fetchPharmaReturns,
+} from './lib/pharmaOpsService';
+import {
+  evaluateCustomerLicenseAlerts,
+  getLicenseAlertDays,
+} from './lib/licenseAlerts';
+import {
+  evaluateStockExpiryAlerts,
+  getExpiryAlertDays,
+  isExpiryBannerSnoozedToday,
+  snoozeExpiryBannerToday,
+} from './lib/expiryAlerts';
 import { fetchSalesmen } from './lib/salesmanService';
 import { fetchClaims, fetchClaimSettlements } from './lib/claimsService';
 import { fetchSalesOffers } from './lib/salesOffersService';
@@ -89,6 +116,9 @@ import {
   CCVInvoiceLock,
   CCVNotification,
   ClaimSettlement,
+  ComplianceLog,
+  BatchRecall,
+  DamagedStockEntry,
   Customer,
   CustomerClaim,
   CustomerTarget,
@@ -102,6 +132,8 @@ import {
   MRSalarySlip,
   OrgSettings,
   PartyLedgerNote,
+  PdcCheque,
+  PharmaReturn,
   Product,
   PurchaseOrder,
   RecoveryVoucher,
@@ -210,6 +242,15 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   claim_settlements: 'Claim Settlement (Credit Note / Cash / Stock)',
   sales_offers: 'Sales Offers & Discount / Bonus Approvals',
   expiry_offers: 'Expiry & Batch Stock Offers (Company Mail Rules)',
+  short_expiry: 'Expired & Short-Expiry Stock Reminders',
+  license_alerts: 'Drug License & Form-9 Expiry Alerts',
+  reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
+  returns_hub: 'Return Pickup & Warehouse Verification (SRN / PRN)',
+  pdc_tracker: 'PDC / Post-Dated Cheque Tracker',
+  aging_profit: 'Overdue Recovery Aging (30/60/90+) & Route Profit',
+  compliance_log: 'Cold-Chain Temperature & Narcotics Register',
+  batch_recall: 'Batch Recall & Quarantine Protocol',
+  damage_stock: 'Damage Stock Quarantine & Transfer Out',
   party_ledger: 'Party Balance Ledger & Under Salesman',
   cash_receipt: 'Cash Receipt — Single Party',
   invoice_receipt: 'Invoice-Wise Cash Receipt',
@@ -282,6 +323,11 @@ function ErpWorkspace() {
   const [claims, setClaims] = useState<CustomerClaim[]>([]);
   const [claimSettlements, setClaimSettlements] = useState<ClaimSettlement[]>([]);
   const [salesOffers, setSalesOffers] = useState<SalesOffer[]>([]);
+  const [pharmaReturns, setPharmaReturns] = useState<PharmaReturn[]>([]);
+  const [pdcCheques, setPdcCheques] = useState<PdcCheque[]>([]);
+  const [complianceLogs, setComplianceLogs] = useState<ComplianceLog[]>([]);
+  const [batchRecalls, setBatchRecalls] = useState<BatchRecall[]>([]);
+  const [damagedStock, setDamagedStock] = useState<DamagedStockEntry[]>([]);
   const [pendingSettleClaimId, setPendingSettleClaimId] = useState<string | null>(null);
   const [salesReps, setSalesReps] = useState<SalesRep[]>([]);
   const [salesRepTargets, setSalesRepTargets] = useState<SalesRepTarget[]>([]);
@@ -298,6 +344,20 @@ function ErpWorkspace() {
   const [actionBanner, setActionBanner] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [invoiceItemsById, setInvoiceItemsById] = useState<Record<string, InvoiceItem[]>>({});
   const alertedCcvNotifIdsRef = useRef<Set<string>>(new Set());
+  const todayIsoKey = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const [expiryAlertDays, setExpiryAlertDays] = useState<number>(() => getExpiryAlertDays());
+  const [expiryBannerSnoozed, setExpiryBannerSnoozed] = useState<boolean>(() =>
+    isExpiryBannerSnoozedToday(new Date().toISOString().slice(0, 10))
+  );
+  const expiryAlertSummary = useMemo(
+    () => evaluateStockExpiryAlerts(stockBatches, todayIsoKey, { alertDays: expiryAlertDays }),
+    [stockBatches, todayIsoKey, expiryAlertDays]
+  );
+  const [licenseAlertDays, setLicenseAlertDays] = useState<number>(() => getLicenseAlertDays());
+  const licenseAlertSummary = useMemo(
+    () => evaluateCustomerLicenseAlerts(customers, todayIsoKey, licenseAlertDays),
+    [customers, todayIsoKey, licenseAlertDays]
+  );
 
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [backupPrefs, setBackupPrefs] = useState<BackupPreferences>(() => getBackupPreferences());
@@ -412,6 +472,9 @@ function ErpWorkspace() {
         setClaims([]);
         setClaimSettlements([]);
         setSalesOffers([]);
+        setPharmaReturns([]);
+        setPdcCheques([]);
+        setComplianceLogs([]);
       }
       setSalesReps(ds.salesReps || []);
       setSalesRepTargets(ds.salesRepTargets || []);
@@ -570,6 +633,11 @@ function ErpWorkspace() {
         claimList,
         claimSettlementList,
         salesOfferList,
+        pharmaReturnList,
+        pdcChequeList,
+        complianceLogList,
+        batchRecallList,
+        damagedStockList,
       ] = await Promise.all([
         fetchOrgSettings(),
         fetchCustomers(),
@@ -600,12 +668,22 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as CustomerClaim[]) : fetchClaims().catch(() => [] as CustomerClaim[]),
         isRestrictedMR ? Promise.resolve([] as ClaimSettlement[]) : fetchClaimSettlements().catch(() => [] as ClaimSettlement[]),
         isRestrictedMR ? Promise.resolve([] as SalesOffer[]) : fetchSalesOffers().catch(() => [] as SalesOffer[]),
+        fetchPharmaReturns().catch(() => [] as PharmaReturn[]),
+        isRestrictedMR ? Promise.resolve([] as PdcCheque[]) : fetchPdcCheques().catch(() => [] as PdcCheque[]),
+        isRestrictedMR ? Promise.resolve([] as ComplianceLog[]) : fetchComplianceLogs().catch(() => [] as ComplianceLog[]),
+        isRestrictedMR ? Promise.resolve([] as BatchRecall[]) : fetchBatchRecalls().catch(() => [] as BatchRecall[]),
+        isRestrictedMR ? Promise.resolve([] as DamagedStockEntry[]) : fetchDamagedStock().catch(() => [] as DamagedStockEntry[]),
       ]);
+      setPharmaReturns(pharmaReturnList);
       if (!isRestrictedMR) {
         setBanks(bankList);
         setClaims(claimList);
         setClaimSettlements(claimSettlementList);
         setSalesOffers(salesOfferList);
+        setPdcCheques(pdcChequeList);
+        setComplianceLogs(complianceLogList);
+        setBatchRecalls(batchRecallList);
+        setDamagedStock(damagedStockList);
       }
       const fullDataset: ErpBackupDataset = {
         settings: cfg,
@@ -1339,6 +1417,17 @@ function ErpWorkspace() {
         onOpenShortcuts={() => setShortcutsModalOpen(true)}
         ccvLabel={settings.ccvLabel || 'CCV'}
         unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
+        expiryAlertCount={expiryAlertSummary.attentionCount}
+        hasExpiredStock={expiryAlertSummary.expired.length > 0}
+        licenseAlertCount={licenseAlertSummary.attentionCount}
+        hasExpiredLicense={licenseAlertSummary.expired.length > 0}
+        pendingReturnCount={
+          effectiveRole === 'employee'
+            ? pharmaReturns.filter((r) => r.status === 'pending' && r.createdBy === actor.uid).length
+            : pharmaReturns.filter((r) => r.status === 'pending').length
+        }
+        activeRecallCount={batchRecalls.filter((r) => r.status === 'active').length}
+        damageHoldCount={damagedStock.filter((d) => d.status === 'in_damage' || d.status === 'partial_out').length}
         isOnline={isOnline}
         pendingOutboxCount={pendingOutboxCount}
         syncingOutbox={syncingOutbox}
@@ -1420,6 +1509,34 @@ function ErpWorkspace() {
               <span className="hidden xl:inline text-slate-300">|</span>
               <span className="hidden xl:inline font-mono">{settings.currency}</span>
             </div>
+
+            {canAccessModule(effectiveRole, 'short_expiry', customModules) &&
+              expiryAlertSummary.attentionCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('short_expiry')}
+                  title="Open Expired & Short-Expiry Stock Reminders"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 transition-colors ${
+                    expiryAlertSummary.expired.length > 0
+                      ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                      : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-mono tabular-nums">
+                    {expiryAlertSummary.expired.length > 0
+                      ? `${expiryAlertSummary.expired.length} Exp`
+                      : ''}
+                    {expiryAlertSummary.expired.length > 0 &&
+                    expiryAlertSummary.critical.length + expiryAlertSummary.short.length > 0
+                      ? ' · '
+                      : ''}
+                    {expiryAlertSummary.critical.length + expiryAlertSummary.short.length > 0
+                      ? `${expiryAlertSummary.critical.length + expiryAlertSummary.short.length} Short`
+                      : ''}
+                  </span>
+                </button>
+              )}
 
             {isOnline && (
               <button
@@ -1798,6 +1915,16 @@ function ErpWorkspace() {
               onSeedData={handleSeedStarterData}
               onLoadDistributionSample={handleLoadDistributionSample}
               onRefresh={loadWorkspaceData}
+              expiryAlertSummary={
+                canAccessModule(effectiveRole, 'short_expiry', customModules)
+                  ? expiryAlertSummary
+                  : undefined
+              }
+              expiryBannerSnoozed={expiryBannerSnoozed}
+              onSnoozeExpiryBanner={() => {
+                snoozeExpiryBannerToday(todayIsoKey);
+                setExpiryBannerSnoozed(true);
+              }}
             />
           )}
 
@@ -2010,6 +2137,118 @@ function ErpWorkspace() {
               salesReps={salesReps}
               salesmen={salesmen}
               offers={salesOffers}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'short_expiry' && canAccessModule(effectiveRole, 'short_expiry', customModules) && (
+            <ShortExpiryView
+              companyName={settings.companyName}
+              currency={settings.currency}
+              stockBatches={stockBatches}
+              alertDays={expiryAlertDays}
+              onChangeAlertDays={setExpiryAlertDays}
+              onOpenExpiryOffers={() => setActiveModule('expiry_offers')}
+              onOpenInventory={() => setActiveModule('inventory')}
+            />
+          )}
+
+          {activeModule === 'license_alerts' && canAccessModule(effectiveRole, 'license_alerts', customModules) && (
+            <LicenseAlertsView
+              customers={customers}
+              alertDays={licenseAlertDays}
+              onChangeAlertDays={setLicenseAlertDays}
+            />
+          )}
+
+          {activeModule === 'reorder_planner' && canAccessModule(effectiveRole, 'reorder_planner', customModules) && (
+            <ReorderPlannerView
+              currency={settings.currency}
+              products={products}
+              stockBatches={stockBatches}
+              distributionSales={distributionSales}
+              onOpenProcurement={() => setActiveModule('procurement')}
+            />
+          )}
+
+          {activeModule === 'returns_hub' && canAccessModule(effectiveRole, 'returns_hub', customModules) && (
+            <ReturnsHubView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              invoiceItemsById={invoiceItemsById}
+              products={products}
+              stockBatches={stockBatches}
+              returnsList={pharmaReturns}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'pdc_tracker' && canAccessModule(effectiveRole, 'pdc_tracker', customModules) && (
+            <PdcTrackerView
+              role={effectiveRole}
+              actor={actor}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              banks={banks}
+              customers={customers}
+              cheques={pdcCheques}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'aging_profit' && canAccessModule(effectiveRole, 'aging_profit', customModules) && (
+            <AgingProfitView
+              companyName={settings.companyName}
+              currency={settings.currency}
+              customers={customers}
+              invoices={invoices}
+              recoveryVouchers={recoveryVouchers}
+              distributionSales={distributionSales}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+            />
+          )}
+
+          {activeModule === 'compliance_log' && canAccessModule(effectiveRole, 'compliance_log', customModules) && (
+            <ComplianceLogView
+              role={effectiveRole}
+              actor={actor}
+              logs={complianceLogs}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'batch_recall' && canAccessModule(effectiveRole, 'batch_recall', customModules) && (
+            <BatchRecallView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              products={products}
+              stockBatches={stockBatches}
+              distributionSales={distributionSales}
+              customers={customers}
+              recalls={batchRecalls}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'damage_stock' && canAccessModule(effectiveRole, 'damage_stock', customModules) && (
+            <DamageStockView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              products={products}
+              stockBatches={stockBatches}
+              damagedList={damagedStock}
               onReload={loadWorkspaceData}
             />
           )}
@@ -2252,6 +2491,8 @@ function ErpWorkspace() {
               salesReps={salesReps}
               salesmen={salesmen}
               salesOffers={salesOffers}
+              batchRecalls={batchRecalls}
+              damagedStock={damagedStock}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}
             />

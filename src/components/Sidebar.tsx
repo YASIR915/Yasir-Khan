@@ -41,6 +41,13 @@ import {
   Building2,
   BadgePercent,
   CalendarClock,
+  AlertTriangle,
+  FileBadge2,
+  ShoppingCart,
+  RotateCcw,
+  ThermometerSnowflake,
+  Ban,
+  PackageX,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -59,6 +66,13 @@ interface SidebarProps {
   onOpenShortcuts?: () => void;
   ccvLabel?: CCVMenuLabel;
   unreadCcvNotifCount?: number;
+  expiryAlertCount?: number;
+  hasExpiredStock?: boolean;
+  licenseAlertCount?: number;
+  hasExpiredLicense?: boolean;
+  pendingReturnCount?: number;
+  activeRecallCount?: number;
+  damageHoldCount?: number;
   isOnline?: boolean;
   pendingOutboxCount?: number;
   syncingOutbox?: boolean;
@@ -103,8 +117,17 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'claim_settlements', label: 'Claim Settlement / Stock', icon: PackageCheck, group: 'Operations' },
   { id: 'sales_offers', label: 'Offers & Approvals', icon: BadgePercent, group: 'Operations' },
   { id: 'expiry_offers', label: 'Expiry / Batch Offers', icon: CalendarClock, group: 'Operations' },
+  { id: 'short_expiry', label: 'Expired / Short Expiry', icon: AlertTriangle, group: 'Operations' },
+  { id: 'license_alerts', label: 'Drug License & Form-9', icon: FileBadge2, group: 'Operations' },
+  { id: 'reorder_planner', label: 'Auto Reorder Suggestions', icon: ShoppingCart, group: 'Operations' },
+  { id: 'returns_hub', label: 'Sales & Company Returns', icon: RotateCcw, group: 'Operations' },
+  { id: 'damage_stock', label: 'Damage Stock & Transfer Out', icon: PackageX, group: 'Operations' },
+  { id: 'pdc_tracker', label: 'PDC / Cheque Tracker', icon: Landmark, group: 'Operations' },
+  { id: 'aging_profit', label: 'Aging & Route Profit', icon: Clock, group: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
   { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
+  { id: 'compliance_log', label: 'Cold-Chain & Narcotics', icon: ThermometerSnowflake, group: 'Governance' },
+  { id: 'batch_recall', label: 'Batch Recall & Quarantine', icon: Ban, group: 'Governance' },
   { id: 'audit', label: 'Audit Trail', icon: ShieldAlert, group: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m)', icon: Database, group: 'Governance' },
   { id: 'settings', label: 'Org Settings', icon: Settings, group: 'Governance' },
@@ -137,6 +160,13 @@ export function Sidebar({
   onOpenShortcuts,
   ccvLabel = 'CCV',
   unreadCcvNotifCount = 0,
+  expiryAlertCount = 0,
+  hasExpiredStock = false,
+  licenseAlertCount = 0,
+  hasExpiredLicense = false,
+  pendingReturnCount = 0,
+  activeRecallCount = 0,
+  damageHoldCount = 0,
   isOnline = true,
   pendingOutboxCount = 0,
   syncingOutbox = false,
@@ -234,15 +264,53 @@ export function Sidebar({
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {shortKey && (
-                    <kbd
-                      className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                        active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
-                      }`}
-                    >
-                      {shortKey}
-                    </kbd>
-                  )}
+                  <span className="flex items-center gap-1 shrink-0">
+                    {item.id === 'short_expiry' && expiryAlertCount > 0 && (
+                      <span
+                        title={hasExpiredStock ? 'Expired & short-expiry stock reminder' : 'Short-expiry stock reminder'}
+                        className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white ${
+                          hasExpiredStock ? 'bg-rose-600' : 'bg-amber-500'
+                        }`}
+                      >
+                        {expiryAlertCount}
+                      </span>
+                    )}
+                    {item.id === 'license_alerts' && licenseAlertCount > 0 && (
+                      <span
+                        title={hasExpiredLicense ? 'Expired Drug License / Form-9 alert' : 'Drug License / Form-9 expiring soon'}
+                        className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white ${
+                          hasExpiredLicense ? 'bg-rose-600' : 'bg-amber-500'
+                        }`}
+                      >
+                        {licenseAlertCount}
+                      </span>
+                    )}
+                    {item.id === 'returns_hub' && pendingReturnCount > 0 && (
+                      <span
+                        title="Pending return pickups awaiting warehouse verification"
+                        className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white bg-amber-500"
+                      >
+                        {pendingReturnCount}
+                      </span>
+                    )}
+                    {item.id === 'damage_stock' && damageHoldCount > 0 && (
+                      <span
+                        title="Damaged stock held for Transfer Out (excluded from Sales Invoices)"
+                        className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white bg-rose-600"
+                      >
+                        {damageHoldCount}
+                      </span>
+                    )}
+                    {shortKey && (
+                      <kbd
+                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                          active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {shortKey}
+                      </kbd>
+                    )}
+                  </span>
                 </button>
               );
             })}
@@ -384,15 +452,25 @@ export function Sidebar({
                       <Icon className="w-4 h-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {shortKey && (
-                      <kbd
-                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                          active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {shortKey}
-                      </kbd>
-                    )}
+                    <span className="flex items-center gap-1 shrink-0">
+                      {item.id === 'batch_recall' && activeRecallCount > 0 && (
+                        <span
+                          title="Active batch recalls / quarantined batches"
+                          className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white bg-rose-600"
+                        >
+                          {activeRecallCount}
+                        </span>
+                      )}
+                      {shortKey && (
+                        <kbd
+                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                            active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {shortKey}
+                        </kbd>
+                      )}
+                    </span>
                   </button>
                 );
               })}

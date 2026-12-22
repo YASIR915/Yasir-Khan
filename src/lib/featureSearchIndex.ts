@@ -295,6 +295,42 @@ const MODULE_RICH_META: Record<
     subtitle: 'Company mail offers strictly for selected expiry months (e.g. 04-2027, 05-2027) or batch stock',
     keywords: ['expiry offer', 'batch offer', 'expiry stock', 'short expiry', '04-2027', '05-2027', 'company mail offer', 'stock bonus', 'batch discount', 'o2'],
   },
+  short_expiry: {
+    subtitle: 'Automatic reminders for expired, critical (≤30d) & short-expiry stock batches with value at risk',
+    keywords: ['expired', 'short expiry', 'expiry alert', 'expiry reminder', 'near expiry', 'expire stock', 'expiring soon', 'batch expiry', 'return claim', 'o3'],
+  },
+  license_alerts: {
+    subtitle: 'Track customer Drug License & Form-9 expiry dates with automatic billing warnings',
+    keywords: ['drug license', 'license expiry', 'form 9', 'form9', 'pharmacy license', 'renewal alert', 'license alert', 'l2'],
+  },
+  reorder_planner: {
+    subtitle: 'Auto purchase order suggestions from sales speed, stock cover days & dead stock detection',
+    keywords: ['reorder', 'auto reorder', 'purchase plan', 'purchase planning', 'out of stock', 'stock cover', 'dead stock', 'fast moving', 'p3'],
+  },
+  returns_hub: {
+    subtitle: 'Mobile/PC return pickup (pending) -> Warehouse/Admin verify & auto-adjust into ERP stock & ledger',
+    keywords: ['sales return', 'return pickup', 'pending return', 'warehouse verify', 'expiry return', 'company return', 'credit note', 'debit note', 'srn', 'prn', 'damaged', 'k3'],
+  },
+  pdc_tracker: {
+    subtitle: 'Post-dated cheques received & issued with clearing alerts and bounce tracking',
+    keywords: ['pdc', 'cheque', 'post dated cheque', 'clearing date', 'bounced cheque', 'bank deposit', 'b3'],
+  },
+  aging_profit: {
+    subtitle: '30/60/90+ day overdue recovery aging with WhatsApp reminders & Area/Booker profitability',
+    keywords: ['aging', 'overdue', '30 60 90', 'recovery reminder', 'whatsapp reminder', 'route profit', 'area profit', 'booker profit', 'r7'],
+  },
+  compliance_log: {
+    subtitle: 'Cold-chain fridge temperature log (2–8°C alert) & narcotics/controlled drug register',
+    keywords: ['cold chain', 'fridge temp', 'temperature', 'vaccine', 'narcotics', 'controlled drug', 'compliance', 't3'],
+  },
+  batch_recall: {
+    subtitle: 'DRAP / company batch recall & quarantine hold with billing block and affected pharmacy trace',
+    keywords: ['batch recall', 'recall', 'quarantine', 'drap', 'block batch', 'quality hold', 'trace pharmacy', 'q3'],
+  },
+  damage_stock: {
+    subtitle: 'Quarantine damaged items (excluded from Sales Invoices) and process Damage Transfer Out / PRN / Disposal',
+    keywords: ['damage', 'damaged stock', 'damage transfer', 'transfer out', 'breakage', 'leakage', 'quarantine', 'd2'],
+  },
   profit: {
     subtitle: 'Profit & Loss calculator including Bonus Net Cost, Doctor % & net margin',
     keywords: ['profit and loss', 'profit', 'loss', 'p&l', 'munafa', 'bonus net cost', 'margin', 'l1'],
@@ -587,6 +623,15 @@ export function buildFeatureSearchResults(params: {
       'mod:claim_settlements',
       'mod:sales_offers',
       'mod:expiry_offers',
+      'mod:short_expiry',
+      'mod:license_alerts',
+      'mod:reorder_planner',
+      'mod:returns_hub',
+      'mod:pdc_tracker',
+      'mod:aging_profit',
+      'mod:compliance_log',
+      'mod:batch_recall',
+      'mod:damage_stock',
       'mod:procurement',
       'mod:mr_targets',
       'mod:backup',

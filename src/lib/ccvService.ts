@@ -923,6 +923,8 @@ export async function handoverCCV(
     receiverType: 'salesman' | 'staff' | 'custom';
     receiverMobile?: string;
     signatureDataUrl?: string;
+    receivingPhotoDataUrl?: string;
+    receivingProofType?: 'signature' | 'photo' | 'both' | 'otp' | 'none';
     otpCode?: string;
     remarks?: string;
   },
@@ -962,11 +964,32 @@ export async function handoverCCV(
     handoverInfo.receiverMobile = clampText(handoverInput.receiverMobile, 40);
   }
   if (handoverInput.signatureDataUrl?.trim()) {
-    handoverInfo.signatureDataUrl = handoverInput.signatureDataUrl.slice(0, 88000);
+    const sig = handoverInput.signatureDataUrl.trim();
+    if (/^data:image\/(jpeg|jpg|png|webp);base64,/.test(sig) && sig.length <= 88000) {
+      handoverInfo.signatureDataUrl = sig;
+    }
+  }
+  if (handoverInput.receivingPhotoDataUrl?.trim()) {
+    const photo = handoverInput.receivingPhotoDataUrl.trim();
+    if (/^data:image\/(jpeg|jpg|png|webp);base64,/.test(photo) && photo.length <= 155000) {
+      handoverInfo.receivingPhotoDataUrl = photo;
+    }
   }
   if (handoverInput.otpCode?.trim()) {
     handoverInfo.otpCode = clampText(handoverInput.otpCode, 16);
   }
+  const hasSig = Boolean(handoverInfo.signatureDataUrl);
+  const hasPhoto = Boolean(handoverInfo.receivingPhotoDataUrl);
+  handoverInfo.receivingProofType =
+    hasSig && hasPhoto
+      ? 'both'
+      : hasSig
+      ? 'signature'
+      : hasPhoto
+      ? 'photo'
+      : handoverInfo.otpCode
+      ? 'otp'
+      : 'none';
   if (handoverInput.remarks?.trim()) {
     handoverInfo.remarks = clampText(handoverInput.remarks, 300);
   }
@@ -978,7 +1001,7 @@ export async function handoverCCV(
     actorName: actor.displayName,
     actorRole: actor.role,
     at: nowIso,
-    details: `Handed Over to ${handoverInfo.receiverName}${handoverInfo.receiverMobile ? ` (${handoverInfo.receiverMobile})` : ''}; CCV locked.`,
+    details: `Handed Over to ${handoverInfo.receiverName}${handoverInfo.receiverMobile ? ` (${handoverInfo.receiverMobile})` : ''} [Proof: ${handoverInfo.receivingProofType}]; CCV locked.`,
   };
 
   let updated!: CCVDocument;

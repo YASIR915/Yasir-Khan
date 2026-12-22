@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   RefreshCw,
   TrendingDown,
+  X,
 } from 'lucide-react';
 import {
   CashBookEntry,
@@ -29,6 +30,7 @@ import {
 } from '../../types/erp';
 import { formatMoney, rbac } from '../../lib/rbac';
 import { getLocalDateKey } from '../../lib/erpService';
+import type { ExpiryAlertSummary } from '../../lib/expiryAlerts';
 
 interface DashboardViewProps {
   role: UserRole;
@@ -53,6 +55,9 @@ interface DashboardViewProps {
   onSeedData: () => Promise<void>;
   onLoadDistributionSample: () => Promise<void>;
   onRefresh: () => Promise<void>;
+  expiryAlertSummary?: ExpiryAlertSummary;
+  expiryBannerSnoozed?: boolean;
+  onSnoozeExpiryBanner?: () => void;
 }
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -80,6 +85,9 @@ export function DashboardView({
   onSeedData,
   onLoadDistributionSample,
   onRefresh,
+  expiryAlertSummary,
+  expiryBannerSnoozed = false,
+  onSnoozeExpiryBanner,
 }: DashboardViewProps) {
   const todayStr = getLocalDateKey();
   const currentMonthKey = todayStr.slice(0, 7);
@@ -345,6 +353,91 @@ export function DashboardView({
               >
                 <span>Open Distribution Reports</span>
                 <ArrowUpRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {expiryAlertSummary && expiryAlertSummary.attentionCount > 0 && !expiryBannerSnoozed && (
+        <section
+          className={`rounded-xl border p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+            expiryAlertSummary.expired.length > 0
+              ? 'bg-rose-50 border-rose-200 text-rose-950'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertTriangle
+              className={`w-5 h-5 shrink-0 mt-0.5 ${
+                expiryAlertSummary.expired.length > 0 ? 'text-rose-600' : 'text-amber-600'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-bold">
+                Expiry Reminder:{' '}
+                {expiryAlertSummary.expired.length > 0 && (
+                  <span className="text-rose-700">{expiryAlertSummary.expired.length} Expired</span>
+                )}
+                {expiryAlertSummary.expired.length > 0 &&
+                  expiryAlertSummary.critical.length + expiryAlertSummary.short.length > 0 &&
+                  ' · '}
+                {expiryAlertSummary.critical.length > 0 && (
+                  <span className="text-orange-700">{expiryAlertSummary.critical.length} Critical (≤30d)</span>
+                )}
+                {expiryAlertSummary.critical.length > 0 && expiryAlertSummary.short.length > 0 && ' · '}
+                {expiryAlertSummary.short.length > 0 && (
+                  <span className="text-amber-800">
+                    {expiryAlertSummary.short.length} Short Expiry (≤{expiryAlertSummary.alertDays}d)
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] opacity-85 mt-0.5">
+                Stock value at risk:{' '}
+                <strong className="font-mono">{formatMoney(expiryAlertSummary.valueAtRisk, currency)}</strong>
+                {expiryAlertSummary.expired[0] && (
+                  <span>
+                    {' '}· Urgent: <strong>{expiryAlertSummary.expired[0].prodName}</strong> ({expiryAlertSummary.expired[0].expiryMonth})
+                  </span>
+                )}
+                {!expiryAlertSummary.expired[0] && (expiryAlertSummary.critical[0] || expiryAlertSummary.short[0]) && (
+                  <span>
+                    {' '}· Next:{' '}
+                    <strong>{(expiryAlertSummary.critical[0] || expiryAlertSummary.short[0]).prodName}</strong> (
+                    {(expiryAlertSummary.critical[0] || expiryAlertSummary.short[0]).expiryMonth})
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('short_expiry')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg text-white ${
+                expiryAlertSummary.expired.length > 0
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-amber-600 hover:bg-amber-700'
+              }`}
+            >
+              Open Alerts →
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('expiry_offers')}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-50"
+            >
+              Expiry Offers
+            </button>
+            {onSnoozeExpiryBanner && (
+              <button
+                type="button"
+                onClick={onSnoozeExpiryBanner}
+                title="Hide banner for today"
+                className="p-1.5 rounded-lg opacity-60 hover:opacity-100 hover:bg-black/5"
+              >
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>

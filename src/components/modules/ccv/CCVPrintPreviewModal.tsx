@@ -365,6 +365,19 @@ export function CCVPrintPreviewModal({
               )}
             </div>
           </div>
+
+          {ccv.handover?.receivingPhotoDataUrl && (
+            <div className="pt-4 border-t border-slate-200 break-inside-avoid">
+              <div className="text-xs font-bold text-slate-800 mb-2">
+                Attached Signed Receiving Page Proof ({ccv.handover.receiverName})
+              </div>
+              <img
+                src={ccv.handover.receivingPhotoDataUrl}
+                alt={`Signed receiving slip for ${ccv.ccvNumber}`}
+                className="max-h-72 object-contain border border-slate-300 rounded bg-white p-1"
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>
