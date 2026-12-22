@@ -1568,15 +1568,25 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
       allow update: if isAdmin()
         && isValidId(invoiceId)
-        && isValidInvoice(incoming())
-        && (incoming().status == 'void'
-          || incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'updatedAt'])
-          || ('salesmanName' in incoming() && incoming().salesmanName is string && incoming().salesmanName.size() >= 1 && incoming().salesmanName.size() <= 100))
         && incoming().orgId == existing().orgId
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
+        && (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy)
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'approvedBy', 'updatedAt']);
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'updatedAt'])
+            && isOptStr(incoming(), 'ccv', 40))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'updatedAt'])
+            && incoming().status in ['draft', 'issued', 'paid', 'overdue', 'void']
+            && (!('approvedBy' in incoming()) || isValidId(incoming().approvedBy)))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['salesmanName', 'salesmanId', 'salesmanCode', 'updatedAt'])
+            && incoming().salesmanName is string && incoming().salesmanName.size() >= 1 && incoming().salesmanName.size() <= 100
+            && isOptStr(incoming(), 'salesmanId', 128)
+            && isOptStr(incoming(), 'salesmanCode', 40))
+          || (isValidInvoice(incoming())
+            && (incoming().status == 'void'
+              || ('salesmanName' in incoming() && incoming().salesmanName is string && incoming().salesmanName.size() >= 1 && incoming().salesmanName.size() <= 100))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'customerId', 'partyCode', 'customerName', 'partyAddress', 'partyNtn', 'partyType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'bookerId', 'bookerCode', 'bookerName', 'salesmanId', 'salesmanCode', 'salesmanName', 'status', 'issueDate', 'dueDate', 'subtotal', 'taxRate', 'taxAmount', 'whtRate', 'whtAmount', 'discountTotal', 'totalUnits', 'totalBonus', 'totalCartons', 'totalPackets', 'totalAmount', 'amountInWords', 'itemCount', 'notes', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'settlementPartyAddress', 'settlementPartyNtn', 'settlementPartyType', 'settlementLicenseNo', 'settlementLicenseExpiry', 'settlementForm9No', 'settlementForm9Expiry', 'approvedBy', 'updatedAt']))
+        );
       allow delete: if isAdmin() && isValidId(invoiceId);
 
       match /items/{itemId} {

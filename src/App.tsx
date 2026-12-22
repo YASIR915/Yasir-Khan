@@ -2493,6 +2493,8 @@ function ErpWorkspace() {
               salesOffers={salesOffers}
               batchRecalls={batchRecalls}
               damagedStock={damagedStock}
+              ccvs={ccvs}
+              ccvInvoiceLocks={ccvInvoiceLocks}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}
             />

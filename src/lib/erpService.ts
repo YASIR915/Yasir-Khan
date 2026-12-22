@@ -5577,7 +5577,6 @@ export async function convertBookerOrderToInvoice(
 
   const invoiceId = await createInvoiceWithItems(actor, {
     invoicePrefix: invoicePrefix || 'INV',
-    ccv: order.orderNumber.replace('BK-', ''),
     customer,
     bookerName: order.bookerName || resolvedSalesman,
     salesmanName: resolvedSalesman,

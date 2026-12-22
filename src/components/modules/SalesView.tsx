@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import {
   AccountOnMode,
+  CCVDocument,
+  CCVInvoiceLock,
   CurrencyCode,
   Customer,
   DistributionSale,
@@ -40,6 +42,7 @@ import { checkCustomerLicense } from '../../lib/licenseAlerts';
 import { findActiveBatchRecall } from '../../lib/batchRecallEngine';
 import { inspectBatchDamageHold } from '../../lib/damageStockEngine';
 import { previewNextInvoiceNumber } from '../../lib/invoiceNumberEngine';
+import { resolveInvoiceClosedCcv } from '../../lib/ccvEngine';
 import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
@@ -85,6 +88,8 @@ interface SalesViewProps {
   salesOffers?: SalesOffer[];
   batchRecalls?: BatchRecall[];
   damagedStock?: DamagedStockEntry[];
+  ccvs?: CCVDocument[];
+  ccvInvoiceLocks?: CCVInvoiceLock[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
 }
@@ -136,6 +141,8 @@ export function SalesView({
   salesOffers = [],
   batchRecalls = [],
   damagedStock = [],
+  ccvs = [],
+  ccvInvoiceLocks = [],
   newInvoiceTrigger = 0,
   onReload,
 }: SalesViewProps) {
@@ -184,7 +191,6 @@ export function SalesView({
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [draftAccountOn, setDraftAccountOn] = useState<AccountOnMode>('normal');
   const [draftSettlementPartyId, setDraftSettlementPartyId] = useState('');
-  const [ccv, setCcv] = useState('23785');
   const [bookerName, setBookerName] = useState('');
   const [selectedBookerObj, setSelectedBookerObj] = useState<SalesmanDocument | null>(null);
   const [salesmanName, setSalesmanName] = useState('');
@@ -283,15 +289,18 @@ export function SalesView({
         return false;
       }
       if (!q) return true;
+      const ccvMeta = resolveInvoiceClosedCcv(inv, ccvs, ccvInvoiceLocks);
       return (
         inv.invoiceNumber.toLowerCase().includes(q) ||
+        ccvMeta.label.toLowerCase().includes(q) ||
+        (ccvMeta.pendingCcvNumber || '').toLowerCase().includes(q) ||
         resolved.originalName.toLowerCase().includes(q) ||
         resolved.settlementName.toLowerCase().includes(q) ||
         (resolved.originalCode || '').toLowerCase().includes(q) ||
         (resolved.settlementCode || '').toLowerCase().includes(q)
       );
     });
-  }, [invoices, unifiedParties, search, statusFilter, accountOnFilter, originalPartyFilter, settlementPartyFilter]);
+  }, [invoices, unifiedParties, ccvs, ccvInvoiceLocks, search, statusFilter, accountOnFilter, originalPartyFilter, settlementPartyFilter]);
 
   const filteredUnifiedParties = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -442,7 +451,6 @@ export function SalesView({
     const custId = firstCust?.id || '';
     setSelectedCustomerId(custId);
     syncDraftDualFromCustomer(custId);
-    setCcv(String(23785 + invoices.length));
     setBookerName('');
     setSelectedBookerObj(null);
     setSalesmanName('');
@@ -566,7 +574,6 @@ export function SalesView({
         onAssignedInvoiceNumber: (num) => {
           assignedInvoiceNumber = num;
         },
-        ccv,
         customer,
         bookerId: selectedBookerObj?.id,
         bookerCode: selectedBookerObj?.salesmanCode,
@@ -986,6 +993,7 @@ export function SalesView({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">INV#</th>
+                    <th className="py-3 px-4">CCV</th>
                     <th className="py-3 px-4">Original Party (Sales &amp; Approval)</th>
                     <th className="py-3 px-4">Settlement / Printed Party</th>
                     <th className="py-3 px-4">Saleman / Booker</th>
@@ -999,6 +1007,7 @@ export function SalesView({
                   {filteredInvoices.map((inv) => {
                     const meta = STATUS_LABEL[inv.status];
                     const resolved = resolveInvoiceParties(inv, unifiedParties);
+                    const ccvMeta = resolveInvoiceClosedCcv(inv, ccvs, ccvInvoiceLocks);
                     const canPay = rbac.canIssueOrPayInvoice(role) && (inv.status === 'issued' || inv.status === 'overdue');
                     const canIssue = rbac.canIssueOrPayInvoice(role) && inv.status === 'draft';
                     return (
@@ -1009,6 +1018,24 @@ export function SalesView({
                             <div className="mt-0.5 text-[10px] font-sans font-semibold text-amber-700">
                               Offline · Pending Sync
                             </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          {ccvMeta.isClosed ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold text-[11px]">
+                              {ccvMeta.ccvNumber}
+                            </span>
+                          ) : (
+                            <span
+                              title={
+                                ccvMeta.pendingCcvNumber
+                                  ? `Pending in ${ccvMeta.pendingCcvNumber} (${ccvMeta.pendingCcvStatus}) — not closed yet`
+                                  : 'Not closed in any CCV yet'
+                              }
+                              className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px]"
+                            >
+                              Unposted
+                            </span>
                           )}
                         </td>
                         <td className="py-2.5 px-4 font-medium text-slate-900">
@@ -1095,7 +1122,7 @@ export function SalesView({
                   })}
                   {filteredInvoices.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-sm text-slate-500">
+                      <td colSpan={9} className="py-12 text-center text-sm text-slate-500">
                         {customers.length === 0 || products.length === 0
                           ? 'Add at least one Party/Customer and one Inventory SKU (or import CSV) before creating TP invoices.'
                           : 'No sales invoices match the current filter.'}
@@ -1235,7 +1262,7 @@ export function SalesView({
             </div>
 
             <form onSubmit={handleCreateInvoice} className="mt-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-800 mb-1">
                     Invoice # <span className="text-red-600">*</span>
@@ -1315,11 +1342,6 @@ export function SalesView({
                       </div>
                     );
                   })()}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">CCV</label>
-                  <input value={ccv} onChange={(e) => setCcv(e.target.value)} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
 
                 <div>
@@ -1928,8 +1950,10 @@ export function SalesView({
       {/* Inspect Distribution Invoice Modal (Exact Layout Matching Reference Photo) */}
       {inspectInvoice && (() => {
         const resolvedInspect = resolveInvoiceParties(inspectInvoice, unifiedParties);
+        const inspectCcvMeta = resolveInvoiceClosedCcv(inspectInvoice, ccvs, ccvInvoiceLocks);
         const exportPayload: Invoice = {
           ...inspectInvoice,
+          ccv: inspectCcvMeta.isClosed ? inspectCcvMeta.ccvNumber : 'Unposted',
           accountOn: resolvedInspect.accountOn,
           settlementPartyId: resolvedInspect.settlementId,
           settlementPartyCode: resolvedInspect.settlementCode,
@@ -2073,7 +2097,13 @@ export function SalesView({
             {/* Exact Distribution Invoice Sheet */}
             <div className="text-slate-900 space-y-2 text-xs">
               <div className="flex items-baseline justify-between">
-                <span className="font-mono font-bold text-sm">CCV: {inspectInvoice.ccv || '—'}</span>
+                <span
+                  className={`font-mono font-bold text-sm ${
+                    inspectCcvMeta.isClosed ? 'text-slate-900' : 'text-amber-700'
+                  }`}
+                >
+                  CCV: {inspectCcvMeta.label}
+                </span>
                 <h2 className="font-display text-2xl font-bold tracking-wide text-center flex-1">INVOICE</h2>
                 <span className="w-24" />
               </div>

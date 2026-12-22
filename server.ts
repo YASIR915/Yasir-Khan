@@ -1289,6 +1289,20 @@ async function createServer() {
         };
         ws.ccvs[idx] = updated;
         ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.map((l) => (l.ccvId === current.id ? { ...l, ccvStatus: 'Handed Over' } : l));
+        const closedInvIds = new Set(
+          (updated.invoices || [])
+            .filter((i) => i.source === 'manual_invoice' && i.invoiceId)
+            .map((i) => i.invoiceId as string)
+        );
+        if (closedInvIds.size > 0 && Array.isArray(ws.invoices)) {
+          ws.invoices = ws.invoices.map((inv) => {
+            if (!inv || typeof inv !== 'object') return inv;
+            const rec = inv as Record<string, unknown>;
+            return typeof rec.id === 'string' && closedInvIds.has(rec.id)
+              ? { ...rec, ccv: updated.ccvNumber }
+              : inv;
+          });
+        }
         saveState(state);
         res.json({ ccv: updated });
         return;
@@ -1320,6 +1334,20 @@ async function createServer() {
         };
         ws.ccvs[idx] = updated;
         ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.filter((l) => l.ccvId !== current.id);
+        const cancelledInvIds = new Set(
+          (updated.invoices || [])
+            .filter((i) => i.source === 'manual_invoice' && i.invoiceId)
+            .map((i) => i.invoiceId as string)
+        );
+        if (cancelledInvIds.size > 0 && Array.isArray(ws.invoices)) {
+          ws.invoices = ws.invoices.map((inv) => {
+            if (!inv || typeof inv !== 'object') return inv;
+            const rec = inv as Record<string, unknown>;
+            return typeof rec.id === 'string' && cancelledInvIds.has(rec.id)
+              ? { ...rec, ccv: '' }
+              : inv;
+          });
+        }
         saveState(state);
         res.json({ ccv: updated });
         return;
@@ -1351,6 +1379,20 @@ async function createServer() {
         };
         ws.ccvs[idx] = updated;
         ws.ccvInvoiceLocks = ws.ccvInvoiceLocks.map((l) => (l.ccvId === current.id ? { ...l, ccvStatus: 'Ready' } : l));
+        const reopenedInvIds = new Set(
+          (updated.invoices || [])
+            .filter((i) => i.source === 'manual_invoice' && i.invoiceId)
+            .map((i) => i.invoiceId as string)
+        );
+        if (reopenedInvIds.size > 0 && Array.isArray(ws.invoices)) {
+          ws.invoices = ws.invoices.map((inv) => {
+            if (!inv || typeof inv !== 'object') return inv;
+            const rec = inv as Record<string, unknown>;
+            return typeof rec.id === 'string' && reopenedInvIds.has(rec.id)
+              ? { ...rec, ccv: '' }
+              : inv;
+          });
+        }
         saveState(state);
         res.json({ ccv: updated });
         return;

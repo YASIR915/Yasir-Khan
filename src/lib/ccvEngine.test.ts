@@ -8,6 +8,7 @@ import {
   filterEligibleCcvInvoices,
   formatCcvNumber,
   makeCcvLockDocId,
+  resolveInvoiceClosedCcv,
   validateCcvTransition,
 } from './ccvEngine';
 import { CCVDocument, CCVInvoiceLock, CCVInvoiceRef, DistributionSale, ORG_ID } from '../types/erp';
@@ -355,4 +356,81 @@ test('Combinable filters + Receiver-wise report aggregation work accurately', ()
   assert.equal(receiverRows.length, 1);
   assert.equal(receiverRows[0].groupKey, 'Ali (Salesman)');
   assert.equal(receiverRows[0].totalAmount, 15000);
+});
+
+test('resolveInvoiceClosedCcv shows Unposted until closed in a CCV and ignores orphan legacy ccv values', () => {
+  const baseInvRef: CCVInvoiceRef = {
+    invoiceKey: 'inv:i1',
+    lockId: makeCcvLockDocId('inv:i1'),
+    source: 'manual_invoice',
+    invoiceId: 'i1',
+    invoiceNo: 'INV-2026-0001',
+    invoiceDate: '2026-12-20',
+    custCode: 'C1',
+    custName: 'Al-Shifa',
+    area: 'Kohat',
+    salesmanName: 'Ali',
+    amount: 5000,
+    items: [],
+  };
+
+  // No CCV and legacy hardcoded 23785 -> Unposted
+  const legacyOnly = resolveInvoiceClosedCcv(
+    { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: '23785' },
+    [],
+    []
+  );
+  assert.equal(legacyOnly.isClosed, false);
+  assert.equal(legacyOnly.label, 'Unposted');
+
+  // Open CCV (Ready, not closed yet) -> still Unposted, with pendingCcvNumber metadata
+  const openCcv: CCVDocument = {
+    id: 'ccv_open',
+    orgId: ORG_ID,
+    ccvNumber: 'CCV-2026-00010',
+    year: 2026,
+    sequence: 10,
+    ccvDate: '2026-12-20',
+    area: 'Kohat',
+    salesmanName: 'Ali',
+    status: 'Ready',
+    isLocked: false,
+    invoices: [baseInvRef],
+    invoiceCount: 1,
+    totalAmount: 5000,
+    totalUnits: 10,
+    totalBonus: 0,
+    auditTrail: [],
+    createdBy: 'u1',
+    createdByName: 'Admin',
+  };
+  const inOpen = resolveInvoiceClosedCcv(
+    { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: '' },
+    [openCcv],
+    []
+  );
+  assert.equal(inOpen.isClosed, false);
+  assert.equal(inOpen.label, 'Unposted');
+  assert.equal(inOpen.pendingCcvNumber, 'CCV-2026-00010');
+
+  // Closed CCV (Handed Over / locked) -> displays CCV-2026-00010
+  const closedCcv: CCVDocument = { ...openCcv, status: 'Handed Over', isLocked: true };
+  const inClosed = resolveInvoiceClosedCcv(
+    { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: '' },
+    [closedCcv],
+    []
+  );
+  assert.equal(inClosed.isClosed, true);
+  assert.equal(inClosed.ccvNumber, 'CCV-2026-00010');
+  assert.equal(inClosed.label, 'CCV-2026-00010');
+
+  // Cancelled CCV -> Unposted again
+  const cancelledCcv: CCVDocument = { ...openCcv, status: 'Cancelled', isLocked: false };
+  const inCancelled = resolveInvoiceClosedCcv(
+    { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: 'CCV-2026-00010' },
+    [cancelledCcv],
+    []
+  );
+  assert.equal(inCancelled.isClosed, false);
+  assert.equal(inCancelled.label, 'Unposted');
 });

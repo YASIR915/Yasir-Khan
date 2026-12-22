@@ -456,7 +456,7 @@ function buildDistributionInvoicePdfDoc(
   // Top Header: CCV + INVOICE
   docPdf.setFont('helvetica', 'bold');
   docPdf.setFontSize(10);
-  docPdf.text(`CCV: ${inv.ccv || '—'}`, left, 32);
+  docPdf.text(`CCV: ${inv.ccv?.trim() || 'Unposted'}`, left, 32);
 
   docPdf.setFontSize(16);
   docPdf.text('INVOICE', pageWidth / 2, 32, { align: 'center' });
