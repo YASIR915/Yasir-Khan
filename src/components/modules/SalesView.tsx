@@ -293,6 +293,7 @@ export function SalesView({
       return (
         inv.invoiceNumber.toLowerCase().includes(q) ||
         ccvMeta.label.toLowerCase().includes(q) ||
+        (ccvMeta.ccvStatus || '').toLowerCase().includes(q) ||
         (ccvMeta.pendingCcvNumber || '').toLowerCase().includes(q) ||
         resolved.originalName.toLowerCase().includes(q) ||
         resolved.settlementName.toLowerCase().includes(q) ||
@@ -1022,15 +1023,32 @@ export function SalesView({
                         </td>
                         <td className="py-2.5 px-4 text-xs whitespace-nowrap">
                           {ccvMeta.isClosed ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold text-[11px]">
+                            <span
+                              title="Closed / Handed Over in this CCV"
+                              className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold text-[11px]"
+                            >
                               {ccvMeta.ccvNumber}
                             </span>
+                          ) : ccvMeta.isAssigned ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <span
+                                title={`Included in ${ccvMeta.ccvNumber} (${ccvMeta.ccvStatus || 'Active'})`}
+                                className="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-mono font-semibold text-[11px]"
+                              >
+                                {ccvMeta.ccvNumber}
+                              </span>
+                              {ccvMeta.ccvStatus && (
+                                <span className="text-[10px] font-medium text-slate-500">
+                                  {ccvMeta.ccvStatus}
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span
                               title={
                                 ccvMeta.pendingCcvNumber
-                                  ? `Pending in ${ccvMeta.pendingCcvNumber} (${ccvMeta.pendingCcvStatus}) — not closed yet`
-                                  : 'Not closed in any CCV yet'
+                                  ? `Draft in ${ccvMeta.pendingCcvNumber} — not finalized yet`
+                                  : 'Not included in any active CCV yet'
                               }
                               className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px]"
                             >
@@ -1953,7 +1971,7 @@ export function SalesView({
         const inspectCcvMeta = resolveInvoiceClosedCcv(inspectInvoice, ccvs, ccvInvoiceLocks);
         const exportPayload: Invoice = {
           ...inspectInvoice,
-          ccv: inspectCcvMeta.isClosed ? inspectCcvMeta.ccvNumber : 'Unposted',
+          ccv: inspectCcvMeta.isAssigned ? inspectCcvMeta.ccvNumber : 'Unposted',
           accountOn: resolvedInspect.accountOn,
           settlementPartyId: resolvedInspect.settlementId,
           settlementPartyCode: resolvedInspect.settlementCode,
@@ -2099,7 +2117,7 @@ export function SalesView({
               <div className="flex items-baseline justify-between">
                 <span
                   className={`font-mono font-bold text-sm ${
-                    inspectCcvMeta.isClosed ? 'text-slate-900' : 'text-amber-700'
+                    inspectCcvMeta.isAssigned ? 'text-slate-900' : 'text-amber-700'
                   }`}
                 >
                   CCV: {inspectCcvMeta.label}

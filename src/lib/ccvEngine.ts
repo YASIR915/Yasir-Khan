@@ -782,16 +782,36 @@ export function aggregateCcvReportGroup(
 
 export interface ResolvedInvoiceCcvStatus {
   isClosed: boolean;
+  isAssigned: boolean;
   ccvNumber: string;
+  ccvStatus?: CCVStatus;
   label: string;
   pendingCcvNumber?: string;
   pendingCcvStatus?: CCVStatus;
 }
 
+function normInvNo(value: string | undefined): string {
+  return (value || '').trim().toUpperCase().replace(/^#+/, '').replace(/\s+/g, '');
+}
+
+function isClosedCcvStatus(status: string | undefined, isLocked?: boolean): boolean {
+  const s = (status || '').trim().toLowerCase();
+  return Boolean(isLocked) || s === 'handed over' || s === 'closed';
+}
+
+function isActiveAssignedCcvStatus(status: string | undefined, isLocked?: boolean): boolean {
+  const s = (status || '').trim().toLowerCase();
+  if (s === 'cancelled' || s === 'draft') return false;
+  return Boolean(isLocked) || s.length > 0;
+}
+
 /**
  * Resolves the CCV number to display on a Sales Invoice:
- * - Shows the CCV number ONLY once the invoice is closed (Handed Over / locked) in that CCV.
- * - Shows "Unposted" until the invoice is closed in any CCV (ignoring legacy hardcoded values).
+ * - Shows the CCV number for any finalized active CCV (Generated, Sent to Warehouse,
+ *   Received, Picking, Ready, Handed Over / locked).
+ * - Marks `isClosed: true` when the CCV is Handed Over / locked.
+ * - Shows "Unposted" when the invoice is not in any active CCV (or only in Draft/Cancelled),
+ *   and ignores orphan legacy hardcoded values like "23785" with no matching CCV doc.
  */
 export function resolveInvoiceClosedCcv(
   invoice: Pick<Invoice, 'id' | 'invoiceNumber' | 'ccv'>,
@@ -799,51 +819,105 @@ export function resolveInvoiceClosedCcv(
   locks: CCVInvoiceLock[] = []
 ): ResolvedInvoiceCcvStatus {
   const invKey = `inv:${invoice.id}`;
-  const invNoNorm = (invoice.invoiceNumber || '').trim().toUpperCase();
+  const invNoNorm = normInvNo(invoice.invoiceNumber);
+  const invCcvNorm = (invoice.ccv || '').trim().toUpperCase();
 
-  let pendingMatch: { ccvNumber: string; ccvStatus: CCVStatus } | null = null;
+  let activeMatch: { ccvNumber: string; ccvStatus: CCVStatus } | null = null;
+  let draftMatch: { ccvNumber: string; ccvStatus: CCVStatus } | null = null;
 
   for (const ccv of ccvs) {
-    if (ccv.status === 'Cancelled') continue;
+    const statusNorm = (ccv.status || '').trim().toLowerCase();
+    if (statusNorm === 'cancelled') continue;
     const matched = (ccv.invoices || []).some((ref) => {
       if (ref.invoiceKey && ref.invoiceKey === invKey) return true;
       if (ref.invoiceId && ref.invoiceId === invoice.id) return true;
-      if (invNoNorm && ref.invoiceNo && ref.invoiceNo.trim().toUpperCase() === invNoNorm) return true;
+      if (invNoNorm && normInvNo(ref.invoiceNo) === invNoNorm) return true;
       return false;
     });
     if (!matched) continue;
-    if (ccv.status === 'Handed Over' || ccv.isLocked) {
-      return { isClosed: true, ccvNumber: ccv.ccvNumber, label: ccv.ccvNumber };
+    if (isClosedCcvStatus(ccv.status, ccv.isLocked)) {
+      return {
+        isClosed: true,
+        isAssigned: true,
+        ccvNumber: ccv.ccvNumber,
+        ccvStatus: ccv.status,
+        label: ccv.ccvNumber,
+      };
     }
-    if (!pendingMatch) {
-      pendingMatch = { ccvNumber: ccv.ccvNumber, ccvStatus: ccv.status };
+    if (isActiveAssignedCcvStatus(ccv.status, ccv.isLocked)) {
+      if (!activeMatch) activeMatch = { ccvNumber: ccv.ccvNumber, ccvStatus: ccv.status };
+    } else if (!draftMatch) {
+      draftMatch = { ccvNumber: ccv.ccvNumber, ccvStatus: ccv.status };
     }
   }
 
   for (const lock of locks) {
-    if (lock.ccvStatus === 'Cancelled') continue;
+    const statusNorm = (lock.ccvStatus || '').trim().toLowerCase();
+    if (statusNorm === 'cancelled') continue;
     const matched =
       lock.invoiceKey === invKey ||
       (Boolean(lock.invoiceId) && lock.invoiceId === invoice.id) ||
-      (Boolean(invNoNorm) && (lock.invoiceNo || '').trim().toUpperCase() === invNoNorm);
+      (Boolean(invNoNorm) && normInvNo(lock.invoiceNo) === invNoNorm);
     if (!matched) continue;
-    if (lock.ccvStatus === 'Handed Over') {
-      return { isClosed: true, ccvNumber: lock.ccvNumber, label: lock.ccvNumber };
+    if (isClosedCcvStatus(lock.ccvStatus)) {
+      return {
+        isClosed: true,
+        isAssigned: true,
+        ccvNumber: lock.ccvNumber,
+        ccvStatus: lock.ccvStatus,
+        label: lock.ccvNumber,
+      };
     }
-    if (!pendingMatch) {
-      pendingMatch = { ccvNumber: lock.ccvNumber, ccvStatus: lock.ccvStatus };
+    if (isActiveAssignedCcvStatus(lock.ccvStatus)) {
+      if (!activeMatch) activeMatch = { ccvNumber: lock.ccvNumber, ccvStatus: lock.ccvStatus };
+    } else if (!draftMatch) {
+      draftMatch = { ccvNumber: lock.ccvNumber, ccvStatus: lock.ccvStatus };
     }
   }
 
-  if (pendingMatch) {
+  // Fallback: if invoice.ccv explicitly points to a real non-cancelled CCV document
+  if (invCcvNorm) {
+    const matchedCcv = ccvs.find(
+      (c) => (c.ccvNumber || '').trim().toUpperCase() === invCcvNorm && (c.status || '').trim().toLowerCase() !== 'cancelled'
+    );
+    if (matchedCcv) {
+      if (isClosedCcvStatus(matchedCcv.status, matchedCcv.isLocked)) {
+        return {
+          isClosed: true,
+          isAssigned: true,
+          ccvNumber: matchedCcv.ccvNumber,
+          ccvStatus: matchedCcv.status,
+          label: matchedCcv.ccvNumber,
+        };
+      }
+      if (isActiveAssignedCcvStatus(matchedCcv.status, matchedCcv.isLocked) && !activeMatch) {
+        activeMatch = { ccvNumber: matchedCcv.ccvNumber, ccvStatus: matchedCcv.status };
+      } else if (!draftMatch) {
+        draftMatch = { ccvNumber: matchedCcv.ccvNumber, ccvStatus: matchedCcv.status };
+      }
+    }
+  }
+
+  if (activeMatch) {
     return {
       isClosed: false,
-      ccvNumber: '',
-      label: 'Unposted',
-      pendingCcvNumber: pendingMatch.ccvNumber,
-      pendingCcvStatus: pendingMatch.ccvStatus,
+      isAssigned: true,
+      ccvNumber: activeMatch.ccvNumber,
+      ccvStatus: activeMatch.ccvStatus,
+      label: activeMatch.ccvNumber,
     };
   }
 
-  return { isClosed: false, ccvNumber: '', label: 'Unposted' };
+  if (draftMatch) {
+    return {
+      isClosed: false,
+      isAssigned: false,
+      ccvNumber: '',
+      label: 'Unposted',
+      pendingCcvNumber: draftMatch.ccvNumber,
+      pendingCcvStatus: draftMatch.ccvStatus,
+    };
+  }
+
+  return { isClosed: false, isAssigned: false, ccvNumber: '', label: 'Unposted' };
 }

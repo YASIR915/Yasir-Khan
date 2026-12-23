@@ -383,9 +383,9 @@ test('resolveInvoiceClosedCcv shows Unposted until closed in a CCV and ignores o
   assert.equal(legacyOnly.isClosed, false);
   assert.equal(legacyOnly.label, 'Unposted');
 
-  // Open CCV (Ready, not closed yet) -> still Unposted, with pendingCcvNumber metadata
-  const openCcv: CCVDocument = {
-    id: 'ccv_open',
+  // Draft CCV -> still Unposted, with pendingCcvNumber metadata
+  const draftCcv: CCVDocument = {
+    id: 'ccv_draft',
     orgId: ORG_ID,
     ccvNumber: 'CCV-2026-00010',
     year: 2026,
@@ -393,7 +393,7 @@ test('resolveInvoiceClosedCcv shows Unposted until closed in a CCV and ignores o
     ccvDate: '2026-12-20',
     area: 'Kohat',
     salesmanName: 'Ali',
-    status: 'Ready',
+    status: 'Draft',
     isLocked: false,
     invoices: [baseInvRef],
     invoiceCount: 1,
@@ -404,33 +404,57 @@ test('resolveInvoiceClosedCcv shows Unposted until closed in a CCV and ignores o
     createdBy: 'u1',
     createdByName: 'Admin',
   };
-  const inOpen = resolveInvoiceClosedCcv(
+  const inDraft = resolveInvoiceClosedCcv(
     { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: '' },
-    [openCcv],
+    [draftCcv],
     []
   );
-  assert.equal(inOpen.isClosed, false);
-  assert.equal(inOpen.label, 'Unposted');
-  assert.equal(inOpen.pendingCcvNumber, 'CCV-2026-00010');
+  assert.equal(inDraft.isClosed, false);
+  assert.equal(inDraft.isAssigned, false);
+  assert.equal(inDraft.label, 'Unposted');
+  assert.equal(inDraft.pendingCcvNumber, 'CCV-2026-00010');
 
-  // Closed CCV (Handed Over / locked) -> displays CCV-2026-00010
-  const closedCcv: CCVDocument = { ...openCcv, status: 'Handed Over', isLocked: true };
+  // Finalized active CCV (Generated / Ready) -> shows CCV-2026-00010 (isAssigned: true, isClosed: false)
+  const readyCcv: CCVDocument = { ...draftCcv, status: 'Ready', isLocked: false };
+  const inReady = resolveInvoiceClosedCcv(
+    { id: 'i1', invoiceNumber: '#inv-2026-0001', ccv: '' },
+    [readyCcv],
+    []
+  );
+  assert.equal(inReady.isClosed, false);
+  assert.equal(inReady.isAssigned, true);
+  assert.equal(inReady.ccvNumber, 'CCV-2026-00010');
+  assert.equal(inReady.label, 'CCV-2026-00010');
+
+  // Closed CCV (Handed Over / locked) -> displays CCV-2026-00010 (isClosed: true)
+  const closedCcv: CCVDocument = { ...draftCcv, status: 'Handed Over', isLocked: true };
   const inClosed = resolveInvoiceClosedCcv(
     { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: '' },
     [closedCcv],
     []
   );
   assert.equal(inClosed.isClosed, true);
+  assert.equal(inClosed.isAssigned, true);
   assert.equal(inClosed.ccvNumber, 'CCV-2026-00010');
   assert.equal(inClosed.label, 'CCV-2026-00010');
 
+  // Real invoice.ccv fallback pointing to closed CCV (even if ref differs) -> displays CCV-2026-00010
+  const byFallback = resolveInvoiceClosedCcv(
+    { id: 'other', invoiceNumber: 'OTHER-1', ccv: 'CCV-2026-00010' },
+    [{ ...closedCcv, invoices: [] }],
+    []
+  );
+  assert.equal(byFallback.isClosed, true);
+  assert.equal(byFallback.label, 'CCV-2026-00010');
+
   // Cancelled CCV -> Unposted again
-  const cancelledCcv: CCVDocument = { ...openCcv, status: 'Cancelled', isLocked: false };
+  const cancelledCcv: CCVDocument = { ...draftCcv, status: 'Cancelled', isLocked: false };
   const inCancelled = resolveInvoiceClosedCcv(
     { id: 'i1', invoiceNumber: 'INV-2026-0001', ccv: 'CCV-2026-00010' },
     [cancelledCcv],
     []
   );
   assert.equal(inCancelled.isClosed, false);
+  assert.equal(inCancelled.isAssigned, false);
   assert.equal(inCancelled.label, 'Unposted');
 });
