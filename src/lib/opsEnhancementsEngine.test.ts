@@ -1,0 +1,121 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildShortSupplyClaimText,
+  checkExpenseBudgetImpact,
+  computeExpenseBudgetStatuses,
+  computePoReceiveVariance,
+  findPartyRateContract,
+  matchRepeatInvoiceItems,
+  upsertPartyRateContract,
+} from './opsEnhancementsEngine';
+
+describe('opsEnhancementsEngine', () => {
+  it('upserts and finds party-wise custom rate contracts', () => {
+    let list = upsertPartyRateContract([], {
+      customerId: 'c1',
+      customerName: 'City Hospital',
+      productId: 'p1',
+      productSku: 'SKU1',
+      productName: 'Augmentin',
+      contractTp: 420,
+      contractDiscountPct: 5,
+    });
+    assert.equal(list.length, 1);
+    assert.equal(findPartyRateContract(list, 'c1', 'p1')?.contractTp, 420);
+    assert.equal(findPartyRateContract(list, 'c2', 'p1'), null);
+
+    list = upsertPartyRateContract(list, {
+      customerId: 'c1',
+      customerName: 'City Hospital',
+      productId: 'p1',
+      productSku: 'SKU1',
+      productName: 'Augmentin',
+      contractTp: 410,
+      contractDiscountPct: 7,
+    });
+    assert.equal(list.length, 1);
+    assert.equal(findPartyRateContract(list, 'c1', 'p1')?.contractTp, 410);
+  });
+
+  it('matches repeat invoice items by productId or name', () => {
+    const products = [
+      { id: 'p1', sku: 'S1', name: 'Panadol Tab', status: 'active' as const },
+      { id: 'p2', sku: 'S2', name: 'Disprin', status: 'active' as const },
+    ];
+    const matched = matchRepeatInvoiceItems(
+      [
+        { productId: 'p1', productName: 'Panadol Tab', quantity: 10, bonus: 1, cartons: 0, discountAmount: 50, unitPrice: 200 },
+        { productId: 'old', productName: 'Disprin', quantity: 5, bonus: 0, cartons: 0, discountAmount: 0, unitPrice: 100 },
+        { productId: 'missing', productName: 'Deleted Item', quantity: 2, bonus: 0, cartons: 0, discountAmount: 0, unitPrice: 50 },
+      ],
+      products
+    );
+    assert.equal(matched.length, 2);
+    assert.equal(matched[0].product.id, 'p1');
+    assert.equal(matched[1].product.id, 'p2');
+  });
+
+  it('computes monthly expense budget status and projected alerts', () => {
+    const expenses = [
+      { category: 'Logistics' as const, amount: 45000, expenseDate: '2026-12-05', status: 'approved' as const },
+      { category: 'Logistics' as const, amount: 10000, expenseDate: '2026-12-10', status: 'rejected' as const },
+      { category: 'Logistics' as const, amount: 20000, expenseDate: '2026-11-28', status: 'approved' as const },
+    ];
+    const budgets = { Logistics: 50000 };
+    const [st] = computeExpenseBudgetStatuses(['Logistics'], expenses, budgets, '2026-12');
+    assert.equal(st.spent, 45000);
+    assert.equal(st.pctUsed, 90);
+    assert.equal(st.status, 'warning');
+
+    const impact = checkExpenseBudgetImpact({
+      category: 'Logistics',
+      newAmount: 10000,
+      expenseDate: '2026-12-23',
+      expenses,
+      budgets,
+    });
+    assert.equal(impact.level, 'exceeded');
+    assert.equal(impact.projectedSpent, 55000);
+  });
+
+  it('computes PO bill vs received variance and formats claim text', () => {
+    const variance = computePoReceiveVariance([
+      {
+        productId: 'p1',
+        productName: 'Amoxil 500',
+        billedQty: 100,
+        billedBonus: 10,
+        unitCost: 150,
+        receivedQty: 92,
+        shortQty: 8,
+        extraBonusQty: 2,
+      },
+      {
+        productId: 'p2',
+        productName: 'Brufen',
+        billedQty: 50,
+        billedBonus: 0,
+        unitCost: 80,
+        receivedQty: 50,
+        shortQty: 0,
+        extraBonusQty: 0,
+      },
+    ]);
+    assert.equal(variance.hasAnyMismatch, true);
+    assert.equal(variance.totalShortQty, 8);
+    assert.equal(variance.totalExtraBonusQty, 2);
+    assert.equal(variance.totalShortValue, 1200);
+
+    const claim = buildShortSupplyClaimText({
+      companyName: 'Al-Harram Pharma',
+      vendorName: 'GSK Dist',
+      poNumber: 'GRN-001',
+      companyInvoiceNo: 'INV-88',
+      variance,
+    });
+    assert.match(claim, /Amoxil 500/);
+    assert.match(claim, /Short 8/);
+    assert.match(claim, /Extra Bonus \+2/);
+  });
+});

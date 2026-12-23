@@ -38,6 +38,7 @@ import {
   buildUnifiedInvoices,
   PartyLedgerRow,
 } from '../../lib/recoveryEngine';
+import { buildPaymentReminderMessage } from '../../lib/accountingControlsEngine';
 import {
   createRecoveryReportPdfFile,
   createRecoveryVoucherPdfFile,
@@ -412,6 +413,47 @@ export function PartyLedgerView({
     });
   };
 
+  const handleWhatsAppReminder = () => {
+    const params = buildPdfParams();
+    if (!params || !ledger) return;
+    const targetCode = (ledger.partyCode || '').trim().toLowerCase();
+    const targetName = (ledger.partyName || '').trim().toLowerCase();
+    const overdueBills = unifiedInvoices
+      .filter((inv) => {
+        if (inv.outstandingAmount <= 0.01) return false;
+        const lCode = (inv.ledgerCustCode || inv.custCode || '').trim().toLowerCase();
+        const lName = (inv.ledgerCustName || inv.custName || '').trim().toLowerCase();
+        return (targetCode && lCode === targetCode) || (targetName && lName === targetName);
+      })
+      .map((inv) => ({
+        invoiceNumber: inv.invoiceNo,
+        issueDate: inv.issueDate,
+        dueAmount: inv.outstandingAmount,
+        daysOverdue: Math.max(0, inv.overdueDays || 0),
+      }));
+
+    const reminderMsg = buildPaymentReminderMessage({
+      companyName,
+      partyName: ledger.partyName,
+      partyCode: ledger.partyCode,
+      totalBalance: ledger.closingBalance,
+      overdueBills,
+      asOfDate: new Date().toISOString().slice(0, 10),
+      currency,
+    });
+    const defaultPhone =
+      findCustomerPhone(ledger.partyCode || ledger.partyName) ||
+      (effectiveSalesmanFilter ? findRepPhone(effectiveSalesmanFilter) : '');
+
+    openWhatsAppPdf({
+      title: `Payment Reminder — ${ledger.partyName}`,
+      suggestedRecipientName: ledger.partyName,
+      suggestedPhone: defaultPhone,
+      defaultMessage: reminderMsg,
+      buildFile: () => createRecoveryReportPdfFile(params),
+    });
+  };
+
   return (
     <div className="space-y-5">
       {ledgerNotice && (
@@ -706,6 +748,14 @@ export function PartyLedgerView({
                 >
                   <Download className="w-3.5 h-3.5 text-slate-700" />
                   <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleWhatsAppReminder}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Payment Reminder</span>
                 </button>
                 <button
                   type="button"

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, CheckCircle2, XCircle, Trash2, X } from 'lucide-react';
+import { Plus, Search, CheckCircle2, XCircle, Trash2, X, AlertTriangle, Wallet, Save } from 'lucide-react';
 import {
   CurrencyCode,
   Customer,
@@ -18,6 +18,13 @@ import {
   resolveInvoiceParties,
 } from '../../lib/dualAccount';
 import { ActorContext, createExpense, deleteExpense, updateExpenseStatus } from '../../lib/erpService';
+import {
+  checkExpenseBudgetImpact,
+  computeExpenseBudgetStatuses,
+  loadExpenseBudgets,
+  saveExpenseBudgets,
+  type ExpenseBudgetMap,
+} from '../../lib/opsEnhancementsEngine';
 
 interface FinanceViewProps {
   role: UserRole;
@@ -67,6 +74,10 @@ export function FinanceView({
   const [showModal, setShowModal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [budgetMonth, setBudgetMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [budgets, setBudgets] = useState<ExpenseBudgetMap>(() => loadExpenseBudgets());
+  const [showBudgetEditor, setShowBudgetEditor] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState<ExpenseBudgetMap>(() => loadExpenseBudgets());
 
   const [form, setForm] = useState({
     title: '',
@@ -135,6 +146,34 @@ export function FinanceView({
     .filter((e) => e.status === 'approved' || e.status === 'reimbursed')
     .reduce((s, e) => s + e.amount, 0);
 
+  const budgetStatuses = useMemo(
+    () => computeExpenseBudgetStatuses(EXPENSE_CATEGORIES, expenses, budgets, budgetMonth),
+    [expenses, budgets, budgetMonth]
+  );
+
+  const modalBudgetImpact = useMemo(
+    () =>
+      checkExpenseBudgetImpact({
+        category: form.category,
+        newAmount: form.amount,
+        expenseDate: form.expenseDate,
+        expenses,
+        budgets,
+      }),
+    [form.category, form.amount, form.expenseDate, expenses, budgets]
+  );
+
+  const handleSaveBudgets = () => {
+    const cleaned: ExpenseBudgetMap = {};
+    EXPENSE_CATEGORIES.forEach((cat) => {
+      const val = Number(budgetDraft[cat]) || 0;
+      if (val > 0) cleaned[cat] = Math.round(val * 100) / 100;
+    });
+    setBudgets(cleaned);
+    saveExpenseBudgets(cleaned);
+    setShowBudgetEditor(false);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -192,6 +231,133 @@ export function FinanceView({
           <div className="mt-1.5 font-mono text-xl font-semibold text-slate-900 tabular-nums">
             {formatMoney(approvedExpenses, currency)}
           </div>
+        </div>
+      </section>
+
+      {/* Monthly Expense Budgets & Alerts (#10) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-slate-700" />
+              <span>Monthly Expense Budgets &amp; Limit Alerts</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Amber warning at 80% used · Red alert at 100% exceeded (non-rejected claims).
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="month"
+              value={budgetMonth}
+              onChange={(e) => setBudgetMonth(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+            />
+            {rbac.canApproveExpense(role) && (
+              showBudgetEditor ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBudgetDraft(budgets);
+                      setShowBudgetEditor(false);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveBudgets}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Budgets</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBudgetDraft(budgets);
+                    setShowBudgetEditor(true);
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Edit Budgets
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {budgetStatuses.map((st) => {
+            const barWidth = Math.min(100, st.pctUsed);
+            const barClass =
+              st.status === 'exceeded'
+                ? 'bg-rose-600'
+                : st.status === 'warning'
+                ? 'bg-amber-500'
+                : st.status === 'ok'
+                ? 'bg-emerald-600'
+                : 'bg-slate-200';
+            const cardBorder =
+              st.status === 'exceeded'
+                ? 'border-rose-300 bg-rose-50/50'
+                : st.status === 'warning'
+                ? 'border-amber-300 bg-amber-50/50'
+                : 'border-slate-200 bg-slate-50/40';
+            return (
+              <div key={st.category} className={`border rounded-lg p-3 space-y-2 ${cardBorder}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900">{st.category}</span>
+                  {st.status === 'exceeded' && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-700">
+                      <AlertTriangle className="w-3 h-3" /> Exceeded
+                    </span>
+                  )}
+                  {st.status === 'warning' && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-800">
+                      <AlertTriangle className="w-3 h-3" /> {st.pctUsed}%
+                    </span>
+                  )}
+                  {st.status === 'ok' && (
+                    <span className="text-[10px] font-semibold text-emerald-700">{st.pctUsed}%</span>
+                  )}
+                </div>
+
+                {showBudgetEditor ? (
+                  <input
+                    type="number"
+                    min={0}
+                    step="100"
+                    placeholder="Monthly limit"
+                    value={budgetDraft[st.category] ?? ''}
+                    onChange={(e) =>
+                      setBudgetDraft((prev) => ({
+                        ...prev,
+                        [st.category]: Math.max(0, Number(e.target.value) || 0),
+                      }))
+                    }
+                    className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded"
+                  />
+                ) : (
+                  <>
+                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                      <div className={`h-full rounded-full transition-all ${barClass}`} style={{ width: `${barWidth}%` }} />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-slate-700">{formatMoney(st.spent, currency)}</span>
+                      <span className="text-slate-500">
+                        {st.budget > 0 ? `/ ${formatMoney(st.budget, currency)}` : 'No limit'}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -472,6 +638,26 @@ export function FinanceView({
                 <label className="block text-xs font-medium text-slate-700 mb-1">Justification / Notes</label>
                 <input maxLength={500} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               </div>
+              {modalBudgetImpact.level !== 'none' && (
+                <div
+                  className={`p-2.5 rounded-lg border text-xs font-medium flex items-start gap-2 ${
+                    modalBudgetImpact.level === 'exceeded'
+                      ? 'bg-rose-50 border-rose-300 text-rose-800'
+                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                  }`}
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>
+                      {modalBudgetImpact.level === 'exceeded' ? 'Budget Limit Exceeded!' : 'Approaching Monthly Limit:'}
+                    </strong>{' '}
+                    Submitting this will bring <strong>{form.category}</strong> to{' '}
+                    <span className="font-mono font-semibold">{formatMoney(modalBudgetImpact.projectedSpent, currency)}</span>{' '}
+                    ({modalBudgetImpact.pct}%) of its{' '}
+                    <span className="font-mono font-semibold">{formatMoney(modalBudgetImpact.budget, currency)}</span> budget.
+                  </span>
+                </div>
+              )}
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
                 <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 text-sm font-medium text-slate-600">Cancel</button>
                 <button type="submit" disabled={busy} className="px-4 py-2 text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg">

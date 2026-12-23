@@ -75,6 +75,8 @@
         "settlementPartyId": { "type": "string", "maxLength": 128 },
         "settlementPartyCode": { "type": "string", "maxLength": 40 },
         "settlementPartyName": { "type": "string", "maxLength": 140 },
+        "cashOnly": { "type": "boolean" },
+        "cashOnlyReason": { "type": "string", "maxLength": 200 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -319,6 +321,7 @@
         "itemGroupMappings": { "type": "array", "description": "Public item-to-group assignments encoded as COMPANY::GROUP_NAME::PRODCODE." },
         "shortcutBindings": { "type": "array", "description": "Custom keyboard shortcuts encoded as moduleId=KEY." },
         "ccvLabel": { "type": "string", "enum": ["CCV", "Summary", "DC"], "description": "Configurable sidebar/module label for Consolidated Challan Voucher." },
+        "periodLockDate": { "type": "string", "maxLength": 10, "description": "Month-end / period accounting lock date (YYYY-MM-DD). Entries on or before this date cannot be modified." },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1060,6 +1063,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "offerNumber", "title", "offerType", "status", "company", "validFrom", "minQty", "bonusQty", "discountPct", "flatDiscountAmount", "usedCount", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "DailyCashClosing": {
+      "title": "DailyCashClosing",
+      "description": "End-of-day physical cash count reconciliation and daily Cash Book lock record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "closingDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "openingCash": { "type": "number" },
+        "cashIn": { "type": "number" },
+        "cashOut": { "type": "number" },
+        "expectedClosingCash": { "type": "number" },
+        "countedCash": { "type": "number" },
+        "variance": { "type": "number" },
+        "denominations": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["closed", "reopened"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "closedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "closedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "reopenedBy": { "type": "string", "maxLength": 128 },
+        "reopenedByName": { "type": "string", "maxLength": 100 },
+        "reopenedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "closingDate", "openingCash", "cashIn", "cashOut", "expectedClosingCash", "countedCash", "variance", "denominations", "status", "closedBy", "closedByName", "closedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1218,6 +1247,10 @@
     "/salesOffers/{offerId}": {
       "schema": { "$ref": "#/entities/SalesOffer" },
       "description": "Sales trade offers, schemes, and special discount/bonus approval requests."
+    },
+    "/dailyCashClosings/{closingId}": {
+      "schema": { "$ref": "#/entities/DailyCashClosing" },
+      "description": "Daily cash reconciliation and denomination count locks."
     }
   }
 }

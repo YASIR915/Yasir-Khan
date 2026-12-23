@@ -1,8 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Customer, DistributionSale, ItemNetRate, Product, StockBatch } from '../types/erp.ts';
+import type { Customer, DistributionSale, Invoice, ItemNetRate, Product, StockBatch } from '../types/erp.ts';
 import {
   buildProductLockMetaMap,
+  checkAvailableStockLock,
+  checkCashOnlyPartyLock,
+  checkCreditLimitLock,
+  checkDuplicateSameDayLock,
+  checkInvoiceDateLock,
+  checkLineDiscountBonusLock,
+  checkOverdueBillsLock,
   clearInvoiceLockFieldFromConfig,
   countActiveInvoiceLocks,
   filterBatchesByExpiryLock,
@@ -11,6 +18,7 @@ import {
   getUniqueAreaOptions,
   getUniqueCityOptions,
   getUniqueCompanyOptions,
+  getUniqueCustTypeOptions,
   getUniqueGroupOptions,
   hasAnyInvoiceLock,
   isBatchAllowedByExpiryLock,
@@ -26,9 +34,31 @@ function makeCustomer(overrides: Partial<Customer>): Customer {
     company: overrides.company || 'Test Pharmacy',
     email: 'a@b.com',
     address: overrides.address || '',
-    creditLimit: 50000,
-    balance: 0,
+    custType: overrides.custType,
+    creditLimit: overrides.creditLimit ?? 50000,
+    balance: overrides.balance ?? 0,
     status: 'active',
+    cashOnly: overrides.cashOnly,
+    cashOnlyReason: overrides.cashOnlyReason,
+    createdBy: 'u1',
+  };
+}
+
+function makeInvoice(overrides: Partial<Invoice>): Invoice {
+  return {
+    id: overrides.id || 'inv1',
+    orgId: 'atlas-hq',
+    invoiceNumber: overrides.invoiceNumber || 'INV-2026-0001',
+    customerId: overrides.customerId || 'c1',
+    customerName: overrides.customerName || 'Test Pharmacy',
+    status: overrides.status || 'issued',
+    issueDate: overrides.issueDate || '2026-01-01',
+    dueDate: overrides.dueDate || '2026-01-15',
+    subtotal: 1000,
+    taxRate: 0,
+    taxAmount: 0,
+    totalAmount: overrides.totalAmount ?? 1000,
+    itemCount: overrides.itemCount ?? 1,
     createdBy: 'u1',
   };
 }
@@ -208,5 +238,105 @@ describe('invoiceLocksEngine', () => {
     assert.equal(unlockedSalesman.salesmanId, undefined);
     assert.equal(unlockedSalesman.salesmanName, undefined);
     assert.equal(countActiveInvoiceLocks(unlockedSalesman), 2);
+  });
+
+  it('filters customers by Party Type Lock (#5)', () => {
+    const customers = [
+      makeCustomer({ id: 'c1', company: 'City Pharmacy', custType: 'Pharmacy' }),
+      makeCustomer({ id: 'c2', company: 'Al-Shifa Hospital', custType: 'Hospital' }),
+      makeCustomer({ id: 'c3', company: 'Dr. Khan', custType: 'Doctor' }),
+    ];
+    const types = getUniqueCustTypeOptions(customers);
+    assert.ok(types.includes('Hospital'));
+    assert.ok(types.includes('Wholesale'));
+    const hospOnly = filterCustomersByLocks(customers, [], { custType: 'hospital' });
+    assert.deepEqual(hospOnly.map((c) => c.id), ['c2']);
+  });
+
+  it('enforces Credit Limit and Overdue Bills Lock (#2)', () => {
+    const cust = makeCustomer({ id: 'c1', company: 'City Pharmacy', balance: 45000, creditLimit: 50000 });
+    assert.equal(checkCreditLimitLock(cust, 5000, true).allowed, true);
+    assert.equal(checkCreditLimitLock(cust, 5001, true).allowed, false);
+    assert.equal(checkCreditLimitLock(cust, 9000, false).allowed, true);
+
+    const invs = [
+      makeInvoice({ id: 'i1', invoiceNumber: 'INV-1', customerId: 'c1', status: 'issued', dueDate: '2026-01-01' }),
+      makeInvoice({ id: 'i2', invoiceNumber: 'INV-2', customerId: 'c1', status: 'paid', dueDate: '2025-01-01' }),
+    ];
+    assert.equal(checkOverdueBillsLock(cust, invs, '2026-01-31', 30).allowed, true); // exact 30d allowed
+    assert.equal(checkOverdueBillsLock(cust, invs, '2026-02-01', 30).allowed, false); // 31d blocked
+  });
+
+  it('enforces Max Discount & Bonus Limit Lock (#3) including 0% cap', () => {
+    assert.equal(
+      checkLineDiscountBonusLock({ quantity: 10, unitPrice: 100, discountAmount: 50, bonus: 1, maxDiscountPct: 5, maxBonusPct: 10 }).allowed,
+      true
+    );
+    assert.equal(
+      checkLineDiscountBonusLock({ quantity: 10, unitPrice: 100, discountAmount: 51, bonus: 0, maxDiscountPct: 5 }).allowed,
+      false
+    );
+    assert.equal(
+      checkLineDiscountBonusLock({ quantity: 10, unitPrice: 100, discountAmount: 0, bonus: 2, maxBonusPct: 10 }).allowed,
+      false
+    );
+    assert.equal(
+      checkLineDiscountBonusLock({ quantity: 10, unitPrice: 100, discountAmount: 1, bonus: 0, maxDiscountPct: 0 }).allowed,
+      false
+    );
+  });
+
+  it('enforces Invoice Date / Backdate Lock (#4) including Today-Only (0)', () => {
+    assert.equal(checkInvoiceDateLock('2026-05-10', '2026-05-10', 0).allowed, true);
+    assert.equal(checkInvoiceDateLock('2026-05-09', '2026-05-10', 0).allowed, false);
+    assert.equal(checkInvoiceDateLock('2026-05-11', '2026-05-10', 0).allowed, false);
+    assert.equal(checkInvoiceDateLock('2026-05-07', '2026-05-10', 3).allowed, true);
+    assert.equal(checkInvoiceDateLock('2026-05-06', '2026-05-10', 3).allowed, false);
+  });
+
+  it('enforces Available Stock Lock (#6) and Same-Day Duplicate Lock (#8)', () => {
+    assert.equal(checkAvailableStockLock({ requestedQty: 5, availableQty: 5, enabled: true }).allowed, true);
+    assert.equal(checkAvailableStockLock({ requestedQty: 6, availableQty: 5, enabled: true }).allowed, false);
+    assert.equal(checkAvailableStockLock({ requestedQty: 1, availableQty: 0, enabled: true }).allowed, false);
+    assert.equal(checkAvailableStockLock({ requestedQty: 10, availableQty: 0, enabled: false }).allowed, true);
+
+    const cust = makeCustomer({ id: 'c1', company: 'City Pharmacy' });
+    const invs = [
+      makeInvoice({ id: 'i1', invoiceNumber: 'INV-101', customerId: 'c1', issueDate: '2026-05-10', status: 'issued' }),
+      makeInvoice({ id: 'i2', invoiceNumber: 'INV-102', customerId: 'c1', issueDate: '2026-05-10', status: 'void' }),
+    ];
+    assert.equal(checkDuplicateSameDayLock(cust, '2026-05-10', invs, true).allowed, false);
+    assert.equal(checkDuplicateSameDayLock(cust, '2026-05-10', invs, false).allowed, true);
+    assert.equal(checkDuplicateSameDayLock(cust, '2026-05-11', invs, true).allowed, true);
+
+    const sanitized = sanitizeInvoiceLocks({
+      custType: 'Hospital',
+      creditLimitLock: true,
+      maxOverdueDays: 30,
+      maxDiscountPct: 0,
+      maxBonusPct: 10,
+      maxBackdateDays: 0,
+      preventNegativeStock: true,
+      blockDuplicateSameDay: true,
+    });
+    assert.equal(countActiveInvoiceLocks(sanitized), 8);
+  });
+
+  it('enforces Cash-Only / Defaulter Party Lock (#6)', () => {
+    const defaulter = makeCustomer({
+      id: 'c_def',
+      company: 'Defaulter Medicos',
+      cashOnly: true,
+      cashOnlyReason: 'Cheque bounced',
+    });
+    const normal = makeCustomer({ id: 'c_ok', company: 'Normal Medicos' });
+
+    assert.equal(checkCashOnlyPartyLock(defaulter, 'issued').allowed, false);
+    assert.equal(checkCashOnlyPartyLock(defaulter, 'overdue').allowed, false);
+    assert.ok(checkCashOnlyPartyLock(defaulter, 'issued').reason?.includes('Cheque bounced'));
+    assert.equal(checkCashOnlyPartyLock(defaulter, 'paid').allowed, true);
+    assert.equal(checkCashOnlyPartyLock(defaulter, 'draft').allowed, true);
+    assert.equal(checkCashOnlyPartyLock(defaulter, 'void').allowed, true);
+    assert.equal(checkCashOnlyPartyLock(normal, 'issued').allowed, true);
   });
 });

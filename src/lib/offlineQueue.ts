@@ -289,6 +289,8 @@ export type OfflineOutboxAction =
         settlementPartyId?: string;
         settlementPartyCode?: string;
         settlementPartyName?: string;
+        cashOnly?: boolean;
+        cashOnlyReason?: string;
       };
     }
   | {
@@ -1306,6 +1308,8 @@ export function applyOutboxOverlayToDataset(
         settlementPartyId: p.settlementPartyId,
         settlementPartyCode: p.settlementPartyCode,
         settlementPartyName: p.settlementPartyName,
+        cashOnly: p.cashOnly,
+        cashOnlyReason: p.cashOnlyReason,
         createdBy: actorUid,
       };
       filtered.unshift(nextCust);

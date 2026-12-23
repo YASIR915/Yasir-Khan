@@ -10,12 +10,16 @@ import {
   Ban,
   Printer,
   Download,
+  History,
   ShieldAlert,
   MessageCircle,
   Lock,
+  Copy,
+  Tag,
 } from 'lucide-react';
 import {
   AccountOnMode,
+  CashBookEntry,
   CCVDocument,
   CCVInvoiceLock,
   CurrencyCode,
@@ -39,6 +43,13 @@ import { InvoiceLocksBar } from '../InvoiceLocksBar';
 import {
   buildCustomerLockMetaMap,
   buildProductLockMetaMap,
+  checkAvailableStockLock,
+  checkCashOnlyPartyLock,
+  checkCreditLimitLock,
+  checkDuplicateSameDayLock,
+  checkInvoiceDateLock,
+  checkLineDiscountBonusLock,
+  checkOverdueBillsLock,
   clearAllInvoiceLocks,
   clearInvoiceLockFieldFromConfig,
   doesCustomerMatchLocks,
@@ -46,9 +57,11 @@ import {
   filterBatchesByExpiryLock,
   filterCustomersByLocks,
   filterProductsByLocks,
+  findSameDayDuplicateInvoices,
   getUniqueAreaOptions,
   getUniqueCityOptions,
   getUniqueCompanyOptions,
+  getUniqueCustTypeOptions,
   getUniqueGroupOptions,
   isBatchAllowedByExpiryLock,
   loadInvoiceLocks,
@@ -56,6 +69,21 @@ import {
   type InvoiceLockConfig,
   type InvoiceLockFieldKey,
 } from '../../lib/invoiceLocksEngine';
+import {
+  checkPeriodLock,
+  findSaleHistoryForProduct,
+  makeCashReversalDocId,
+  shouldReverseCashBookOnInvoiceAction,
+} from '../../lib/accountingControlsEngine';
+import {
+  findPartyRateContract,
+  loadPartyRateContracts,
+  matchRepeatInvoiceItems,
+  savePartyRateContracts,
+  upsertPartyRateContract,
+  type InvoicePrintFormat,
+  type PartyRateContract,
+} from '../../lib/opsEnhancementsEngine';
 import { SalesmanSelect } from '../SalesmanSelect';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } from '../../lib/rbac';
 import { getAvailableProductBatches, resolveLockedBatchForProduct } from '../../lib/batchLock';
@@ -79,6 +107,7 @@ import { DualAccountConfigModal } from '../DualAccountConfigModal';
 import {
   ActorContext,
   assignInvoiceSalesman,
+  createCashBookEntry,
   createInvoiceWithItems,
   deleteCustomer,
   deleteInvoice,
@@ -113,6 +142,7 @@ interface SalesViewProps {
   damagedStock?: DamagedStockEntry[];
   ccvs?: CCVDocument[];
   ccvInvoiceLocks?: CCVInvoiceLock[];
+  cashBookEntries?: CashBookEntry[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
 }
@@ -148,6 +178,8 @@ interface DraftInvoiceLine {
   appliedCapExhausted?: boolean;
   appliedHintText?: string;
   offerManualOverride?: boolean;
+  contractRateApplied?: boolean;
+  contractRateNote?: string;
 }
 
 export function SalesView({
@@ -167,6 +199,7 @@ export function SalesView({
   damagedStock = [],
   ccvs = [],
   ccvInvoiceLocks = [],
+  cashBookEntries = [],
   newInvoiceTrigger = 0,
   onReload,
 }: SalesViewProps) {
@@ -224,6 +257,8 @@ export function SalesView({
   const [invoiceStatus, setInvoiceStatus] = useState<InvoiceStatus>('draft');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [lineItems, setLineItems] = useState<DraftInvoiceLine[]>([]);
+  const [activeHistoryLineIdx, setActiveHistoryLineIdx] = useState<number | null>(null);
+  const [historyScope, setHistoryScope] = useState<'party' | 'all'>('party');
   const [invoiceLocks, setInvoiceLocks] = useState<InvoiceLockConfig>(() => loadInvoiceLocks(actor.uid));
 
   useEffect(() => {
@@ -236,6 +271,20 @@ export function SalesView({
   const [loadingItems, setLoadingItems] = useState(false);
   const [assignSalesmanValue, setAssignSalesmanValue] = useState('');
   const [assignSalesmanObj, setAssignSalesmanObj] = useState<SalesmanDocument | null>(null);
+  const [printFormat, setPrintFormat] = useState<InvoicePrintFormat>('a4');
+
+  // Party-wise Custom Rate Contracts (#4)
+  const [partyContracts, setPartyContracts] = useState<PartyRateContract[]>(() =>
+    loadPartyRateContracts()
+  );
+  const [showContractsModal, setShowContractsModal] = useState(false);
+  const [contractForm, setContractForm] = useState({
+    customerId: '',
+    productId: '',
+    contractTp: 0,
+    contractDiscountPct: 0,
+    notes: '',
+  });
 
   // Customer Modal
   const [showCustomerModal, setShowCustomerModal] = useState(false);
@@ -258,6 +307,8 @@ export function SalesView({
     status: 'active' as 'active' | 'inactive',
     accountOn: 'normal' as AccountOnMode,
     settlementPartyId: '',
+    cashOnly: false,
+    cashOnlyReason: '',
   });
 
   const currency: CurrencyCode = settings.currency || 'PKR';
@@ -299,6 +350,10 @@ export function SalesView({
   const cityOptions = useMemo(
     () => getUniqueCityOptions(customers, distributionSales, invoiceLocks.city),
     [customers, distributionSales, invoiceLocks.city]
+  );
+  const custTypeOptions = useMemo(
+    () => getUniqueCustTypeOptions(customers, invoiceLocks.custType),
+    [customers, invoiceLocks.custType]
   );
   const lockedCustomers = useMemo(
     () => filterCustomersByLocks(customers, distributionSales, invoiceLocks),
@@ -366,7 +421,7 @@ export function SalesView({
     const next = saveInvoiceLocks(actor.uid, { ...invoiceLocks, ...patch });
     setInvoiceLocks(next);
     if (showInvoiceModal) {
-      if (patch.area !== undefined || patch.city !== undefined) {
+      if (patch.area !== undefined || patch.city !== undefined || patch.custType !== undefined) {
         const nextAllowed = filterCustomersByLocks(customers, distributionSales, next);
         if (selectedCustomerId && !nextAllowed.some((c) => c.id === selectedCustomerId)) {
           const fallbackCust = nextAllowed.find((c) => c.status === 'active') || nextAllowed[0];
@@ -374,6 +429,13 @@ export function SalesView({
           setSelectedCustomerId(nextId);
           syncDraftDualFromCustomer(nextId);
           setLineItems((prev) => applyOffersToDraftLines(prev, nextId, issueDate));
+        }
+      }
+      if (patch.maxBackdateDays !== undefined && patch.maxBackdateDays === 0) {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        if (issueDate !== todayIso) {
+          setIssueDate(todayIso);
+          setLineItems((prev) => applyOffersToDraftLines(prev, selectedCustomerId, todayIso));
         }
       }
       if (patch.salesmanId !== undefined || patch.salesmanName !== undefined) {
@@ -604,6 +666,8 @@ export function SalesView({
 
   const openNewInvoiceModal = () => {
     setErrorMsg(null);
+    setActiveHistoryLineIdx(null);
+    setHistoryScope('party');
     const firstCust = lockedCustomers.find((c) => c.status === 'active') || lockedCustomers[0];
     const firstProd = lockedProducts.find((p) => p.status === 'active') || lockedProducts[0];
     const custId = firstCust?.id || '';
@@ -625,8 +689,19 @@ export function SalesView({
       setSalesmanName('');
       setSelectedSalesmanObj(null);
     }
-    setInvoiceStatus(rbac.canIssueOrPayInvoice(role) ? 'issued' : 'draft');
+    setInvoiceStatus(
+      rbac.canIssueOrPayInvoice(role)
+        ? firstCust?.cashOnly
+          ? 'paid'
+          : 'issued'
+        : 'draft'
+    );
     setInvoiceNotes('');
+    const modalDate =
+      invoiceLocks.maxBackdateDays === 0 ? new Date().toISOString().slice(0, 10) : issueDate;
+    if (modalDate !== issueDate) {
+      setIssueDate(modalDate);
+    }
     const initialLines: DraftInvoiceLine[] = firstProd
       ? (() => {
           const locked = resolveFefoLockedBatch(firstProd, issueDate);
@@ -648,8 +723,152 @@ export function SalesView({
           ];
         })()
       : [];
-    setLineItems(applyOffersToDraftLines(initialLines, custId, issueDate));
+    setLineItems(applyOffersToDraftLines(applyContractsToDraftLines(initialLines, custId), custId, issueDate));
     setShowInvoiceModal(true);
+  };
+
+  const applyContractsToDraftLines = (
+    drafts: DraftInvoiceLine[],
+    custId: string
+  ): DraftInvoiceLine[] => {
+    if (!custId || drafts.length === 0) {
+      return drafts.map((li) => ({ ...li, contractRateApplied: false, contractRateNote: undefined }));
+    }
+    return drafts.map((li) => {
+      const contract = findPartyRateContract(partyContracts, custId, li.productId);
+      if (!contract) {
+        return { ...li, contractRateApplied: false, contractRateNote: undefined };
+      }
+      const nextTp = !li.priceLocked && contract.contractTp > 0 ? contract.contractTp : li.unitPrice;
+      const nextMrp = !li.priceLocked && contract.contractTp > 0 ? calcMrpFromTp(contract.contractTp) : li.mrp;
+      const pct = contract.contractDiscountPct || 0;
+      const nextDisc =
+        !li.offerManualOverride && pct > 0
+          ? Math.round(nextTp * Math.max(1, li.quantity) * (pct / 100) * 100) / 100
+          : li.discountAmount;
+      const noteParts: string[] = [];
+      if (!li.priceLocked && contract.contractTp > 0) noteParts.push(`TP ${contract.contractTp}`);
+      if (pct > 0) noteParts.push(`Disc ${pct}%`);
+      if (noteParts.length === 0) {
+        return { ...li, contractRateApplied: false, contractRateNote: undefined };
+      }
+      return {
+        ...li,
+        unitPrice: nextTp,
+        mrp: nextMrp,
+        discountAmount: nextDisc,
+        contractRateApplied: true,
+        contractRateNote: noteParts.join(' · '),
+      };
+    });
+  };
+
+  const handleRepeatInvoice = async (inv: Invoice) => {
+    setErrorMsg(null);
+    setStatusNotice(null);
+    setActiveHistoryLineIdx(null);
+    setHistoryScope('party');
+    setBusy(true);
+    try {
+      const sourceItems = await fetchInvoiceItems(inv.id);
+      const matched = matchRepeatInvoiceItems(sourceItems, products);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const cust = customers.find((c) => c.id === inv.customerId);
+      const custId = cust?.id || inv.customerId || customers[0]?.id || '';
+      setSelectedCustomerId(custId);
+      if (inv.accountOn === 'fake' && inv.settlementPartyId) {
+        setDraftAccountOn('fake');
+        setDraftSettlementPartyId(inv.settlementPartyId);
+      } else {
+        syncDraftDualFromCustomer(custId);
+      }
+      setBookerName(inv.bookerName || '');
+      const bkObj = salesmen.find(
+        (s) => s.name.trim().toLowerCase() === (inv.bookerName || '').trim().toLowerCase()
+      );
+      setSelectedBookerObj(bkObj || null);
+      setSalesmanName(inv.salesmanName || '');
+      const smObj = salesmen.find(
+        (s) => s.name.trim().toLowerCase() === (inv.salesmanName || '').trim().toLowerCase()
+      );
+      setSelectedSalesmanObj(smObj || null);
+      setIssueDate(todayIso);
+      setDueDate(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
+      setInvoiceStatus(
+        rbac.canIssueOrPayInvoice(role)
+          ? cust?.cashOnly
+            ? 'paid'
+            : 'issued'
+          : 'draft'
+      );
+      setInvoiceNotes(inv.notes ? `${inv.notes} (Copy of #${inv.invoiceNumber})` : `Copy of #${inv.invoiceNumber}`);
+
+      const draftLines: DraftInvoiceLine[] = matched.map((m) => {
+        const prod = products.find((p) => p.id === m.product.id)!;
+        const locked = resolveFefoLockedBatch(prod, todayIso);
+        return {
+          productId: prod.id,
+          batchNo: locked.batchNo,
+          expiryDate: locked.expiryDate,
+          batchExp: locked.batchExp,
+          batchLocked: locked.isLocked,
+          priceLocked: locked.isPriceLocked,
+          mrp: locked.isPriceLocked ? locked.mrp : m.unitPrice > 0 ? calcMrpFromTp(m.unitPrice) : locked.mrp,
+          unitPrice: locked.isPriceLocked ? locked.tp : m.unitPrice > 0 ? m.unitPrice : locked.tp,
+          quantity: m.quantity,
+          bonus: m.bonus,
+          cartons: m.cartons,
+          discountAmount: m.discountAmount,
+          offerManualOverride: m.bonus > 0 || m.discountAmount > 0,
+        };
+      });
+
+      const finalLines = draftLines.length > 0
+        ? applyOffersToDraftLines(applyContractsToDraftLines(draftLines, custId), custId, todayIso)
+        : [];
+      setLineItems(finalLines);
+      setShowInvoiceModal(true);
+      if (matched.length < sourceItems.length) {
+        setStatusNotice({
+          tone: 'success',
+          text: `Copied ${matched.length}/${sourceItems.length} items from INV #${inv.invoiceNumber} with fresh FEFO batches.`,
+        });
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to copy invoice items.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveContract = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cust = customers.find((c) => c.id === contractForm.customerId);
+    const prod = products.find((p) => p.id === contractForm.productId);
+    if (!cust || !prod) return;
+    const next = upsertPartyRateContract(partyContracts, {
+      customerId: cust.id,
+      customerName: cust.company || cust.name,
+      customerCode: cust.custCode,
+      productId: prod.id,
+      productSku: prod.sku,
+      productName: prod.name,
+      contractTp: Number(contractForm.contractTp) || 0,
+      contractDiscountPct:
+        Number(contractForm.contractDiscountPct) > 0
+          ? Number(contractForm.contractDiscountPct)
+          : undefined,
+      notes: contractForm.notes.trim() || undefined,
+    });
+    setPartyContracts(next);
+    savePartyRateContracts(next);
+    setContractForm({ customerId: cust.id, productId: '', contractTp: 0, contractDiscountPct: 0, notes: '' });
+  };
+
+  const handleDeleteContract = (id: string) => {
+    const next = partyContracts.filter((c) => c.id !== id);
+    setPartyContracts(next);
+    savePartyRateContracts(next);
   };
 
   useEffect(() => {
@@ -735,7 +954,65 @@ export function SalesView({
       return;
     }
 
-    const effectiveRefDate = issueDate || new Date().toISOString().slice(0, 10);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const effectiveRefDate = issueDate || todayIso;
+
+    const effectiveStatusForLock: InvoiceStatus = rbac.canIssueOrPayInvoice(role)
+      ? invoiceStatus
+      : 'draft';
+    const cashOnlyCheck = checkCashOnlyPartyLock(customer, effectiveStatusForLock);
+    if (!cashOnlyCheck.allowed) {
+      setErrorMsg(`BLOCKED BY CASH-ONLY LOCK — ${cashOnlyCheck.reason}`);
+      return;
+    }
+
+    // #4 Month-End / Period Accounting Lock
+    const periodCheck = checkPeriodLock(effectiveRefDate, settings.periodLockDate);
+    if (!periodCheck.allowed) {
+      setErrorMsg(`BLOCKED BY PERIOD LOCK — ${periodCheck.reason}`);
+      return;
+    }
+
+    // #4 Invoice Date / Backdate Lock
+    const dateLockCheck = checkInvoiceDateLock(effectiveRefDate, todayIso, invoiceLocks.maxBackdateDays);
+    if (!dateLockCheck.allowed) {
+      setErrorMsg(`BLOCKED BY DATE LOCK — ${dateLockCheck.reason}`);
+      return;
+    }
+
+    // #2b Overdue Bills Lock
+    const overdueCheck = checkOverdueBillsLock(customer, invoices, effectiveRefDate, invoiceLocks.maxOverdueDays);
+    if (!overdueCheck.allowed) {
+      setErrorMsg(`BLOCKED BY OVERDUE BILL LOCK — ${overdueCheck.reason}`);
+      return;
+    }
+
+    // #8 Same-Day Duplicate Invoice Lock
+    const dupCheck = checkDuplicateSameDayLock(
+      customer,
+      effectiveRefDate,
+      invoices,
+      invoiceLocks.blockDuplicateSameDay
+    );
+    if (!dupCheck.allowed) {
+      setErrorMsg(`BLOCKED BY DUPLICATE INVOICE LOCK — ${dupCheck.reason}`);
+      return;
+    }
+
+    // #2a Credit Limit Lock
+    const submitSubtotal = validLines.reduce(
+      (sum, ln) => sum + Math.max(0, ln.quantity * ln.unitPrice - ln.discountAmount),
+      0
+    );
+    const submitTax = (submitSubtotal * (settings.defaultTaxRate ?? 0)) / 100;
+    const submitWht = (submitSubtotal * draftWhtMeta.whtRate) / 100;
+    const submitGrandTotal = submitSubtotal + submitTax + submitWht;
+    const creditCheck = checkCreditLimitLock(customer, submitGrandTotal, invoiceLocks.creditLimitLock);
+    if (!creditCheck.allowed) {
+      setErrorMsg(`BLOCKED BY CREDIT LIMIT LOCK — ${creditCheck.reason}`);
+      return;
+    }
+
     for (const li of lineItems) {
       const prod = products.find((p) => p.id === li.productId);
       if (prod) {
@@ -748,6 +1025,24 @@ export function SalesView({
       const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
       const batchNoToCheck = locked?.batchNo || li.batchNo;
       const expiryToCheck = locked?.isLocked ? locked.expiryDate : li.expiryDate;
+      const effectiveTp = locked?.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice);
+
+      // #3 Max Discount & Bonus Limit Lock
+      const discBonusCheck = checkLineDiscountBonusLock({
+        quantity: Math.max(1, li.quantity),
+        unitPrice: effectiveTp,
+        discountAmount: Math.max(0, li.discountAmount),
+        bonus: Math.max(0, li.bonus),
+        maxDiscountPct: invoiceLocks.maxDiscountPct,
+        maxBonusPct: invoiceLocks.maxBonusPct,
+      });
+      if (!discBonusCheck.allowed) {
+        setErrorMsg(
+          `BLOCKED BY DISC/BONUS LOCK — ${prod?.name || 'Item'}: ${discBonusCheck.reasons.join(' ')}`
+        );
+        return;
+      }
+
       if ((invoiceLocks.minExpiryDays || 0) > 0) {
         const expCheck = isBatchAllowedByExpiryLock(expiryToCheck, effectiveRefDate, invoiceLocks.minExpiryDays);
         if (!expCheck.allowed) {
@@ -777,6 +1072,27 @@ export function SalesView({
           `BLOCKED — Only ${dmgHold.saleableQty} saleable units left in batch ${batchNoToCheck} (${dmgHold.damagedQty} units held in Damage Stock). Reduce Qty or use Damage Transfer Out (D2).`
         );
         return;
+      }
+
+      // #6 Available Stock (Zero/Negative) Lock
+      if (invoiceLocks.preventNegativeStock && prod) {
+        const matchedOpt = locked?.options.find((o) => o.batchNo === batchNoToCheck);
+        const availQty =
+          dmgHold.damagedQty > 0 && dmgHold.saleableQty !== null
+            ? dmgHold.saleableQty
+            : matchedOpt && matchedOpt.source === 'stock_batch'
+              ? Math.max(0, matchedOpt.closingUnits)
+              : Math.max(0, Number(prod.stockQty) || 0);
+        const stockCheck = checkAvailableStockLock({
+          requestedQty,
+          availableQty: availQty,
+          enabled: true,
+          label: `${prod.name}${batchNoToCheck ? ` [${batchNoToCheck}]` : ''}`,
+        });
+        if (!stockCheck.allowed) {
+          setErrorMsg(`BLOCKED BY STOCK LOCK — ${stockCheck.reason}`);
+          return;
+        }
       }
     }
 
@@ -820,6 +1136,42 @@ export function SalesView({
       const q = await getOfflineQueue();
       const queuedOffline = q.some((it) => it.kind === 'create_invoice' && it.payload.clientDocId === createdId);
 
+      // Direct Cash Party: auto-post paid invoice cash amount directly into Cash Book (idempotent ID)
+      let cashBookPosted = false;
+      let cashBookQueuedOffline = false;
+      let cashBookError: string | null = null;
+      if (customer.cashOnly && enforcedStatus === 'paid' && submitGrandTotal > 0) {
+        const cbDocId = `cb_inv_${createdId}`;
+        try {
+          await createCashBookEntry(actor, {
+            clientDocId: cbDocId,
+            entryDate: issueDate,
+            type: 'in',
+            category: 'Customer Receipt',
+            partyName: chosenSettlement?.company || customer.company || customer.name,
+            amount: submitGrandTotal,
+            paymentMethod: 'cash',
+            chequeOrRefNo: assignedInvoiceNumber,
+            linkedInvoiceId: createdId,
+            accountOn: draftAccountOn,
+            originalPartyId: customer.id,
+            originalPartyCode: customer.custCode,
+            originalPartyName: customer.company || customer.name,
+            settlementPartyId: chosenSettlement?.id,
+            settlementPartyCode: chosenSettlement?.custCode,
+            settlementPartyName: chosenSettlement?.company,
+            notes: `Direct Cash Invoice #${assignedInvoiceNumber}`,
+          });
+          cashBookPosted = true;
+          const qAfterCb = await getOfflineQueue();
+          cashBookQueuedOffline = qAfterCb.some(
+            (it) => it.kind === 'create_cashbook_entry' && it.payload.clientDocId === cbDocId
+          );
+        } catch (cbErr) {
+          cashBookError = cbErr instanceof Error ? cbErr.message : 'Cash Book posting failed.';
+        }
+      }
+
       // Record consumed offer quantities against day/month/total caps when saved online
       const capFailures: string[] = [];
       let loggedOffersCount = 0;
@@ -851,24 +1203,36 @@ export function SalesView({
       }
 
       await onReload();
+      const cbSuffix = cashBookError
+        ? ` (Cash Book warning: ${cashBookError})`
+        : cashBookPosted
+          ? cashBookQueuedOffline
+            ? ` • Cash PKR ${Math.round(submitGrandTotal).toLocaleString('en-PK')} queued for Cash Book.`
+            : ` • Cash PKR ${Math.round(submitGrandTotal).toLocaleString('en-PK')} posted directly to Cash Book.`
+          : '';
       setStatusNotice(
-        queuedOffline || (typeof navigator !== 'undefined' && !navigator.onLine)
+        queuedOffline || cashBookQueuedOffline || (typeof navigator !== 'undefined' && !navigator.onLine)
           ? {
               tone: 'offline',
-              text: `Offline Mode: Invoice #${assignedInvoiceNumber} saved locally on this device — will auto-sync when internet connects.`,
+              text: `Offline Mode: Invoice #${assignedInvoiceNumber} saved locally on this device — will auto-sync when internet connects.${cbSuffix}`,
             }
-          : capFailures.length > 0
+          : cashBookError
             ? {
                 tone: 'offline',
-                text: `Invoice #${assignedInvoiceNumber} saved, but offer cap usage could not update for: ${capFailures.join(', ')}. Log manually in Sales Offers.`,
+                text: `Invoice #${assignedInvoiceNumber} saved, but Cash Book entry could not be posted: ${cashBookError}`,
               }
-            : {
-                tone: 'success',
-                text:
-                  loggedOffersCount > 0
-                    ? `Distribution Invoice #${assignedInvoiceNumber} saved & offer cap usage updated (${loggedOffersCount} offer${loggedOffersCount > 1 ? 's' : ''}).`
-                    : `Distribution Invoice #${assignedInvoiceNumber} saved successfully.`,
-              }
+            : capFailures.length > 0
+              ? {
+                  tone: 'offline',
+                  text: `Invoice #${assignedInvoiceNumber} saved, but offer cap usage could not update for: ${capFailures.join(', ')}. Log manually in Sales Offers.${cbSuffix}`,
+                }
+              : {
+                  tone: 'success',
+                  text:
+                    loggedOffersCount > 0
+                      ? `Distribution Invoice #${assignedInvoiceNumber} saved & offer cap usage updated (${loggedOffersCount} offer${loggedOffersCount > 1 ? 's' : ''}).${cbSuffix}`
+                      : `Distribution Invoice #${assignedInvoiceNumber} saved successfully.${cbSuffix}`,
+                }
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create invoice.');
@@ -898,14 +1262,105 @@ export function SalesView({
       );
       return;
     }
+    const periodCheck = checkPeriodLock(inv.issueDate, settings.periodLockDate);
+    if (!periodCheck.allowed) {
+      setErrorMsg(`BLOCKED BY PERIOD LOCK — ${periodCheck.reason}`);
+      return;
+    }
+    const cust = customers.find((c) => c.id === inv.customerId);
+    const cashOnlyCheck = checkCashOnlyPartyLock(cust, next);
+    if (!cashOnlyCheck.allowed) {
+      setErrorMsg(`BLOCKED BY CASH-ONLY LOCK — ${cashOnlyCheck.reason}`);
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
+    setStatusNotice(null);
     try {
       await updateInvoiceStatus(actor, inv, next);
+      let cashBookNote = '';
+      if (cust?.cashOnly && next === 'paid' && inv.status !== 'paid' && inv.totalAmount > 0) {
+        const resolved = resolveInvoiceParties(inv, unifiedParties);
+        const cbDocId = `cb_inv_${inv.id}`;
+        try {
+          await createCashBookEntry(actor, {
+            clientDocId: cbDocId,
+            entryDate: inv.issueDate,
+            type: 'in',
+            category: 'Customer Receipt',
+            partyName: resolved.settlementName || cust.company || cust.name,
+            amount: inv.totalAmount,
+            paymentMethod: 'cash',
+            chequeOrRefNo: inv.invoiceNumber,
+            linkedInvoiceId: inv.id,
+            accountOn: resolved.accountOn,
+            originalPartyId: inv.customerId || cust.id,
+            originalPartyCode: resolved.originalCode || cust.custCode,
+            originalPartyName: resolved.originalName || cust.company || cust.name,
+            settlementPartyId: inv.settlementPartyId,
+            settlementPartyCode: resolved.settlementCode,
+            settlementPartyName: resolved.accountOn === 'fake' ? resolved.settlementName : undefined,
+            notes: `Direct Cash Invoice #${inv.invoiceNumber}`,
+          });
+          cashBookNote = ` • Cash PKR ${Math.round(inv.totalAmount).toLocaleString('en-PK')} posted directly to Cash Book.`;
+        } catch (cbErr) {
+          cashBookNote = ` (Cash Book warning: ${cbErr instanceof Error ? cbErr.message : 'failed'})`;
+        }
+      } else {
+        // #3 Auto Cash Book Reversal when a Paid invoice is voided or reverted away from Paid
+        const revDocId = makeCashReversalDocId(inv.id);
+        const hasLinkedReceipt = cashBookEntries.some(
+          (e) => e.linkedInvoiceId === inv.id && e.type === 'in'
+        );
+        const alreadyReversed = cashBookEntries.some(
+          (e) => e.id === revDocId || (e.linkedInvoiceId === inv.id && e.type === 'out')
+        );
+        const revCheck = shouldReverseCashBookOnInvoiceAction({
+          action: next === 'void' ? 'void' : 'status_change',
+          prevStatus: inv.status,
+          nextStatus: next,
+          amount: inv.totalAmount,
+          hasLinkedReceipt,
+          alreadyReversed,
+        });
+        if (revCheck.shouldReverse) {
+          const resolved = resolveInvoiceParties(inv, unifiedParties);
+          try {
+            await createCashBookEntry(actor, {
+              clientDocId: revDocId,
+              entryDate: new Date().toISOString().slice(0, 10),
+              type: 'out',
+              category: 'Customer Receipt',
+              partyName: resolved.settlementName || cust?.company || cust?.name || inv.customerName,
+              amount: inv.totalAmount,
+              paymentMethod: 'cash',
+              chequeOrRefNo: inv.invoiceNumber,
+              linkedInvoiceId: inv.id,
+              accountOn: resolved.accountOn,
+              originalPartyId: inv.customerId || cust?.id,
+              originalPartyCode: resolved.originalCode || cust?.custCode,
+              originalPartyName: resolved.originalName || cust?.company || inv.customerName,
+              settlementPartyId: inv.settlementPartyId,
+              settlementPartyCode: resolved.settlementCode,
+              settlementPartyName: resolved.accountOn === 'fake' ? resolved.settlementName : undefined,
+              notes: `Auto Reversal: Invoice #${inv.invoiceNumber} ${next === 'void' ? 'Voided' : `reverted to ${next}`}`,
+            });
+            cashBookNote = ` • Cash Book reversal PKR ${Math.round(inv.totalAmount).toLocaleString('en-PK')} auto-posted.`;
+          } catch (cbErr) {
+            cashBookNote = ` (Cash Book reversal warning: ${cbErr instanceof Error ? cbErr.message : 'failed'})`;
+          }
+        }
+      }
       if (inspectInvoice?.id === inv.id) {
         setInspectInvoice({ ...inv, status: next });
       }
       await onReload();
+      if (cashBookNote) {
+        setStatusNotice({
+          tone: cashBookNote.includes('warning:') ? 'offline' : 'success',
+          text: `Invoice #${inv.invoiceNumber} updated to ${next.toUpperCase()}.${cashBookNote}`,
+        });
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Status update denied.');
     } finally {
@@ -967,6 +1422,8 @@ export function SalesView({
         status: cust.status,
         accountOn: cust.accountOn === 'fake' ? 'fake' : 'normal',
         settlementPartyId: cust.settlementPartyId || '',
+        cashOnly: Boolean(cust.cashOnly),
+        cashOnlyReason: cust.cashOnlyReason || '',
       });
     } else {
       setEditingCustomer(null);
@@ -988,6 +1445,8 @@ export function SalesView({
         status: 'active',
         accountOn: 'normal',
         settlementPartyId: '',
+        cashOnly: false,
+        cashOnlyReason: '',
       });
     }
     setShowCustomerModal(true);
@@ -1098,15 +1557,31 @@ export function SalesView({
           </div>
 
           {tab === 'invoices' ? (
-            <button
-              type="button"
-              onClick={openNewInvoiceModal}
-              disabled={customers.length === 0 || products.length === 0}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{rbac.canIssueOrPayInvoice(role) ? 'New TP Invoice' : 'New Draft Invoice'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setContractForm((prev) => ({
+                    ...prev,
+                    customerId: prev.customerId || customers[0]?.id || '',
+                  }));
+                  setShowContractsModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Tag className="w-3.5 h-3.5" />
+                <span>Contracts ({partyContracts.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={openNewInvoiceModal}
+                disabled={customers.length === 0 || products.length === 0}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{rbac.canIssueOrPayInvoice(role) ? 'New TP Invoice' : 'New Draft Invoice'}</span>
+              </button>
+            </div>
           ) : (
             rbac.canManageDirectory(role) && (
               <button
@@ -1168,6 +1643,7 @@ export function SalesView({
           locks={invoiceLocks}
           areaOptions={areaOptions}
           cityOptions={cityOptions}
+          custTypeOptions={custTypeOptions}
           companyOptions={companyOptions}
           groupOptions={groupOptions}
           salesmen={salesmen}
@@ -1336,12 +1812,27 @@ export function SalesView({
                               <Eye className="w-3.5 h-3.5" />
                               <span>Print / View</span>
                             </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              title="Copy / Repeat this invoice with today's date and fresh FEFO batches"
+                              onClick={() => handleRepeatInvoice(inv)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 rounded-md disabled:opacity-50"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Repeat</span>
+                            </button>
                             {canIssue && (
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || Boolean(customers.find((c) => c.id === inv.customerId)?.cashOnly)}
+                                title={
+                                  customers.find((c) => c.id === inv.customerId)?.cashOnly
+                                    ? 'Blocked: Cash-Only / Defaulter party — use Mark Paid (Cash)'
+                                    : ''
+                                }
                                 onClick={() => handleStatusChange(inv, 'issued')}
-                                className="px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-md"
+                                className="px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed rounded-md"
                               >
                                 Issue
                               </button>
@@ -1361,10 +1852,62 @@ export function SalesView({
                                 type="button"
                                 disabled={busy}
                                 onClick={async () => {
+                                  const periodCheck = checkPeriodLock(inv.issueDate, settings.periodLockDate);
+                                  if (!periodCheck.allowed) {
+                                    setErrorMsg(`BLOCKED BY PERIOD LOCK — ${periodCheck.reason}`);
+                                    return;
+                                  }
                                   setBusy(true);
-                                  await deleteInvoice(actor, inv);
-                                  await onReload();
-                                  setBusy(false);
+                                  setErrorMsg(null);
+                                  setStatusNotice(null);
+                                  try {
+                                    await deleteInvoice(actor, inv);
+                                    const revDocId = makeCashReversalDocId(inv.id);
+                                    const hasLinkedReceipt = cashBookEntries.some(
+                                      (e) => e.linkedInvoiceId === inv.id && e.type === 'in'
+                                    );
+                                    const alreadyReversed = cashBookEntries.some(
+                                      (e) => e.id === revDocId || (e.linkedInvoiceId === inv.id && e.type === 'out')
+                                    );
+                                    const revCheck = shouldReverseCashBookOnInvoiceAction({
+                                      action: 'delete',
+                                      prevStatus: inv.status,
+                                      amount: inv.totalAmount,
+                                      hasLinkedReceipt,
+                                      alreadyReversed,
+                                    });
+                                    let noteText = `Invoice #${inv.invoiceNumber} deleted.`;
+                                    if (revCheck.shouldReverse) {
+                                      const resolved = resolveInvoiceParties(inv, unifiedParties);
+                                      await createCashBookEntry(actor, {
+                                        clientDocId: revDocId,
+                                        entryDate: new Date().toISOString().slice(0, 10),
+                                        type: 'out',
+                                        category: 'Customer Receipt',
+                                        partyName: resolved.settlementName || inv.customerName,
+                                        amount: inv.totalAmount,
+                                        paymentMethod: 'cash',
+                                        chequeOrRefNo: inv.invoiceNumber,
+                                        linkedInvoiceId: inv.id,
+                                        accountOn: resolved.accountOn,
+                                        originalPartyId: inv.customerId,
+                                        originalPartyCode: resolved.originalCode,
+                                        originalPartyName: resolved.originalName || inv.customerName,
+                                        settlementPartyId: inv.settlementPartyId,
+                                        settlementPartyCode: resolved.settlementCode,
+                                        settlementPartyName:
+                                          resolved.accountOn === 'fake' ? resolved.settlementName : undefined,
+                                        notes: `Auto Reversal: Deleted Paid Invoice #${inv.invoiceNumber}`,
+                                      });
+                                      noteText += ` Cash Book reversal PKR ${Math.round(inv.totalAmount).toLocaleString('en-PK')} auto-posted.`;
+                                    }
+                                    await onReload();
+                                    setStatusNotice({ tone: 'success', text: noteText });
+                                  } catch (err) {
+                                    setErrorMsg(err instanceof Error ? err.message : 'Failed to delete invoice.');
+                                  } finally {
+                                    setBusy(false);
+                                  }
                                 }}
                                 aria-label={`Delete ${inv.invoiceNumber}`}
                                 className="p-1 text-slate-400 hover:text-red-700 rounded-md"
@@ -1413,9 +1956,30 @@ export function SalesView({
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-2.5 px-4">
-                        <div className="font-medium text-slate-900">
-                          {p.custCode ? `${p.custCode}-` : ''}
-                          {p.company}
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
+                          <span>
+                            {p.custCode ? `${p.custCode}-` : ''}
+                            {p.company}
+                          </span>
+                          {dirDoc?.cashOnly ? (
+                            <span
+                              title={
+                                dirDoc.cashOnlyReason
+                                  ? `Cash Party (${dirDoc.cashOnlyReason}) — Invoices auto-post to Cash Book`
+                                  : 'Cash Party — Invoices save as Paid & post directly to Cash Book'
+                              }
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 rounded"
+                            >
+                              CASH
+                            </span>
+                          ) : dirDoc ? (
+                            <span
+                              title="Credit Party — Normal credit/issued billing allowed"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 rounded"
+                            >
+                              CREDIT
+                            </span>
+                          ) : null}
                         </div>
                         <div className="text-xs text-slate-500 truncate max-w-[240px]">
                           {p.address || p.name}
@@ -1524,6 +2088,7 @@ export function SalesView({
                 locks={invoiceLocks}
                 areaOptions={areaOptions}
                 cityOptions={cityOptions}
+                custTypeOptions={custTypeOptions}
                 companyOptions={companyOptions}
                 groupOptions={groupOptions}
                 salesmen={salesmen}
@@ -1572,9 +2137,16 @@ export function SalesView({
                       const nextCustId = e.target.value;
                       setSelectedCustomerId(nextCustId);
                       syncDraftDualFromCustomer(nextCustId);
+                      const nextCustObj = customers.find((c) => c.id === nextCustId);
+                      if (nextCustObj?.cashOnly && rbac.canIssueOrPayInvoice(role)) {
+                        setInvoiceStatus('paid');
+                      }
                       setLineItems((prev) =>
                         applyOffersToDraftLines(
-                          prev.map((li) => ({ ...li, offerManualOverride: false })),
+                          applyContractsToDraftLines(
+                            prev.map((li) => ({ ...li, offerManualOverride: false })),
+                            nextCustId
+                          ),
                           nextCustId,
                           issueDate
                         )
@@ -1583,7 +2155,7 @@ export function SalesView({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {lockedCustomers.length === 0 && (
-                      <option value="">-- No customers match active Area/City Lock --</option>
+                      <option value="">-- No customers match active Area/City/Type Lock --</option>
                     )}
                     {selectedCustomerId &&
                       !lockedCustomers.some((c) => c.id === selectedCustomerId) &&
@@ -1595,10 +2167,21 @@ export function SalesView({
                     {lockedCustomers.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.custCode ? `${c.custCode}-` : ''}
-                        {c.company} ({c.custType || 'Pharmacy'})
+                        {c.company} ({c.custType || 'Pharmacy'}){c.cashOnly ? ' [CASH]' : ''}
                       </option>
                     ))}
                   </select>
+                  {(() => {
+                    const selCust = customers.find((c) => c.id === selectedCustomerId);
+                    if (!selCust?.cashOnly) return null;
+                    return (
+                      <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-emerald-50 border-emerald-300 text-emerald-900">
+                        DIRECT CASH PARTY: Invoice auto-saves as <strong>Paid</strong> &amp; PKR{' '}
+                        <span className="font-mono">{Math.round(draftGrandTotal).toLocaleString('en-PK')}</span> posts directly to <strong>Cash Book</strong>
+                        {selCust.cashOnlyReason ? ` (${selCust.cashOnlyReason})` : ''}. Credit billing is blocked.
+                      </div>
+                    );
+                  })()}
                   {(() => {
                     const selCust = customers.find((c) => c.id === selectedCustomerId);
                     if (!selCust) return null;
@@ -1615,6 +2198,41 @@ export function SalesView({
                       <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-rose-50 border-rose-300 text-rose-800">
                         LOCKED OUT: {lockRes.reasons.join(' ')}
                       </div>
+                    );
+                  })()}
+                  {(() => {
+                    const selCust = customers.find((c) => c.id === selectedCustomerId);
+                    if (!selCust) return null;
+                    const refDate = issueDate || new Date().toISOString().slice(0, 10);
+                    const creditRes = checkCreditLimitLock(selCust, draftGrandTotal, invoiceLocks.creditLimitLock);
+                    const overdueRes = checkOverdueBillsLock(selCust, invoices, refDate, invoiceLocks.maxOverdueDays);
+                    const dupRes = checkDuplicateSameDayLock(selCust, refDate, invoices, invoiceLocks.blockDuplicateSameDay);
+                    const softDups = !invoiceLocks.blockDuplicateSameDay
+                      ? findSameDayDuplicateInvoices(selCust, refDate, invoices)
+                      : [];
+                    return (
+                      <>
+                        {!creditRes.allowed && (
+                          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-rose-50 border-rose-300 text-rose-800">
+                            CREDIT LIMIT LOCK: {creditRes.reason}
+                          </div>
+                        )}
+                        {!overdueRes.allowed && (
+                          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-rose-50 border-rose-300 text-rose-800">
+                            OVERDUE BILL LOCK: {overdueRes.reason}
+                          </div>
+                        )}
+                        {!dupRes.allowed && (
+                          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-rose-50 border-rose-300 text-rose-800">
+                            DUPLICATE LOCK: {dupRes.reason}
+                          </div>
+                        )}
+                        {dupRes.allowed && softDups.length > 0 && (
+                          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium bg-amber-50 border-amber-300 text-amber-900">
+                            Same-day alert: {softDups.length} bill(s) already exist for this party on {refDate} ({softDups.slice(0, 3).map((d) => `#${d.invoiceNumber}`).join(', ')}).
+                          </div>
+                        )}
+                      </>
                     );
                   })()}
                   {(() => {
@@ -1656,8 +2274,23 @@ export function SalesView({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                   >
                     <option value="draft">Draft</option>
-                    {rbac.canIssueOrPayInvoice(role) && <option value="issued">Issued</option>}
-                    {rbac.canIssueOrPayInvoice(role) && <option value="paid">Paid</option>}
+                    {rbac.canIssueOrPayInvoice(role) && (
+                      <option
+                        value="issued"
+                        disabled={Boolean(customers.find((c) => c.id === selectedCustomerId)?.cashOnly)}
+                      >
+                        {customers.find((c) => c.id === selectedCustomerId)?.cashOnly
+                          ? 'Issued (Blocked — Cash Only)'
+                          : 'Issued'}
+                      </option>
+                    )}
+                    {rbac.canIssueOrPayInvoice(role) && (
+                      <option value="paid">
+                        {customers.find((c) => c.id === selectedCustomerId)?.cashOnly
+                          ? 'Paid (Direct Cash → Cash Book)'
+                          : 'Paid (Cash / Advance)'}
+                      </option>
+                    )}
                   </select>
                 </div>
               </div>
@@ -1811,11 +2444,21 @@ export function SalesView({
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
+                    Date
+                    {typeof invoiceLocks.maxBackdateDays === 'number' && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-800">
+                        <Lock className="w-2.5 h-2.5" />
+                        {invoiceLocks.maxBackdateDays === 0 ? 'Today Only' : `Max ${invoiceLocks.maxBackdateDays}d`}
+                      </span>
+                    )}
+                  </label>
                   <input
                     type="date"
                     required
                     value={issueDate}
+                    readOnly={invoiceLocks.maxBackdateDays === 0}
+                    max={typeof invoiceLocks.maxBackdateDays === 'number' ? new Date().toISOString().slice(0, 10) : undefined}
                     onChange={(e) => {
                       const nextDate = e.target.value;
                       setIssueDate(nextDate);
@@ -1823,8 +2466,25 @@ export function SalesView({
                         applyOffersToDraftLines(prev, selectedCustomerId, nextDate)
                       );
                     }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className={`w-full px-3 py-2 text-sm border rounded-lg ${
+                      invoiceLocks.maxBackdateDays === 0
+                        ? 'border-amber-300 bg-amber-50 text-amber-950 cursor-not-allowed'
+                        : 'border-slate-300'
+                    }`}
                   />
+                  {(() => {
+                    const dCheck = checkInvoiceDateLock(
+                      issueDate,
+                      new Date().toISOString().slice(0, 10),
+                      invoiceLocks.maxBackdateDays
+                    );
+                    if (dCheck.allowed) return null;
+                    return (
+                      <p className="text-[10px] font-semibold text-rose-700 mt-0.5 leading-tight">
+                        {dCheck.reason}
+                      </p>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Due Date</label>
@@ -1879,7 +2539,13 @@ export function SalesView({
                             discountAmount: 0,
                           },
                         ];
-                        setLineItems(applyOffersToDraftLines(nextLines, selectedCustomerId, issueDate));
+                        setLineItems(
+                          applyOffersToDraftLines(
+                            applyContractsToDraftLines(nextLines, selectedCustomerId),
+                            selectedCustomerId,
+                            issueDate
+                          )
+                        );
                       }
                     }}
                     className="text-xs font-medium text-blue-700 hover:text-blue-800 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -1945,7 +2611,13 @@ export function SalesView({
                             mrp: locked.mrp,
                             offerManualOverride: false,
                           };
-                          setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
+                          setLineItems(
+                            applyOffersToDraftLines(
+                              applyContractsToDraftLines(copy, selectedCustomerId),
+                              selectedCustomerId,
+                              issueDate
+                            )
+                          );
                         }}
                         className="col-span-3 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                       >
@@ -2096,6 +2768,9 @@ export function SalesView({
                         type="number"
                         min={1}
                         value={li.quantity}
+                        title="Click to open Sales History for this item"
+                        onFocus={() => setActiveHistoryLineIdx(idx)}
+                        onClick={() => setActiveHistoryLineIdx(idx)}
                         onChange={(e) => {
                           const copy = [...lineItems];
                           copy[idx] = {
@@ -2103,9 +2778,19 @@ export function SalesView({
                             quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
                             offerManualOverride: false,
                           };
-                          setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
+                          setLineItems(
+                            applyOffersToDraftLines(
+                              applyContractsToDraftLines(copy, selectedCustomerId),
+                              selectedCustomerId,
+                              issueDate
+                            )
+                          );
                         }}
-                        className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                        className={`col-span-1 px-2 py-1.5 text-xs font-mono text-right border rounded-lg cursor-pointer ${
+                          activeHistoryLineIdx === idx
+                            ? 'border-sky-500 ring-2 ring-sky-200 bg-sky-50/40'
+                            : 'border-slate-300'
+                        }`}
                       />
                       <input
                         type="number"
@@ -2148,21 +2833,150 @@ export function SalesView({
                       />
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setActiveHistoryLineIdx((prev) =>
+                            prev === idx ? null : prev !== null && prev > idx ? prev - 1 : prev
+                          );
                           setLineItems(
                             applyOffersToDraftLines(
                               lineItems.filter((_, i) => i !== idx),
                               selectedCustomerId,
                               issueDate
                             )
-                          )
-                        }
+                          );
+                        }}
                         className="col-span-1 p-1.5 text-slate-400 hover:text-red-700 justify-self-end"
                         aria-label="Remove line"
                       >
                         <X className="w-4 h-4" />
                       </button>
                     </div>
+                    {li.contractRateApplied && li.contractRateNote && (
+                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                        <Tag className="w-2.5 h-2.5" />
+                        <span>Contract Rate Auto-Applied: {li.contractRateNote}</span>
+                      </div>
+                    )}
+                    {activeHistoryLineIdx === idx && lineProd && (() => {
+                      const selCustForRate = customers.find((c) => c.id === selectedCustomerId);
+                      const { partyHistory, allHistory } = findSaleHistoryForProduct({
+                        customer: selCustForRate,
+                        product: lineProd,
+                        distributionSales,
+                        limit: 12,
+                      });
+                      const rowsToShow =
+                        historyScope === 'party' ? partyHistory : allHistory;
+                      return (
+                        <div className="rounded-lg border border-sky-300 bg-sky-50/70 p-2.5 space-y-2 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-semibold text-sky-950">
+                              <History className="w-3.5 h-3.5 text-sky-700" />
+                              <span>Sales History — {lineProd.name}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setHistoryScope('party')}
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                  historyScope === 'party'
+                                    ? 'bg-sky-700 text-white border-sky-700'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                This Party ({partyHistory.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setHistoryScope('all')}
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                  historyScope === 'all'
+                                    ? 'bg-sky-700 text-white border-sky-700'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                All Parties ({allHistory.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveHistoryLineIdx(null)}
+                                className="p-0.5 text-slate-500 hover:text-slate-900"
+                                aria-label="Close sales history"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {rowsToShow.length === 0 ? (
+                            <div className="text-[11px] text-slate-600 bg-white border border-sky-200 rounded px-2.5 py-2">
+                              {historyScope === 'party'
+                                ? 'No previous sale found for this party. Switch to "All Parties" tab to see general history.'
+                                : 'No previous sales history found for this item.'}
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto bg-white border border-sky-200 rounded">
+                              <table className="w-full text-left border-collapse text-[10px]">
+                                <thead>
+                                  <tr className="bg-sky-100/70 text-sky-950 font-semibold border-b border-sky-200">
+                                    <th className="py-1 px-2">Date</th>
+                                    <th className="py-1 px-2">INV #</th>
+                                    <th className="py-1 px-2">Party</th>
+                                    <th className="py-1 px-2">Batch</th>
+                                    <th className="py-1 px-2 text-right">TP</th>
+                                    <th className="py-1 px-2 text-right">Qty</th>
+                                    <th className="py-1 px-2 text-right">Bon</th>
+                                    <th className="py-1 px-2 text-right">Disc</th>
+                                    <th className="py-1 px-2 text-right">Apply</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {rowsToShow.map((h, hi) => (
+                                    <tr key={`${h.invoiceNo}-${h.date}-${hi}`} className="hover:bg-sky-50/60">
+                                      <td className="py-1 px-2 font-mono whitespace-nowrap">{h.date || '—'}</td>
+                                      <td className="py-1 px-2 font-mono whitespace-nowrap">{h.invoiceNo || '—'}</td>
+                                      <td className="py-1 px-2 max-w-[160px] truncate">{h.partyName || '—'}</td>
+                                      <td className="py-1 px-2 font-mono">{h.batch || '—'}</td>
+                                      <td className="py-1 px-2 font-mono text-right font-semibold">
+                                        {Math.round(h.rate * 100) / 100}
+                                      </td>
+                                      <td className="py-1 px-2 font-mono text-right">{h.qty}</td>
+                                      <td className="py-1 px-2 font-mono text-right">{h.bonus}</td>
+                                      <td className="py-1 px-2 font-mono text-right">{h.discount}</td>
+                                      <td className="py-1 px-2 text-right">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const copy = [...lineItems];
+                                            const nextLine = {
+                                              ...copy[idx],
+                                              quantity: Math.max(1, Math.floor(h.qty || 1)),
+                                              bonus: Math.max(0, h.bonus || 0),
+                                              discountAmount: Math.max(0, h.discount || 0),
+                                              offerManualOverride: true,
+                                            };
+                                            if (!batchInfo.isPriceLocked && h.rate > 0) {
+                                              nextLine.unitPrice = h.rate;
+                                              nextLine.mrp = calcMrpFromTp(h.rate);
+                                            }
+                                            copy[idx] = nextLine;
+                                            setLineItems(copy);
+                                            setActiveHistoryLineIdx(null);
+                                          }}
+                                          className="px-2 py-0.5 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold"
+                                        >
+                                          Use
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {(() => {
                       const recalled = findActiveBatchRecall(
                         lineProd?.sku,
@@ -2185,12 +2999,48 @@ export function SalesView({
                             invoiceLocks.minExpiryDays
                           )
                         : { allowed: true, daysLeft: null, expiryIso: null };
+                      const discBonusCheck = checkLineDiscountBonusLock({
+                        quantity: Math.max(1, li.quantity),
+                        unitPrice: batchInfo.isPriceLocked ? batchInfo.tp : Math.max(0, li.unitPrice),
+                        discountAmount: Math.max(0, li.discountAmount),
+                        bonus: Math.max(0, li.bonus),
+                        maxDiscountPct: invoiceLocks.maxDiscountPct,
+                        maxBonusPct: invoiceLocks.maxBonusPct,
+                      });
+                      const matchedOptForStock = batchInfo.options.find(
+                        (o) => o.batchNo === (batchInfo.batchNo || li.batchNo)
+                      );
+                      const lineAvailStock = lineProd
+                        ? dmgHold.damagedQty > 0 && dmgHold.saleableQty !== null
+                          ? dmgHold.saleableQty
+                          : matchedOptForStock && matchedOptForStock.source === 'stock_batch'
+                            ? Math.max(0, matchedOptForStock.closingUnits)
+                            : Math.max(0, Number(lineProd.stockQty) || 0)
+                        : null;
+                      const stockLockCheck = checkAvailableStockLock({
+                        requestedQty: Math.max(1, li.quantity) + Math.max(0, li.bonus),
+                        availableQty: lineAvailStock,
+                        enabled: invoiceLocks.preventNegativeStock,
+                        label: lineProd ? `${lineProd.name}${batchInfo.batchNo ? ` [${batchInfo.batchNo}]` : ''}` : undefined,
+                      });
                       return (
                         <>
                           {!prodLockCheck.allowed && (
                             <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-amber-600 text-white flex items-center justify-between gap-2">
                               <span>LOCKED OUT — {prodLockCheck.reasons.join(' ')}</span>
                               <span className="font-mono text-[10px] uppercase shrink-0">Remove / Switch</span>
+                            </div>
+                          )}
+                          {!discBonusCheck.allowed && (
+                            <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-600 text-white flex items-center justify-between gap-2">
+                              <span>DISC/BONUS LOCK — {discBonusCheck.reasons.join(' ')}</span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Cannot Bill</span>
+                            </div>
+                          )}
+                          {!stockLockCheck.allowed && (
+                            <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-700 text-white flex items-center justify-between gap-2">
+                              <span>STOCK LOCK — {stockLockCheck.reason}</span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Out of Stock</span>
                             </div>
                           )}
                           {!expLockCheck.allowed && (
@@ -2343,12 +3193,40 @@ export function SalesView({
         };
         return (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3 sm:p-5">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[94vh] overflow-y-auto p-5 sm:p-7 space-y-4">
+          <div
+            className={`bg-white border border-slate-200 rounded-xl w-full max-h-[94vh] overflow-y-auto p-5 sm:p-7 space-y-4 ${
+              printFormat === 'thermal'
+                ? 'max-w-md'
+                : printFormat === 'a5'
+                ? 'max-w-2xl'
+                : 'max-w-4xl'
+            }`}
+          >
             {/* Modal Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 print:hidden">
-              <div className="flex items-center gap-2 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
                 <FileText className="w-4 h-4 text-slate-700" />
                 <span>Status: <strong className={STATUS_LABEL[inspectInvoice.status].colorClass}>{STATUS_LABEL[inspectInvoice.status].label}</strong></span>
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-1">
+                  {([
+                    { id: 'a4', label: 'A4' },
+                    { id: 'a5', label: 'A5' },
+                    { id: 'thermal', label: 'Thermal 80mm' },
+                  ] as const).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      onClick={() => setPrintFormat(fmt.id)}
+                      className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                        printFormat === fmt.id
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
                 {resolvedInspect.isFake && (
                   <span className="ml-2 px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-900 rounded font-medium">
                     Dual Account · Sales: {resolvedInspect.originalName} → Printed/Payment: {resolvedInspect.printedName}
@@ -2359,13 +3237,26 @@ export function SalesView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => exportDistributionInvoicePdf(exportPayload, inspectItems)}
+                  disabled={busy}
+                  onClick={() => {
+                    const invCopy = inspectInvoice;
+                    setInspectInvoice(null);
+                    void handleRepeatInvoice(invCopy);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-50 rounded-lg"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Repeat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportDistributionInvoicePdf(exportPayload, inspectItems, printFormat)}
                   disabled={loadingItems || !inspectInvoice.salesmanName?.trim()}
                   title={!inspectInvoice.salesmanName?.trim() ? 'Assign a Salesman before printing or exporting PDF' : ''}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download PDF</span>
+                  <span>PDF ({printFormat.toUpperCase()})</span>
                 </button>
                 <button
                   type="button"
@@ -2377,7 +3268,7 @@ export function SalesView({
                       suggestedPhone: findCustomerPhone(
                         resolvedInspect.printedCode || resolvedInspect.printedName
                       ),
-                      buildFile: () => createDistributionInvoicePdfFile(exportPayload, inspectItems),
+                      buildFile: () => createDistributionInvoicePdfFile(exportPayload, inspectItems, printFormat),
                     })
                   }
                   disabled={loadingItems || !inspectInvoice.salesmanName?.trim()}
@@ -2469,7 +3360,65 @@ export function SalesView({
               </div>
             )}
 
-            {/* Exact Distribution Invoice Sheet */}
+            {/* Exact Distribution Invoice Sheet / Thermal Preview */}
+            {printFormat === 'thermal' ? (
+              <div className="mx-auto w-full max-w-[300px] border border-dashed border-slate-400 p-3 font-mono text-[11px] text-slate-900 space-y-2 bg-white">
+                <div className="text-center border-b border-dashed border-slate-400 pb-2">
+                  <div className="font-bold text-xs uppercase">{settings.companyName || 'AL-HARRAM ENTERPRISES'}</div>
+                  <div className="text-[10px]">INV# {inspectInvoice.invoiceNumber} · {inspectInvoice.issueDate}</div>
+                  {inspectCcvMeta.isAssigned && (
+                    <div className="text-[10px]">CCV: {inspectCcvMeta.label}</div>
+                  )}
+                </div>
+                <div className="border-b border-dashed border-slate-400 pb-1.5 text-[10px] space-y-0.5">
+                  <div className="font-bold">{resolvedInspect.printedName}</div>
+                  {inspectInvoice.salesmanName && <div>SM: {inspectInvoice.salesmanName}</div>}
+                  {inspectInvoice.bookerName && <div>BK: {inspectInvoice.bookerName}</div>}
+                </div>
+                <div className="space-y-1 border-b border-dashed border-slate-400 pb-2">
+                  <div className="flex justify-between font-bold text-[10px]">
+                    <span>ITEM</span>
+                    <span>AMT</span>
+                  </div>
+                  {inspectItems.map((it) => (
+                    <div key={it.id} className="text-[10px]">
+                      <div className="truncate font-semibold">{it.productName}</div>
+                      <div className="flex justify-between text-slate-700">
+                        <span>
+                          {it.quantity}{it.bonus ? `+${it.bonus}B` : ''} × {it.unitPrice.toFixed(2)}
+                        </span>
+                        <span>{Math.round(it.lineTotal).toLocaleString('en-PK')}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-0.5 text-[10px]">
+                  <div className="flex justify-between">
+                    <span>Subtotal</span>
+                    <span>{formatMoney(inspectInvoice.subtotal, currency)}</span>
+                  </div>
+                  {(inspectInvoice.taxAmount || 0) > 0 && (
+                    <div className="flex justify-between">
+                      <span>Sales Tax</span>
+                      <span>{formatMoney(inspectInvoice.taxAmount, currency)}</span>
+                    </div>
+                  )}
+                  {(inspectInvoice.whtAmount || 0) > 0 && (
+                    <div className="flex justify-between">
+                      <span>WHT ({inspectInvoice.whtRate || 0}%)</span>
+                      <span>{formatMoney(inspectInvoice.whtAmount || 0, currency)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between font-bold text-xs border-t border-slate-800 pt-1">
+                    <span>NET TOTAL</span>
+                    <span>{formatMoney(inspectInvoice.totalAmount, currency)}</span>
+                  </div>
+                </div>
+                <div className="text-center text-[9px] text-slate-500 pt-1 border-t border-dashed border-slate-400">
+                  Thank you for your business
+                </div>
+              </div>
+            ) : (
             <div className="text-slate-900 space-y-2 text-xs">
               <div className="flex items-baseline justify-between">
                 <span
@@ -2680,6 +3629,7 @@ export function SalesView({
                 </div>
               </div>
             </div>
+            )}
           </div>
         </div>
         );
@@ -2726,7 +3676,7 @@ export function SalesView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Contact Name</label>
                   <input required maxLength={120} value={custForm.name} onChange={(e) => setCustForm({ ...custForm, name: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
@@ -2738,6 +3688,28 @@ export function SalesView({
                     <option value="Pharmacy">Pharmacy</option>
                     <option value="Retailer">Retailer</option>
                     <option value="Hospital">Hospital</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Cash / Credit</label>
+                  <select
+                    value={custForm.cashOnly ? 'cash' : 'credit'}
+                    onChange={(e) => {
+                      const isCash = e.target.value === 'cash';
+                      setCustForm({
+                        ...custForm,
+                        cashOnly: isCash,
+                        cashOnlyReason: isCash ? custForm.cashOnlyReason : '',
+                      });
+                    }}
+                    className={`w-full px-3 py-2 text-sm font-semibold border rounded-lg bg-white ${
+                      custForm.cashOnly
+                        ? 'border-emerald-400 text-emerald-900 bg-emerald-50/40'
+                        : 'border-slate-300 text-slate-800'
+                    }`}
+                  >
+                    <option value="credit">Credit (Udhaar)</option>
+                    <option value="cash">Cash (Direct Cash Book)</option>
                   </select>
                 </div>
                 <div>
@@ -2841,6 +3813,41 @@ export function SalesView({
                 </p>
               </div>
 
+              {/* Cash Mode Details / Note */}
+              <div
+                className={`rounded-lg border p-3 space-y-2 ${
+                  custForm.cashOnly ? 'bg-emerald-50/70 border-emerald-300' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Lock className={`w-3.5 h-3.5 ${custForm.cashOnly ? 'text-emerald-700' : 'text-slate-400'}`} />
+                  {custForm.cashOnly
+                    ? 'Direct Cash Party Active — Auto-posts to Cash Book'
+                    : 'Credit Party Active — Standard Issued / Paid billing'}
+                </div>
+                {custForm.cashOnly && (
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={custForm.cashOnlyReason}
+                    onChange={(e) => setCustForm({ ...custForm, cashOnlyReason: e.target.value })}
+                    placeholder="Optional note (e.g., Counter cash party, bounced cheque, advance only)"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg"
+                  />
+                )}
+                <p className="text-[11px] text-slate-600">
+                  {custForm.cashOnly ? (
+                    <>
+                      Every invoice created for this party will automatically be saved as <strong>Paid (Cash)</strong> and its full total will post directly into the <strong>Cash Book</strong> (credit billing is blocked).
+                    </>
+                  ) : (
+                    <>
+                      Change <strong>Cash / Credit</strong> above to <strong>Cash (Direct Cash Book)</strong> if this party should always bill on direct cash into Cash Book.
+                    </>
+                  )}
+                </p>
+              </div>
+
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
                 <button type="button" onClick={() => setShowCustomerModal(false)} className="px-4 py-2 text-sm font-medium text-slate-600">Cancel</button>
                 <button type="submit" disabled={busy} className="px-4 py-2 text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg">
@@ -2862,6 +3869,169 @@ export function SalesView({
           void onReload();
         }}
       />
+
+      {/* Party-wise Custom Rate Contracts Modal (#4) */}
+      {showContractsModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <Tag className="w-4 h-4 text-indigo-700" />
+                  <span>Party-wise Custom Rate Contracts</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Auto-applies contracted TP &amp; Discount % on New Invoices (when batch price is not locked).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowContractsModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveContract} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 bg-indigo-50/60 border border-indigo-200 rounded-lg p-3 items-end">
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Party / Customer</label>
+                <select
+                  required
+                  value={contractForm.customerId}
+                  onChange={(e) => setContractForm({ ...contractForm, customerId: e.target.value })}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                >
+                  <option value="">-- Select Party --</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.custCode ? `${c.custCode}-` : ''}{c.company}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Product</label>
+                <select
+                  required
+                  value={contractForm.productId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    const p = products.find((x) => x.id === pid);
+                    setContractForm({
+                      ...contractForm,
+                      productId: pid,
+                      contractTp: p?.unitPrice || 0,
+                    });
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                >
+                  <option value="">-- Select Product --</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.sku})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Contract TP</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={contractForm.contractTp || ''}
+                  onChange={(e) => setContractForm({ ...contractForm, contractTp: Number(e.target.value) || 0 })}
+                  className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Disc %</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={contractForm.contractDiscountPct || ''}
+                  onChange={(e) => setContractForm({ ...contractForm, contractDiscountPct: Number(e.target.value) || 0 })}
+                  className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div className="sm:col-span-9">
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={contractForm.notes}
+                  onChange={(e) => setContractForm({ ...contractForm, notes: e.target.value })}
+                  placeholder="Optional contract note (e.g. Q1 tender rate, wholesale agreement)"
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div className="sm:col-span-3 flex justify-end">
+                <button
+                  type="submit"
+                  className="w-full px-3 py-1.5 text-xs font-semibold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg"
+                >
+                  Save Contract
+                </button>
+              </div>
+            </form>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="py-2 px-3">Party</th>
+                    <th className="py-2 px-3">Product</th>
+                    <th className="py-2 px-3 text-right">Contract TP</th>
+                    <th className="py-2 px-3 text-right">Disc %</th>
+                    <th className="py-2 px-3">Updated</th>
+                    <th className="py-2 px-3 text-right">Del</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {partyContracts.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-medium text-slate-900">
+                        {c.customerCode ? `${c.customerCode}-` : ''}{c.customerName}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div className="text-slate-900">{c.productName}</div>
+                        {c.notes && <div className="text-[10px] text-slate-500">{c.notes}</div>}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-800">
+                        {formatMoney(c.contractTp, currency)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono">
+                        {c.contractDiscountPct ? `${c.contractDiscountPct}%` : '—'}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-[11px] text-slate-500">{c.updatedAt}</td>
+                      <td className="py-2 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteContract(c.id)}
+                          className="p-1 text-slate-400 hover:text-red-700"
+                          aria-label={`Delete contract for ${c.productName}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {partyContracts.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        No custom party rate contracts saved yet. Add one above to auto-apply on invoices.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

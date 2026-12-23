@@ -1,11 +1,25 @@
 import { useMemo, useState } from 'react';
-import { Banknote, BookOpen, Building2, Download, FileText, MessageCircle, Plus, Search, Trash2 } from 'lucide-react';
+import {
+  Calculator,
+  Banknote,
+  BookOpen,
+  Building2,
+  Download,
+  FileText,
+  Lock,
+  MessageCircle,
+  Plus,
+  Search,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
 import {
   AccountOnMode,
   BankAccount,
   CashBookCategory,
   CashBookEntry,
   Customer,
+  DailyCashClosing,
   DistributionSale,
   PaymentMethod,
   PRINCIPAL_COMPANIES,
@@ -23,10 +37,25 @@ import {
   ActorContext,
   createCashBookEntry,
   deleteCashBookEntry,
+  fetchDailyCashClosings,
+  reopenDailyCashClosing,
+  saveDailyCashClosing,
 } from '../../lib/erpService';
+import {
+  checkPeriodLock,
+  computeCashVariance,
+  computeDailyCashSummary,
+  computeDenominationTotal,
+  isDateClosedByDailyClosing,
+  parseDenominationJson,
+  PKR_DENOMINATIONS,
+  serializeDenominationCounts,
+  type DenominationCounts,
+} from '../../lib/accountingControlsEngine';
 import { createReportPdfFile, exportReportToExcel, exportReportToPdf } from '../../lib/importExport';
 import { useUnsavedWorkGuard } from '../../lib/updateManager';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
+import { useEffect } from 'react';
 
 interface CashBookViewProps {
   role: UserRole;
@@ -38,6 +67,7 @@ interface CashBookViewProps {
   banks?: BankAccount[];
   distributionSales?: DistributionSale[];
   entries: CashBookEntry[];
+  periodLockDate?: string;
   onReload: () => Promise<void>;
   onOpenBanks?: () => void;
 }
@@ -62,6 +92,7 @@ export function CashBookView({
   banks = [],
   distributionSales = [],
   entries,
+  periodLockDate,
   onReload,
   onOpenBanks,
 }: CashBookViewProps) {
@@ -107,6 +138,57 @@ export function CashBookView({
   const [amount, setAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Daily Cash Closing & Note Denomination Counter (#1)
+  const [showClosingPanel, setShowClosingPanel] = useState(false);
+  const [closingDate, setClosingDate] = useState(new Date().toISOString().slice(0, 10));
+  const [closings, setClosings] = useState<DailyCashClosing[]>([]);
+  const [denomCounts, setDenomCounts] = useState<DenominationCounts>({});
+  const [closingNotes, setClosingNotes] = useState('');
+  const [closingBusy, setClosingBusy] = useState(false);
+
+  const loadClosings = async () => {
+    try {
+      const list = await fetchDailyCashClosings();
+      setClosings(list);
+    } catch {
+      // Offline / permission fallback keeps existing local list
+    }
+  };
+
+  useEffect(() => {
+    loadClosings();
+  }, []);
+
+  const closedDateSet = useMemo(
+    () => new Set(closings.filter((c) => c.status === 'closed').map((c) => c.closingDate)),
+    [closings]
+  );
+
+  const selectedClosingRecord = useMemo(
+    () => closings.find((c) => c.closingDate === closingDate) || null,
+    [closings, closingDate]
+  );
+
+  useEffect(() => {
+    if (selectedClosingRecord) {
+      setDenomCounts(parseDenominationJson(selectedClosingRecord.denominations));
+      setClosingNotes(selectedClosingRecord.notes || '');
+    } else {
+      setDenomCounts({});
+      setClosingNotes('');
+    }
+  }, [selectedClosingRecord]);
+
+  const dailySummary = useMemo(
+    () => computeDailyCashSummary(entries, closingDate),
+    [entries, closingDate]
+  );
+  const countedCashTotal = useMemo(() => computeDenominationTotal(denomCounts), [denomCounts]);
+  const cashVariance = useMemo(
+    () => computeCashVariance(countedCashTotal, dailySummary.expectedClosingCash),
+    [countedCashTotal, dailySummary.expectedClosingCash]
+  );
 
   const activeBanks = useMemo(() => banks.filter((b) => b.status === 'active'), [banks]);
   const bankBalanceMap = useMemo(() => buildBankBalanceMap(banks, entries), [banks, entries]);
@@ -220,6 +302,18 @@ export function CashBookView({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    const periodCheck = checkPeriodLock(entryDate, periodLockDate);
+    if (!periodCheck.allowed) {
+      setFeedback({ kind: 'error', text: periodCheck.reason || 'Accounting period is locked.' });
+      return;
+    }
+    if (paymentMethod !== 'bank' && isDateClosedByDailyClosing(entryDate, closedDateSet)) {
+      setFeedback({
+        kind: 'error',
+        text: `Daily Cash for ${entryDate} is closed & locked. Reopen Daily Cash Closing for ${entryDate} first to add cash entries.`,
+      });
+      return;
+    }
     const num = Number(amount);
     const originalVendor = vendors.find((v) => v.id === selectedOriginalPartyId);
     const originalParty = unifiedParties.find((p) => p.id === selectedOriginalPartyId);
@@ -316,6 +410,20 @@ export function CashBookView({
 
   const handleDelete = async (row: CashBookEntry) => {
     setFeedback(null);
+    const periodCheck = checkPeriodLock(row.entryDate, periodLockDate);
+    if (!periodCheck.allowed) {
+      setFeedback({ kind: 'error', text: periodCheck.reason || 'Accounting period is locked.' });
+      setConfirmDeleteId(null);
+      return;
+    }
+    if (row.paymentMethod !== 'bank' && isDateClosedByDailyClosing(row.entryDate, closedDateSet)) {
+      setFeedback({
+        kind: 'error',
+        text: `Daily Cash for ${row.entryDate} is closed & locked. Reopen it before deleting entries.`,
+      });
+      setConfirmDeleteId(null);
+      return;
+    }
     try {
       await deleteCashBookEntry(actor, row);
       setConfirmDeleteId(null);
@@ -323,6 +431,59 @@ export function CashBookView({
       await onReload();
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Could not delete entry.' });
+    }
+  };
+
+  const handleCloseDailyCash = async () => {
+    if (!canManage) return;
+    setFeedback(null);
+    const periodCheck = checkPeriodLock(closingDate, periodLockDate);
+    if (!periodCheck.allowed) {
+      setFeedback({ kind: 'error', text: periodCheck.reason || 'Accounting period is locked.' });
+      return;
+    }
+    setClosingBusy(true);
+    try {
+      await saveDailyCashClosing(actor, {
+        closingDate,
+        openingCash: dailySummary.openingCash,
+        cashIn: dailySummary.cashIn,
+        cashOut: dailySummary.cashOut,
+        expectedClosingCash: dailySummary.expectedClosingCash,
+        countedCash: countedCashTotal,
+        variance: cashVariance.variance,
+        denominations: serializeDenominationCounts(denomCounts),
+        notes: closingNotes,
+      });
+      await loadClosings();
+      setFeedback({
+        kind: 'success',
+        text: `Daily Cash closed & locked for ${closingDate} (Counted: ${formatMoney(countedCashTotal, 'PKR')}, Diff: ${formatMoney(cashVariance.variance, 'PKR')}).`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Failed to close daily cash.' });
+    } finally {
+      setClosingBusy(false);
+    }
+  };
+
+  const handleReopenDailyCash = async (closing: DailyCashClosing) => {
+    if (!canManage) return;
+    setFeedback(null);
+    const periodCheck = checkPeriodLock(closing.closingDate, periodLockDate);
+    if (!periodCheck.allowed) {
+      setFeedback({ kind: 'error', text: periodCheck.reason || 'Accounting period is locked.' });
+      return;
+    }
+    setClosingBusy(true);
+    try {
+      await reopenDailyCashClosing(actor, closing, closingNotes || 'Reopened by manager');
+      await loadClosings();
+      setFeedback({ kind: 'success', text: `Daily Cash for ${closing.closingDate} reopened for editing.` });
+    } catch (err) {
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : 'Failed to reopen daily cash.' });
+    } finally {
+      setClosingBusy(false);
     }
   };
 
@@ -412,6 +573,206 @@ export function CashBookView({
           <div className="mt-2 text-xs text-slate-500">{entries.length} ledger transactions</div>
         </div>
       </section>
+
+      {/* Period Lock Notice + Daily Cash Closing Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {periodLockDate && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900">
+              <Lock className="w-3.5 h-3.5" />
+              Period Locked through {periodLockDate}
+            </span>
+          )}
+          {closedDateSet.has(entryDate) && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-xs font-semibold text-rose-800">
+              <Lock className="w-3.5 h-3.5" />
+              Cash Closed for {entryDate}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowClosingPanel((v) => !v)}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+            showClosingPanel
+              ? 'bg-slate-900 text-white border-slate-900'
+              : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+          }`}
+        >
+          <Calculator className="w-4 h-4" />
+          <span>{showClosingPanel ? 'Hide Daily Cash Closing' : 'Daily Cash Closing & Note Counter'}</span>
+        </button>
+      </div>
+
+      {showClosingPanel && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Calculator className="w-4 h-4 text-emerald-700" />
+                Daily Cash Closing / Roznamcha Note Counter
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Physical drawer cash count (Bank entries excluded). Closing locks cash entries for the selected date.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={closingDate}
+                onChange={(e) => setClosingDate(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+              />
+              {selectedClosingRecord?.status === 'closed' ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                  <Lock className="w-3 h-3" /> CLOSED
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  <Unlock className="w-3 h-3" /> OPEN
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="text-slate-500">Opening Cash</div>
+              <div className="mt-1 font-mono text-sm font-bold text-slate-900">
+                {formatMoney(dailySummary.openingCash, 'PKR')}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="text-slate-500">+ Today Cash In</div>
+              <div className="mt-1 font-mono text-sm font-bold text-green-700">
+                {formatMoney(dailySummary.cashIn, 'PKR')}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="text-slate-500">− Today Cash Out</div>
+              <div className="mt-1 font-mono text-sm font-bold text-red-700">
+                {formatMoney(dailySummary.cashOut, 'PKR')}
+              </div>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+              <div className="text-emerald-800 font-medium">Expected Drawer Cash</div>
+              <div className="mt-1 font-mono text-sm font-bold text-emerald-950">
+                {formatMoney(dailySummary.expectedClosingCash, 'PKR')}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            {PKR_DENOMINATIONS.map((denom) => {
+              const qty = Number(denomCounts[denom]) || 0;
+              const locked = selectedClosingRecord?.status === 'closed';
+              return (
+                <div key={denom} className="rounded-lg border border-slate-200 p-2 bg-slate-50/60">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
+                    <span>PKR {denom.toLocaleString()}</span>
+                    <span className="font-mono text-slate-500">{(denom * qty).toLocaleString()}</span>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    disabled={locked || !canManage}
+                    value={qty === 0 ? '' : qty}
+                    placeholder="0"
+                    onChange={(e) => {
+                      const nextVal = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                      setDenomCounts((prev) => ({ ...prev, [denom]: nextVal }));
+                    }}
+                    className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white disabled:bg-slate-100"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <div>
+                Counted Total:{' '}
+                <strong className="font-mono text-sm text-slate-900">
+                  {formatMoney(countedCashTotal, 'PKR')}
+                </strong>
+              </div>
+              <div
+                className={`px-2.5 py-1 rounded border font-semibold ${
+                  cashVariance.status === 'balanced'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : cashVariance.status === 'short'
+                      ? 'bg-rose-50 border-rose-300 text-rose-800'
+                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                }`}
+              >
+                {cashVariance.status === 'balanced'
+                  ? 'BALANCED (0)'
+                  : cashVariance.status === 'short'
+                    ? `SHORT: ${formatMoney(cashVariance.variance, 'PKR')}`
+                    : `EXCESS: +${formatMoney(cashVariance.variance, 'PKR')}`}
+              </div>
+            </div>
+
+            {canManage && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={closingNotes}
+                  onChange={(e) => setClosingNotes(e.target.value)}
+                  placeholder="Closing note / short reason (optional)"
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white w-56"
+                />
+                {selectedClosingRecord?.status === 'closed' ? (
+                  <button
+                    type="button"
+                    disabled={closingBusy}
+                    onClick={() => handleReopenDailyCash(selectedClosingRecord)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    Reopen Day
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={closingBusy}
+                    onClick={handleCloseDailyCash}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {closingBusy ? 'Closing...' : 'Close & Lock Day'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {closings.length > 0 && (
+            <div className="pt-2 border-t border-slate-100">
+              <div className="text-[11px] font-semibold text-slate-500 mb-1.5">Recent Closings</div>
+              <div className="flex flex-wrap gap-2">
+                {closings.slice(0, 7).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setClosingDate(c.closingDate)}
+                    className={`px-2 py-1 text-[11px] font-mono rounded border ${
+                      c.status === 'closed'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {c.closingDate} · {c.status.toUpperCase()} ({Math.round(c.variance)})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {feedback && (
         <div

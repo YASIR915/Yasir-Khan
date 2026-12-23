@@ -84,6 +84,8 @@ export const DualAccountConfigModal: React.FC<Props> = ({
         settlementPartyId: accountOn === 'fake' ? selectedSettlementParty?.id : undefined,
         settlementPartyCode: accountOn === 'fake' ? selectedSettlementParty?.custCode : undefined,
         settlementPartyName: accountOn === 'fake' ? selectedSettlementParty?.company : undefined,
+        cashOnly: existing?.cashOnly,
+        cashOnlyReason: existing?.cashOnlyReason,
       });
       onSaved();
       onClose();

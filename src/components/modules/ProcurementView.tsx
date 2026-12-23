@@ -18,6 +18,7 @@ import {
   Save,
   Boxes,
   Receipt,
+  Copy,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -62,6 +63,11 @@ import {
   updatePurchaseOrderMeta,
   updatePurchaseOrderStatus,
 } from '../../lib/erpService';
+import {
+  buildShortSupplyClaimText,
+  computePoReceiveVariance,
+  type PoReceiveLineInput,
+} from '../../lib/opsEnhancementsEngine';
 
 interface ProcurementViewProps {
   role: UserRole;
@@ -153,6 +159,10 @@ export function ProcurementView({
   const [editCompInvDate, setEditCompInvDate] = useState('');
   const [editAdjReason, setEditAdjReason] = useState('');
   const [editRemarks, setEditRemarks] = useState('');
+  const [receiveAdjustments, setReceiveAdjustments] = useState<
+    Record<string, { receivedQty: number; shortQty: number; extraBonusQty: number }>
+  >({});
+  const [claimCopied, setClaimCopied] = useState(false);
 
   // Vendor modal
   const [showVendorModal, setShowVendorModal] = useState(false);
@@ -490,22 +500,73 @@ export function ProcurementView({
     setEditAdjReason(po.cartonAdjustmentReason || '');
     setEditRemarks(po.remarks || po.notes || '');
     setInspectPoItems([]);
+    setReceiveAdjustments({});
+    setClaimCopied(false);
     setLoadingPoItems(true);
     try {
       const rows = await fetchPurchaseOrderItems(po.id);
-      setInspectPoItems(
-        rows.map((it) => {
-          const prod = products.find((p) => p.id === it.productId);
-          const tpVal = it.tp && it.tp > 0 ? it.tp : prod?.unitPrice || 0;
-          const mrpVal =
-            it.mrp && it.mrp > 0 ? it.mrp : prod?.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(tpVal);
-          return { ...it, mrp: mrpVal, tp: tpVal };
-        })
-      );
+      const mapped = rows.map((it) => {
+        const prod = products.find((p) => p.id === it.productId);
+        const tpVal = it.tp && it.tp > 0 ? it.tp : prod?.unitPrice || 0;
+        const mrpVal =
+          it.mrp && it.mrp > 0 ? it.mrp : prod?.mrp && prod.mrp > 0 ? prod.mrp : calcMrpFromTp(tpVal);
+        return { ...it, mrp: mrpVal, tp: tpVal };
+      });
+      setInspectPoItems(mapped);
+      const initAdj: Record<string, { receivedQty: number; shortQty: number; extraBonusQty: number }> = {};
+      mapped.forEach((it) => {
+        initAdj[it.id] = {
+          receivedQty: it.quantity,
+          shortQty: 0,
+          extraBonusQty: 0,
+        };
+      });
+      setReceiveAdjustments(initAdj);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load purchase order items.');
     } finally {
       setLoadingPoItems(false);
+    }
+  };
+
+  const inspectVariance = useMemo(() => {
+    const lines: PoReceiveLineInput[] = inspectPoItems.map((it) => {
+      const adj = receiveAdjustments[it.id] || {
+        receivedQty: it.quantity,
+        shortQty: 0,
+        extraBonusQty: 0,
+      };
+      return {
+        productId: it.productId,
+        productName: it.productName,
+        billedQty: it.quantity,
+        billedBonus: it.bonusQty || 0,
+        unitCost: it.unitCost,
+        receivedQty: adj.receivedQty,
+        shortQty: adj.shortQty,
+        extraBonusQty: adj.extraBonusQty,
+      };
+    });
+    return computePoReceiveVariance(lines);
+  }, [inspectPoItems, receiveAdjustments]);
+
+  const handleCopyShortageClaim = async () => {
+    if (!inspectPo || !inspectVariance.hasAnyMismatch) return;
+    const text = buildShortSupplyClaimText({
+      companyName: settings.companyName || 'Al-Harram Enterprises',
+      vendorName: inspectPo.vendorName,
+      poNumber: inspectPo.grnNumber || inspectPo.poNumber,
+      companyInvoiceNo: editCompInvNo || inspectPo.companyInvoiceNo,
+      variance: inspectVariance,
+      currency,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setClaimCopied(true);
+      setNoticeMsg('Short-supply claim note copied to clipboard — ready to paste into WhatsApp or Email.');
+      setTimeout(() => setClaimCopied(false), 3000);
+    } catch {
+      setErrorMsg('Unable to copy claim note automatically.');
     }
   };
 
@@ -553,6 +614,27 @@ export function ProcurementView({
           tp: it.tp,
         }))
       );
+      if (inspectVariance.hasAnyMismatch) {
+        const claimTag = `[GRN VARIANCE: Short ${inspectVariance.totalShortQty} units (${formatMoney(inspectVariance.totalShortValue, currency)})${inspectVariance.totalExtraBonusQty > 0 ? `, Extra Bonus +${inspectVariance.totalExtraBonusQty}` : ''}]`;
+        const details = inspectVariance.lines
+          .filter((l) => l.hasMismatch)
+          .map(
+            (l) =>
+              `${l.productName}: Billed ${l.billedQty}, Rcvd ${l.receivedQty}` +
+              (l.shortQty > 0 ? `, Short ${l.shortQty}` : '') +
+              (l.extraBonusQty > 0 ? `, +${l.extraBonusQty}B` : '')
+          )
+          .join('; ');
+        const combinedRemarks = [editRemarks.trim(), `${claimTag} ${details}`].filter(Boolean).join(' | ');
+        await updatePurchaseOrderMeta(actor, inspectPo, {
+          companyInvoiceNo: editCompInvNo,
+          companyInvoiceDate: editCompInvDate,
+          cartonAdjustmentReason:
+            editAdjReason.trim() ||
+            `Short-supply / excess variance (Short ${inspectVariance.totalShortQty}, Extra Bonus +${inspectVariance.totalExtraBonusQty})`,
+          remarks: combinedRemarks.slice(0, 500),
+        });
+      }
       await updatePurchaseOrderStatus(
         actor,
         inspectPo,
@@ -560,6 +642,9 @@ export function ProcurementView({
         products,
         inspectPoItems.map((it) => {
           const prod = products.find((p) => p.id === it.productId);
+          const adj = receiveAdjustments[it.id];
+          const actualQty = adj ? Math.max(0, adj.receivedQty) : it.quantity;
+          const actualBonus = (it.bonusQty || 0) + (adj ? Math.max(0, adj.extraBonusQty) : 0);
           return {
             productId: it.productId,
             sku: it.sku,
@@ -570,8 +655,8 @@ export function ProcurementView({
             expiryDate: it.expiryDate,
             mrp: it.mrp,
             tp: it.tp,
-            bonusQty: it.bonusQty || 0,
-            quantity: it.quantity,
+            bonusQty: actualBonus,
+            quantity: actualQty,
           };
         })
       );
@@ -2181,7 +2266,10 @@ export function ProcurementView({
                       <th className="py-2.5 px-2 text-right">Ctn / Pack</th>
                       <th className="py-2.5 px-2 text-right">Ctn Adj</th>
                       <th className="py-2.5 px-2 text-right">Bonus</th>
-                      <th className="py-2.5 px-2 text-right">Eff. Qty</th>
+                      <th className="py-2.5 px-2 text-right">Billed</th>
+                      <th className="py-2.5 px-2 text-right text-emerald-800">Rcvd</th>
+                      <th className="py-2.5 px-2 text-right text-rose-800">Short</th>
+                      <th className="py-2.5 px-2 text-right text-indigo-800">+Bonus</th>
                       <th className="py-2.5 px-2 text-right">Cost</th>
                       <th className="py-2.5 px-2 text-right">Disc %</th>
                       <th className="py-2.5 px-3 text-right">Total</th>
@@ -2288,6 +2376,80 @@ export function ProcurementView({
                           </td>
                           <td className="py-2 px-2 text-right font-mono">{it.bonusQty ?? 0}</td>
                           <td className="py-2 px-2 text-right font-mono font-semibold">{it.quantity}</td>
+                          <td className="py-2 px-2 text-right">
+                            {canEditBatch ? (
+                              <input
+                                type="number"
+                                min={0}
+                                value={receiveAdjustments[it.id]?.receivedQty ?? it.quantity}
+                                onChange={(e) => {
+                                  const recv = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                  const autoShort = Math.max(0, it.quantity - recv);
+                                  setReceiveAdjustments((prev) => ({
+                                    ...prev,
+                                    [it.id]: {
+                                      receivedQty: recv,
+                                      shortQty: autoShort,
+                                      extraBonusQty: prev[it.id]?.extraBonusQty ?? 0,
+                                    },
+                                  }));
+                                }}
+                                className="w-16 px-1.5 py-1 text-xs font-mono text-right border border-emerald-300 bg-emerald-50/30 rounded"
+                              />
+                            ) : (
+                              <span className="font-mono text-slate-700">{it.quantity}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            {canEditBatch ? (
+                              <input
+                                type="number"
+                                min={0}
+                                value={receiveAdjustments[it.id]?.shortQty ?? 0}
+                                onChange={(e) => {
+                                  const sVal = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                  setReceiveAdjustments((prev) => ({
+                                    ...prev,
+                                    [it.id]: {
+                                      receivedQty: prev[it.id]?.receivedQty ?? it.quantity,
+                                      shortQty: sVal,
+                                      extraBonusQty: prev[it.id]?.extraBonusQty ?? 0,
+                                    },
+                                  }));
+                                }}
+                                className={`w-14 px-1.5 py-1 text-xs font-mono text-right border rounded ${
+                                  (receiveAdjustments[it.id]?.shortQty ?? 0) > 0
+                                    ? 'border-rose-400 bg-rose-50 text-rose-800 font-semibold'
+                                    : 'border-slate-300'
+                                }`}
+                              />
+                            ) : (
+                              <span className="font-mono text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            {canEditBatch ? (
+                              <input
+                                type="number"
+                                min={0}
+                                value={receiveAdjustments[it.id]?.extraBonusQty ?? 0}
+                                onChange={(e) => {
+                                  const bVal = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                  setReceiveAdjustments((prev) => ({
+                                    ...prev,
+                                    [it.id]: {
+                                      receivedQty: prev[it.id]?.receivedQty ?? it.quantity,
+                                      shortQty: prev[it.id]?.shortQty ?? 0,
+                                      extraBonusQty: bVal,
+                                    },
+                                  }));
+                                }}
+                                className="w-14 px-1.5 py-1 text-xs font-mono text-right border border-indigo-200 bg-indigo-50/20 rounded"
+                              />
+                            ) : (
+                              <span className="font-mono text-slate-400">—</span>
+                            )}
+                          </td>
                           <td className="py-2 px-2 text-right font-mono">{formatMoney(it.unitCost, currency)}</td>
                           <td className="py-2 px-2 text-right font-mono text-blue-700">
                             {it.discountPct && it.discountPct > 0
@@ -2304,13 +2466,43 @@ export function ProcurementView({
                     })}
                     {inspectPoItems.length === 0 && (
                       <tr>
-                        <td colSpan={12} className="py-8 text-center text-slate-500">
+                        <td colSpan={15} className="py-8 text-center text-slate-500">
                           No line items found for this purchase order.
                         </td>
                       </tr>
                     )}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {/* Bill vs Received Variance Summary & Shortage Claim (#12) */}
+            {rbac.canApprovePO(role) && inspectPo.status === 'approved' && inspectVariance.hasAnyMismatch && (
+              <div className="rounded-lg border border-rose-300 bg-rose-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-rose-900 font-medium">
+                  <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                  <span>
+                    <strong>Bill vs Received Variance:</strong> Short{' '}
+                    <span className="font-mono font-bold">{inspectVariance.totalShortQty}</span> units
+                    (Claim Value:{' '}
+                    <span className="font-mono font-bold">{formatMoney(inspectVariance.totalShortValue, currency)}</span>)
+                    {inspectVariance.totalExtraBonusQty > 0 && (
+                      <>
+                        {' '}· Extra Bonus:{' '}
+                        <span className="font-mono font-bold text-indigo-800">+{inspectVariance.totalExtraBonusQty}</span>
+                      </>
+                    )}
+                    . Saved automatically to GRN remarks when received.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyShortageClaim}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 hover:bg-rose-800 text-white rounded-lg shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{claimCopied ? 'Claim Copied!' : 'Copy Shortage Claim'}</span>
+                </button>
               </div>
             )}
 

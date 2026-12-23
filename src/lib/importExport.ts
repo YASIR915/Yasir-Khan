@@ -445,12 +445,102 @@ export interface DistributionInvoicePdfItem {
 
 function buildDistributionInvoicePdfDoc(
   inv: DistributionInvoicePdfData,
-  items: DistributionInvoicePdfItem[]
+  items: DistributionInvoicePdfItem[],
+  printFormat: 'a4' | 'a5' | 'thermal' = 'a4'
 ): { docPdf: jsPDF; fileName: string } {
-  const docPdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const resolvedParties = resolveInvoiceParties(inv);
+
+  // 80mm Thermal Receipt layout (~226pt wide)
+  if (printFormat === 'thermal') {
+    const receiptW = 226;
+    const estH = Math.max(360, 220 + items.length * 36);
+    const docPdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: [receiptW, estH] });
+    const left = 10;
+    const right = receiptW - 10;
+    let y = 18;
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(11);
+    docPdf.text('TAX / CASH INVOICE', receiptW / 2, y, { align: 'center' });
+    y += 14;
+    docPdf.setFontSize(8.5);
+    docPdf.text(`INV# ${inv.invoiceNumber}`, left, y);
+    docPdf.text(`${inv.issueDate}`, right, y, { align: 'right' });
+    y += 11;
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(7.5);
+    docPdf.text(
+      `Party: ${resolvedParties.printedCode ? `${resolvedParties.printedCode}-` : ''}${resolvedParties.printedName}`,
+      left,
+      y,
+      { maxWidth: receiptW - 20 }
+    );
+    y += 18;
+    docPdf.text(`Salesman: ${inv.salesmanName || '—'}`, left, y);
+    docPdf.text(`CCV: ${inv.ccv?.trim() || 'Unposted'}`, right, y, { align: 'right' });
+    y += 8;
+    docPdf.setLineDashPattern([2, 2], 0);
+    docPdf.line(left, y, right, y);
+    docPdf.setLineDashPattern([], 0);
+    y += 10;
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(7);
+    docPdf.text('ITEM', left, y);
+    docPdf.text('QTY', right - 58, y, { align: 'right' });
+    docPdf.text('RATE', right - 30, y, { align: 'right' });
+    docPdf.text('NET', right, y, { align: 'right' });
+    y += 6;
+    docPdf.line(left, y, right, y);
+    y += 10;
+
+    docPdf.setFont('helvetica', 'normal');
+    items.forEach((it) => {
+      const nameLines = docPdf.splitTextToSize(it.productName, receiptW - 20);
+      docPdf.text(nameLines[0] || '', left, y);
+      y += 9;
+      const qtyTxt = `${it.quantity}${it.bonus ? `+${it.bonus}b` : ''}`;
+      docPdf.text(it.batchExp ? `B:${it.batchExp}` : '', left, y);
+      docPdf.text(qtyTxt, right - 58, y, { align: 'right' });
+      docPdf.text(it.unitPrice.toFixed(0), right - 30, y, { align: 'right' });
+      docPdf.text(Math.round(it.lineTotal).toLocaleString('en-US'), right, y, { align: 'right' });
+      y += 12;
+    });
+
+    docPdf.line(left, y, right, y);
+    y += 11;
+    const whtRateVal = inv.whtRate ?? 0.5;
+    const whtAmtVal = inv.whtAmount ?? Number(((inv.subtotal * whtRateVal) / 100).toFixed(2));
+    docPdf.setFontSize(7.5);
+    docPdf.text('Subtotal:', left, y);
+    docPdf.text(Math.round(inv.subtotal).toLocaleString('en-US'), right, y, { align: 'right' });
+    y += 10;
+    docPdf.text(`WHT (${whtRateVal.toFixed(2)}%):`, left, y);
+    docPdf.text(whtAmtVal.toFixed(2), right, y, { align: 'right' });
+    y += 12;
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(10);
+    docPdf.text('TOTAL:', left, y);
+    docPdf.text(`PKR ${Math.round(inv.totalAmount).toLocaleString('en-US')}`, right, y, { align: 'right' });
+    y += 14;
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(6.5);
+    docPdf.text('Warranty: FORM 2A (Rules 19 & 30)', receiptW / 2, y, { align: 'center' });
+    y += 10;
+    docPdf.text('Thank you for your business!', receiptW / 2, y, { align: 'center' });
+
+    return { docPdf, fileName: `invoice_${inv.invoiceNumber}_thermal.pdf` };
+  }
+
+  const isA5 = printFormat === 'a5';
+  const docPdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'pt',
+    format: isA5 ? 'a5' : 'a4',
+  });
   const pageWidth = docPdf.internal.pageSize.getWidth();
-  const left = 28;
-  const right = pageWidth - 28;
+  const left = isA5 ? 18 : 28;
+  const right = pageWidth - (isA5 ? 18 : 28);
   const boxW = right - left;
 
   // Top Header: CCV + INVOICE
@@ -466,26 +556,25 @@ function buildDistributionInvoicePdfDoc(
   docPdf.setLineWidth(0.7);
   docPdf.rect(left, 40, boxW, 88);
 
-  const resolvedParties = resolveInvoiceParties(inv);
-
-  docPdf.setFontSize(11);
+  const midX = isA5 ? left + Math.round(boxW * 0.48) : left + 300;
+  docPdf.setFontSize(isA5 ? 9.5 : 11);
   docPdf.setFont('helvetica', 'bold');
   docPdf.text(`INV# ${inv.invoiceNumber}`, left + 6, 55);
 
-  docPdf.setFontSize(9);
-  docPdf.text(`Date: ${inv.issueDate}`, left + 165, 55);
+  docPdf.setFontSize(isA5 ? 7.5 : 9);
+  docPdf.text(`Date: ${inv.issueDate}`, isA5 ? left + 100 : left + 165, 55);
   docPdf.setFont('helvetica', 'normal');
-  docPdf.text(`Booker: ${inv.bookerName || ''}`, left + 300, 55);
-  docPdf.text(`License# ${resolvedParties.printedLicenseNo || '—'}`, right - 6, 55, { align: 'right' });
+  docPdf.text(`Booker: ${inv.bookerName || ''}`, midX, 55);
+  docPdf.text(`Lic# ${resolvedParties.printedLicenseNo || '—'}`, right - 6, 55, { align: 'right' });
 
   docPdf.setFont('helvetica', 'bold');
   const partyLine = `Party: ${resolvedParties.printedCode ? `${resolvedParties.printedCode}-` : ''}${resolvedParties.printedName}`;
-  docPdf.text(partyLine, left + 6, 70);
+  docPdf.text(partyLine, left + 6, 70, { maxWidth: isA5 ? boxW * 0.55 : 280 });
   docPdf.setFont('helvetica', 'normal');
-  docPdf.text(`Saleman: ${inv.salesmanName || '—'}`, left + 300, 70);
-  docPdf.text(`License Expiry: ${resolvedParties.printedLicenseExpiry || '—'}`, right - 6, 70, { align: 'right' });
+  docPdf.text(`Saleman: ${inv.salesmanName || '—'}`, midX, 70);
+  docPdf.text(`Exp: ${resolvedParties.printedLicenseExpiry || '—'}`, right - 6, 70, { align: 'right' });
 
-  docPdf.text(`Address: ${resolvedParties.printedAddress || '—'}`, left + 6, 84);
+  docPdf.text(`Address: ${resolvedParties.printedAddress || '—'}`, left + 6, 84, { maxWidth: boxW - 12 });
   docPdf.text(`NTN: ${resolvedParties.printedNtn || '—'}`, left + 6, 97);
   docPdf.text(`Type: ${resolvedParties.printedType || 'Pharmacy'}`, left + 6, 110);
   docPdf.text(
@@ -546,7 +635,7 @@ function buildDistributionInvoicePdfDoc(
 
   autoTable(docPdf, {
     startY: 134,
-    margin: { left, right: 28 },
+    margin: { left, right: isA5 ? 18 : 28 },
     head: [
       [
         'S#',
@@ -566,8 +655,8 @@ function buildDistributionInvoicePdfDoc(
     ],
     body: bodyRows,
     styles: {
-      fontSize: 7.2,
-      cellPadding: 3,
+      fontSize: isA5 ? 5.6 : 7.2,
+      cellPadding: isA5 ? 2 : 3,
       lineColor: [180, 180, 180],
       lineWidth: 0.4,
       textColor: 20,
@@ -608,23 +697,25 @@ function buildDistributionInvoicePdfDoc(
   docPdf.text('Warranty: FORM 2A (See Rules 19 and 30)', left, finalY + 62);
   docPdf.text(`INV# ${inv.invoiceNumber}`, right, finalY + 62, { align: 'right' });
 
-  return { docPdf, fileName: `invoice_${inv.invoiceNumber}.pdf` };
+  return { docPdf, fileName: `invoice_${inv.invoiceNumber}${isA5 ? '_a5' : ''}.pdf` };
 }
 
 export function createDistributionInvoicePdfFile(
   inv: DistributionInvoicePdfData,
-  items: DistributionInvoicePdfItem[]
+  items: DistributionInvoicePdfItem[],
+  printFormat: 'a4' | 'a5' | 'thermal' = 'a4'
 ): File {
-  const { docPdf, fileName } = buildDistributionInvoicePdfDoc(inv, items);
+  const { docPdf, fileName } = buildDistributionInvoicePdfDoc(inv, items, printFormat);
   const blob = docPdf.output('blob');
   return new File([blob], fileName, { type: 'application/pdf' });
 }
 
 export function exportDistributionInvoicePdf(
   inv: DistributionInvoicePdfData,
-  items: DistributionInvoicePdfItem[]
+  items: DistributionInvoicePdfItem[],
+  printFormat: 'a4' | 'a5' | 'thermal' = 'a4'
 ): void {
-  const { docPdf, fileName } = buildDistributionInvoicePdfDoc(inv, items);
+  const { docPdf, fileName } = buildDistributionInvoicePdfDoc(inv, items, printFormat);
   docPdf.save(fileName);
 }
 

@@ -271,6 +271,8 @@ export interface Customer {
   settlementPartyId?: string;
   settlementPartyCode?: string;
   settlementPartyName?: string;
+  cashOnly?: boolean;
+  cashOnlyReason?: string;
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -514,6 +516,7 @@ export interface OrgSettings {
   itemGroupMappings?: string[];
   shortcutBindings?: string[];
   ccvLabel?: CCVMenuLabel;
+  periodLockDate?: string;
   updatedBy: string;
   updatedAt?: unknown;
 }
@@ -681,6 +684,28 @@ export interface CashBookEntry {
   notes?: string;
   createdBy: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DailyCashClosing {
+  id: string;
+  orgId: typeof ORG_ID;
+  closingDate: string;
+  openingCash: number;
+  cashIn: number;
+  cashOut: number;
+  expectedClosingCash: number;
+  countedCash: number;
+  variance: number;
+  denominations: string;
+  status: 'closed' | 'reopened';
+  notes?: string;
+  closedBy: string;
+  closedByName: string;
+  closedAt?: unknown;
+  reopenedBy?: string;
+  reopenedByName?: string;
+  reopenedAt?: unknown;
   updatedAt?: unknown;
 }
 

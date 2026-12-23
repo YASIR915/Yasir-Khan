@@ -1895,6 +1895,7 @@ function ErpWorkspace() {
             <DashboardView
               role={effectiveRole}
               erpName={erpName}
+              companyName={settings.companyName}
               currency={settings.currency}
               loading={loadingData}
               seeding={seeding}
@@ -1911,6 +1912,7 @@ function ErpWorkspace() {
               itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
               investments={investments}
               cashBookEntries={cashBookEntries}
+              recoveryVouchers={recoveryVouchers}
               onNavigate={setActiveModule}
               onSeedData={handleSeedStarterData}
               onLoadDistributionSample={handleLoadDistributionSample}
@@ -2030,6 +2032,7 @@ function ErpWorkspace() {
               distributionSales={distributionSales}
               entries={cashBookEntries}
               banks={banks}
+              periodLockDate={settings.periodLockDate}
               onReload={loadWorkspaceData}
               onOpenBanks={() => setActiveModule('banks')}
             />
@@ -2496,6 +2499,7 @@ function ErpWorkspace() {
               damagedStock={damagedStock}
               ccvs={ccvs}
               ccvInvoiceLocks={ccvInvoiceLocks}
+              cashBookEntries={cashBookEntries}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}
             />

@@ -1,6 +1,8 @@
 import type {
   Customer,
   DistributionSale,
+  Invoice,
+  InvoiceStatus,
   ItemNetRate,
   OrgSettings,
   Product,
@@ -12,6 +14,7 @@ import { daysBetweenIso } from './salesOffersEngine.ts';
 export interface InvoiceLockConfig {
   area?: string;
   city?: string;
+  custType?: string;
   salesmanId?: string;
   salesmanName?: string;
   bookerId?: string;
@@ -19,18 +22,36 @@ export interface InvoiceLockConfig {
   company?: string;
   group?: string;
   minExpiryDays?: number | null;
+  creditLimitLock?: boolean;
+  maxOverdueDays?: number | null;
+  maxDiscountPct?: number | null;
+  maxBonusPct?: number | null;
+  maxBackdateDays?: number | null;
+  preventNegativeStock?: boolean;
+  blockDuplicateSameDay?: boolean;
 }
 
 export type InvoiceLockFieldKey =
   | 'area'
   | 'city'
+  | 'custType'
   | 'salesman'
   | 'booker'
   | 'company'
   | 'group'
-  | 'minExpiryDays';
+  | 'minExpiryDays'
+  | 'creditLimitLock'
+  | 'maxOverdueDays'
+  | 'maxDiscountPct'
+  | 'maxBonusPct'
+  | 'maxBackdateDays'
+  | 'preventNegativeStock'
+  | 'blockDuplicateSameDay';
 
 export const INVOICE_LOCK_EXPIRY_PRESETS = [60, 90, 120, 180, 270, 365] as const;
+export const INVOICE_LOCK_OVERDUE_PRESETS = [15, 30, 45, 60, 90] as const;
+export const INVOICE_LOCK_BACKDATE_PRESETS = [0, 1, 3, 7, 15, 30] as const;
+export const DEFAULT_PARTY_TYPES = ['Pharmacy', 'Hospital', 'Doctor', 'Wholesale', 'Clinic'] as const;
 
 export function getInvoiceLocksStorageKey(uid?: string | null): string {
   const safeUid = (uid || 'anon').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'anon';
@@ -52,6 +73,7 @@ export function sanitizeInvoiceLocks(raw: unknown): InvoiceLockConfig {
 
   const area = cleanText(typeof obj.area === 'string' ? obj.area : '');
   const city = cleanText(typeof obj.city === 'string' ? obj.city : '');
+  const custType = cleanText(typeof obj.custType === 'string' ? obj.custType : '');
   const salesmanId = cleanText(typeof obj.salesmanId === 'string' ? obj.salesmanId : '');
   const salesmanName = cleanText(typeof obj.salesmanName === 'string' ? obj.salesmanName : '');
   const bookerId = cleanText(typeof obj.bookerId === 'string' ? obj.bookerId : '');
@@ -61,6 +83,7 @@ export function sanitizeInvoiceLocks(raw: unknown): InvoiceLockConfig {
 
   if (area) out.area = area;
   if (city) out.city = city;
+  if (custType) out.custType = custType;
   if (salesmanId || salesmanName) {
     if (salesmanId) out.salesmanId = salesmanId;
     if (salesmanName) out.salesmanName = salesmanName;
@@ -75,6 +98,30 @@ export function sanitizeInvoiceLocks(raw: unknown): InvoiceLockConfig {
   const expNum = Number(obj.minExpiryDays);
   if (obj.minExpiryDays !== null && obj.minExpiryDays !== undefined && obj.minExpiryDays !== '' && Number.isFinite(expNum) && expNum > 0) {
     out.minExpiryDays = Math.min(1825, Math.floor(expNum));
+  }
+
+  if (obj.creditLimitLock === true) out.creditLimitLock = true;
+  if (obj.preventNegativeStock === true) out.preventNegativeStock = true;
+  if (obj.blockDuplicateSameDay === true) out.blockDuplicateSameDay = true;
+
+  const overdueNum = Number(obj.maxOverdueDays);
+  if (obj.maxOverdueDays !== null && obj.maxOverdueDays !== undefined && obj.maxOverdueDays !== '' && Number.isFinite(overdueNum) && overdueNum > 0) {
+    out.maxOverdueDays = Math.min(1825, Math.floor(overdueNum));
+  }
+
+  const discPctNum = Number(obj.maxDiscountPct);
+  if (obj.maxDiscountPct !== null && obj.maxDiscountPct !== undefined && obj.maxDiscountPct !== '' && typeof obj.maxDiscountPct !== 'boolean' && Number.isFinite(discPctNum) && discPctNum >= 0) {
+    out.maxDiscountPct = Math.min(100, Number(discPctNum.toFixed(2)));
+  }
+
+  const bonusPctNum = Number(obj.maxBonusPct);
+  if (obj.maxBonusPct !== null && obj.maxBonusPct !== undefined && obj.maxBonusPct !== '' && typeof obj.maxBonusPct !== 'boolean' && Number.isFinite(bonusPctNum) && bonusPctNum >= 0) {
+    out.maxBonusPct = Math.min(500, Number(bonusPctNum.toFixed(2)));
+  }
+
+  const backdateNum = Number(obj.maxBackdateDays);
+  if (obj.maxBackdateDays !== null && obj.maxBackdateDays !== undefined && obj.maxBackdateDays !== '' && typeof obj.maxBackdateDays !== 'boolean' && Number.isFinite(backdateNum) && backdateNum >= 0) {
+    out.maxBackdateDays = Math.min(365, Math.floor(backdateNum));
   }
 
   return out;
@@ -118,6 +165,9 @@ export function clearInvoiceLockFieldFromConfig(
     case 'city':
       delete next.city;
       break;
+    case 'custType':
+      delete next.custType;
+      break;
     case 'salesman':
       delete next.salesmanId;
       delete next.salesmanName;
@@ -134,6 +184,27 @@ export function clearInvoiceLockFieldFromConfig(
       break;
     case 'minExpiryDays':
       delete next.minExpiryDays;
+      break;
+    case 'creditLimitLock':
+      delete next.creditLimitLock;
+      break;
+    case 'maxOverdueDays':
+      delete next.maxOverdueDays;
+      break;
+    case 'maxDiscountPct':
+      delete next.maxDiscountPct;
+      break;
+    case 'maxBonusPct':
+      delete next.maxBonusPct;
+      break;
+    case 'maxBackdateDays':
+      delete next.maxBackdateDays;
+      break;
+    case 'preventNegativeStock':
+      delete next.preventNegativeStock;
+      break;
+    case 'blockDuplicateSameDay':
+      delete next.blockDuplicateSameDay;
       break;
   }
   return sanitizeInvoiceLocks(next);
@@ -156,11 +227,19 @@ export function countActiveInvoiceLocks(config: InvoiceLockConfig): number {
   let count = 0;
   if (cleanText(config.area)) count += 1;
   if (cleanText(config.city)) count += 1;
+  if (cleanText(config.custType)) count += 1;
   if (cleanText(config.salesmanId) || cleanText(config.salesmanName)) count += 1;
   if (cleanText(config.bookerId) || cleanText(config.bookerName)) count += 1;
   if (cleanText(config.company)) count += 1;
   if (cleanText(config.group)) count += 1;
   if (typeof config.minExpiryDays === 'number' && config.minExpiryDays > 0) count += 1;
+  if (config.creditLimitLock) count += 1;
+  if (typeof config.maxOverdueDays === 'number' && config.maxOverdueDays > 0) count += 1;
+  if (typeof config.maxDiscountPct === 'number' && config.maxDiscountPct >= 0) count += 1;
+  if (typeof config.maxBonusPct === 'number' && config.maxBonusPct >= 0) count += 1;
+  if (typeof config.maxBackdateDays === 'number' && config.maxBackdateDays >= 0) count += 1;
+  if (config.preventNegativeStock) count += 1;
+  if (config.blockDuplicateSameDay) count += 1;
   return count;
 }
 
@@ -377,8 +456,24 @@ export function buildCustomerLockMetaMap(
   return map;
 }
 
+export function getUniqueCustTypeOptions(
+  customers: Customer[],
+  includeValue?: string
+): string[] {
+  const map = new Map<string, string>();
+  const add = (val?: string) => {
+    const t = cleanText(val);
+    const k = normKey(t);
+    if (k && !map.has(k)) map.set(k, t);
+  };
+  DEFAULT_PARTY_TYPES.forEach(add);
+  customers.forEach((c) => add(c.custType || 'Pharmacy'));
+  add(includeValue);
+  return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+}
+
 export function doesCustomerMatchLocks(
-  customer: Pick<Customer, 'id' | 'custCode' | 'company' | 'name' | 'address'>,
+  customer: Pick<Customer, 'id' | 'custCode' | 'company' | 'name' | 'address' | 'custType'>,
   meta: CustomerAreaCityMeta,
   locks: InvoiceLockConfig
 ): { allowed: boolean; reasons: string[] } {
@@ -395,6 +490,12 @@ export function doesCustomerMatchLocks(
       reasons.push(`Customer does not match City Lock "${locks.city}".`);
     }
   }
+  if (cleanText(locks.custType)) {
+    const effectiveType = normKey(customer.custType || 'Pharmacy');
+    if (effectiveType !== normKey(locks.custType)) {
+      reasons.push(`Customer type "${customer.custType || 'Pharmacy'}" does not match Party Type Lock "${locks.custType}".`);
+    }
+  }
   return { allowed: reasons.length === 0, reasons };
 }
 
@@ -403,7 +504,7 @@ export function filterCustomersByLocks(
   distributionSales: DistributionSale[],
   locks: InvoiceLockConfig
 ): Customer[] {
-  if (!cleanText(locks.area) && !cleanText(locks.city)) return customers;
+  if (!cleanText(locks.area) && !cleanText(locks.city) && !cleanText(locks.custType)) return customers;
   const metaMap = buildCustomerLockMetaMap(customers, distributionSales);
   return customers.filter((c) => {
     const meta = metaMap.get(c.id) || {
@@ -710,4 +811,305 @@ export function filterBatchesByExpiryLock<T extends { expiryDate?: string }>(
       : 0;
   if (minDays <= 0) return batches;
   return batches.filter((b) => isBatchAllowedByExpiryLock(b.expiryDate, refDateIso, minDays).allowed);
+}
+
+// ---------------------------------------------------------------------------
+// #2 Credit Limit & Overdue Bill Lock Helpers
+// ---------------------------------------------------------------------------
+
+export function checkCreditLimitLock(
+  customer: Pick<Customer, 'balance' | 'creditLimit'>,
+  draftGrandTotal: number,
+  enabled?: boolean
+): {
+  allowed: boolean;
+  projectedBalance: number;
+  creditLimit: number;
+  excess: number;
+  reason?: string;
+} {
+  const balance = Number(customer.balance) || 0;
+  const limit = Number(customer.creditLimit) || 0;
+  const total = Math.max(0, Number(draftGrandTotal) || 0);
+  const projectedBalance = Number((balance + total).toFixed(2));
+  const excess = limit > 0 ? Math.max(0, Number((projectedBalance - limit).toFixed(2))) : 0;
+
+  if (!enabled || limit <= 0) {
+    return { allowed: true, projectedBalance, creditLimit: limit, excess };
+  }
+  if (projectedBalance > limit + 0.009) {
+    return {
+      allowed: false,
+      projectedBalance,
+      creditLimit: limit,
+      excess,
+      reason: `Credit limit exceeded by ${excess.toLocaleString('en-PK')} (Balance + Invoice: ${projectedBalance.toLocaleString('en-PK')} / Limit: ${limit.toLocaleString('en-PK')}).`,
+    };
+  }
+  return { allowed: true, projectedBalance, creditLimit: limit, excess };
+}
+
+function doesInvoiceBelongToCustomer(
+  inv: Pick<Invoice, 'customerId' | 'customerName'>,
+  customer: Pick<Customer, 'id' | 'company' | 'name'>
+): boolean {
+  if (customer.id && inv.customerId && inv.customerId === customer.id) return true;
+  const invName = normKey(inv.customerName);
+  const custCompany = normKey(customer.company);
+  const custName = normKey(customer.name);
+  if (invName && ((custCompany && invName === custCompany) || (custName && invName === custName))) {
+    return true;
+  }
+  return false;
+}
+
+export function checkOverdueBillsLock(
+  customer: Pick<Customer, 'id' | 'company' | 'name'>,
+  invoices: Invoice[],
+  refDateIso: string,
+  maxOverdueDays?: number | null
+): {
+  allowed: boolean;
+  oldestOverdueDays: number;
+  overdueCount: number;
+  overdueInvoices: Invoice[];
+  reason?: string;
+} {
+  const limitDays =
+    typeof maxOverdueDays === 'number' && Number.isFinite(maxOverdueDays) && maxOverdueDays > 0
+      ? Math.floor(maxOverdueDays)
+      : 0;
+  const ref = (refDateIso || '').trim().slice(0, 10) || new Date().toISOString().slice(0, 10);
+
+  const overdueInvoices: Invoice[] = [];
+  let oldestOverdueDays = 0;
+
+  for (const inv of invoices) {
+    if (inv.status !== 'issued' && inv.status !== 'overdue') continue;
+    if (!doesInvoiceBelongToCustomer(inv, customer)) continue;
+    const anchor = (inv.dueDate || inv.issueDate || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(anchor)) continue;
+    const overdueDays = daysBetweenIso(anchor, ref);
+    if (overdueDays > 0) {
+      overdueInvoices.push(inv);
+      if (overdueDays > oldestOverdueDays) oldestOverdueDays = overdueDays;
+    }
+  }
+
+  if (limitDays <= 0) {
+    return { allowed: true, oldestOverdueDays, overdueCount: overdueInvoices.length, overdueInvoices };
+  }
+
+  const violating = overdueInvoices.filter((inv) => {
+    const anchor = (inv.dueDate || inv.issueDate || '').trim().slice(0, 10);
+    return daysBetweenIso(anchor, ref) > limitDays;
+  });
+
+  if (violating.length > 0) {
+    return {
+      allowed: false,
+      oldestOverdueDays,
+      overdueCount: violating.length,
+      overdueInvoices: violating,
+      reason: `${violating.length} unpaid bill(s) overdue beyond ${limitDays} days (oldest: ${oldestOverdueDays}d — #${violating[0].invoiceNumber}).`,
+    };
+  }
+  return { allowed: true, oldestOverdueDays, overdueCount: overdueInvoices.length, overdueInvoices };
+}
+
+// ---------------------------------------------------------------------------
+// #3 Max Discount & Bonus Cap Lock Helpers
+// ---------------------------------------------------------------------------
+
+export function checkLineDiscountBonusLock(params: {
+  quantity: number;
+  unitPrice: number;
+  discountAmount: number;
+  bonus: number;
+  maxDiscountPct?: number | null;
+  maxBonusPct?: number | null;
+}): {
+  allowed: boolean;
+  discountPct: number;
+  bonusPct: number;
+  reasons: string[];
+} {
+  const qty = Math.max(0, Number(params.quantity) || 0);
+  const price = Math.max(0, Number(params.unitPrice) || 0);
+  const disc = Math.max(0, Number(params.discountAmount) || 0);
+  const bonus = Math.max(0, Number(params.bonus) || 0);
+  const gross = qty * price;
+  const discountPct = gross > 0 ? Number(((disc / gross) * 100).toFixed(2)) : disc > 0 ? 100 : 0;
+  const bonusPct = qty > 0 ? Number(((bonus / qty) * 100).toFixed(2)) : bonus > 0 ? 100 : 0;
+  const reasons: string[] = [];
+
+  if (
+    typeof params.maxDiscountPct === 'number' &&
+    Number.isFinite(params.maxDiscountPct) &&
+    params.maxDiscountPct >= 0
+  ) {
+    if (discountPct > params.maxDiscountPct + 0.01) {
+      reasons.push(
+        `Discount ${discountPct.toFixed(2)}% exceeds Max Discount Lock (${params.maxDiscountPct}%).`
+      );
+    }
+  }
+
+  if (
+    typeof params.maxBonusPct === 'number' &&
+    Number.isFinite(params.maxBonusPct) &&
+    params.maxBonusPct >= 0
+  ) {
+    if (bonusPct > params.maxBonusPct + 0.01) {
+      reasons.push(
+        `Bonus ${bonusPct.toFixed(2)}% exceeds Max Bonus Lock (${params.maxBonusPct}%).`
+      );
+    }
+  }
+
+  return { allowed: reasons.length === 0, discountPct, bonusPct, reasons };
+}
+
+// ---------------------------------------------------------------------------
+// #4 Invoice Date / Backdate Lock Helper
+// ---------------------------------------------------------------------------
+
+export function checkInvoiceDateLock(
+  issueDateIso: string,
+  todayIso: string,
+  maxBackdateDays?: number | null
+): { allowed: boolean; daysAgo: number | null; reason?: string } {
+  const d = (issueDateIso || '').trim().slice(0, 10);
+  const today = (todayIso || '').trim().slice(0, 10) || new Date().toISOString().slice(0, 10);
+  if (
+    typeof maxBackdateDays !== 'number' ||
+    !Number.isFinite(maxBackdateDays) ||
+    maxBackdateDays < 0
+  ) {
+    return { allowed: true, daysAgo: /^\d{4}-\d{2}-\d{2}$/.test(d) ? daysBetweenIso(d, today) : null };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+    return { allowed: false, daysAgo: null, reason: 'Invalid invoice date.' };
+  }
+  const limit = Math.floor(maxBackdateDays);
+  const daysAgo = daysBetweenIso(d, today); // > 0 means past date, < 0 means future date
+  if (daysAgo < 0) {
+    return {
+      allowed: false,
+      daysAgo,
+      reason: `Future date (${d}) is blocked by Date Lock (Today: ${today}).`,
+    };
+  }
+  if (limit === 0 && daysAgo > 0) {
+    return {
+      allowed: false,
+      daysAgo,
+      reason: `Today-Only Date Lock is active — only ${today} is allowed (selected: ${d}).`,
+    };
+  }
+  if (daysAgo > limit) {
+    return {
+      allowed: false,
+      daysAgo,
+      reason: `Backdate ${daysAgo}d ago exceeds Date Lock limit of ${limit} day(s) (Today: ${today}).`,
+    };
+  }
+  return { allowed: true, daysAgo };
+}
+
+// ---------------------------------------------------------------------------
+// #6 Zero / Negative Available Stock Lock Helper
+// ---------------------------------------------------------------------------
+
+export function checkAvailableStockLock(params: {
+  requestedQty: number;
+  availableQty: number | null;
+  enabled?: boolean;
+  label?: string;
+}): { allowed: boolean; reason?: string } {
+  if (!params.enabled) return { allowed: true };
+  if (params.availableQty === null || !Number.isFinite(params.availableQty)) {
+    return { allowed: true };
+  }
+  const req = Math.max(0, Number(params.requestedQty) || 0);
+  const avail = Math.max(0, Number(params.availableQty) || 0);
+  if (avail <= 0) {
+    return {
+      allowed: false,
+      reason: `Out of stock${params.label ? ` (${params.label})` : ''} — 0 units available.`,
+    };
+  }
+  if (req > avail) {
+    return {
+      allowed: false,
+      reason: `Requested ${req} unit(s) exceed available stock (${avail})${params.label ? ` for ${params.label}` : ''}.`,
+    };
+  }
+  return { allowed: true };
+}
+
+// ---------------------------------------------------------------------------
+// #8 Same-Day Duplicate Invoice Lock Helper
+// ---------------------------------------------------------------------------
+
+export function findSameDayDuplicateInvoices(
+  customer: Pick<Customer, 'id' | 'company' | 'name'>,
+  issueDateIso: string,
+  invoices: Invoice[],
+  excludeInvoiceId?: string
+): Invoice[] {
+  const targetDate = (issueDateIso || '').trim().slice(0, 10);
+  if (!targetDate) return [];
+  return invoices.filter((inv) => {
+    if (inv.status === 'void') return false;
+    if (excludeInvoiceId && inv.id === excludeInvoiceId) return false;
+    const invDate = (inv.issueDate || '').trim().slice(0, 10);
+    if (invDate !== targetDate) return false;
+    return doesInvoiceBelongToCustomer(inv, customer);
+  });
+}
+
+export function checkDuplicateSameDayLock(
+  customer: Pick<Customer, 'id' | 'company' | 'name'>,
+  issueDateIso: string,
+  invoices: Invoice[],
+  enabled?: boolean,
+  excludeInvoiceId?: string
+): { allowed: boolean; duplicates: Invoice[]; reason?: string } {
+  const duplicates = findSameDayDuplicateInvoices(customer, issueDateIso, invoices, excludeInvoiceId);
+  if (!enabled || duplicates.length === 0) {
+    return { allowed: true, duplicates };
+  }
+  const nums = duplicates.slice(0, 3).map((d) => `#${d.invoiceNumber}`).join(', ');
+  return {
+    allowed: false,
+    duplicates,
+    reason: `Same-day invoice already exists for ${customer.company || customer.name} on ${issueDateIso} (${nums}).`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// #6 Cash-Only / Defaulter Party Lock Helper
+// ---------------------------------------------------------------------------
+
+export function checkCashOnlyPartyLock(
+  customer: Pick<Customer, 'cashOnly' | 'cashOnlyReason' | 'company' | 'name'> | null | undefined,
+  invoiceStatus: InvoiceStatus
+): {
+  allowed: boolean;
+  isCashOnly: boolean;
+  reason?: string;
+} {
+  if (!customer?.cashOnly) {
+    return { allowed: true, isCashOnly: false };
+  }
+  if (invoiceStatus === 'issued' || invoiceStatus === 'overdue') {
+    const why = cleanText(customer.cashOnlyReason);
+    return {
+      allowed: false,
+      isCashOnly: true,
+      reason: `Cash-Only / Defaulter party (${customer.company || customer.name})${why ? ` — ${why}` : ''}. Credit billing is blocked; set status to Paid (Cash/Advance) or Draft.`,
+    };
+  }
+  return { allowed: true, isCashOnly: true };
 }

@@ -143,6 +143,7 @@ export function OrgSettingsView({
     invoicePrefix: settings.invoicePrefix,
     poPrefix: settings.poPrefix,
     ccvLabel: (settings.ccvLabel || 'CCV') as CCVMenuLabel,
+    periodLockDate: settings.periodLockDate || '',
   });
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -160,6 +161,7 @@ export function OrgSettingsView({
       invoicePrefix: settings.invoicePrefix,
       poPrefix: settings.poPrefix,
       ccvLabel: (settings.ccvLabel || 'CCV') as CCVMenuLabel,
+      periodLockDate: settings.periodLockDate || '',
     });
   }, [settings]);
 
@@ -300,6 +302,34 @@ export function OrgSettingsView({
               <option value="Summary">Summary (Invoice Summary)</option>
               <option value="DC">DC (Delivery Challan)</option>
             </select>
+          </div>
+          <div>
+            <label htmlFor="org-period-lock-date" className="block text-xs font-semibold text-slate-700 mb-1">
+              Month-End / Period Lock Date
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="org-period-lock-date"
+                type="date"
+                value={form.periodLockDate}
+                onChange={(e) => setForm({ ...form, periodLockDate: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+              />
+              {form.periodLockDate && (
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, periodLockDate: '' })}
+                  className="px-2.5 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+                >
+                  Unlock
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {form.periodLockDate
+                ? `Locked through ${form.periodLockDate} — older invoices & cash entries cannot be edited or deleted.`
+                : 'Leave blank to keep all accounting periods unlocked.'}
+            </p>
           </div>
         </div>
 

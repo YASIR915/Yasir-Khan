@@ -95,7 +95,7 @@ service cloud.firestore {
         && (!('allowedModules' in data) || isStringList(data.allowedModules, 40))
         && (!('ccvPermissions' in data) || isStringList(data.ccvPermissions, 15))
         && (!('salesmanPermissions' in data) || isStringList(data.salesmanPermissions, 10))
-        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && isOptStr(data, 'avatarUrl', 500)
         && (!('inviteId' in data) || (data.inviteId is string && isValidId(data.inviteId)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -106,7 +106,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && isOptStr(data, 'phone', 40)
         && data.updatedAt is timestamp;
     }
 
@@ -128,7 +128,7 @@ service cloud.firestore {
 
     function isValidCustomer(data) {
       return data.keys().hasAll(['orgId', 'name', 'company', 'email', 'creditLimit', 'balance', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'custCode', 'name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'custCode', 'name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && (!('custCode' in data) || (data.custCode is string && data.custCode.size() <= 40))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -149,6 +149,8 @@ service cloud.firestore {
         && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
         && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
         && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
+        && (!('cashOnly' in data) || data.cashOnly is bool)
+        && (!('cashOnlyReason' in data) || (data.cashOnlyReason is string && data.cashOnlyReason.size() <= 200))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -413,7 +415,7 @@ service cloud.firestore {
 
     function isValidOrgSettings(data) {
       return data.keys().hasAll(['orgId', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'periodLockDate', 'updatedBy', 'updatedAt'])
         && isOrgData(data)
         && (!('erpName' in data) || (data.erpName is string && data.erpName.size() >= 1 && data.erpName.size() <= 80))
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120
@@ -426,7 +428,26 @@ service cloud.firestore {
         && (!('itemGroupMappings' in data) || isStringList(data.itemGroupMappings, 500))
         && (!('shortcutBindings' in data) || isStringList(data.shortcutBindings, 45))
         && (!('ccvLabel' in data) || data.ccvLabel in ['CCV', 'Summary', 'DC'])
+        && isOptStr(data, 'periodLockDate', 10)
         && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyCashClosing(data) {
+      return data.keys().hasAll(['orgId', 'closingDate', 'openingCash', 'cashIn', 'cashOut', 'expectedClosingCash', 'countedCash', 'variance', 'denominations', 'status', 'closedBy', 'closedByName', 'closedAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'closingDate', 'openingCash', 'cashIn', 'cashOut', 'expectedClosingCash', 'countedCash', 'variance', 'denominations', 'status', 'notes', 'closedBy', 'closedByName', 'closedAt', 'reopenedBy', 'reopenedByName', 'reopenedAt', 'updatedAt'])
+        && isOrgData(data)
+        && data.closingDate is string && data.closingDate.size() == 10
+        && data.openingCash is number && data.expectedClosingCash is number && data.variance is number
+        && data.cashIn is number && data.cashIn >= 0 && data.cashOut is number && data.cashOut >= 0 && data.countedCash is number && data.countedCash >= 0
+        && data.denominations is string && data.denominations.size() <= 300
+        && data.status in ['closed', 'reopened']
+        && isOptStr(data, 'notes', 300)
+        && isValidId(data.closedBy)
+        && data.closedByName is string && data.closedByName.size() <= 100
+        && data.closedAt is timestamp
+        && isOptStr(data, 'reopenedBy', 128)
+        && isOptStr(data, 'reopenedByName', 100)
         && data.updatedAt is timestamp;
     }
 
@@ -1484,7 +1505,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(customerId);
     }
 
@@ -1764,7 +1785,7 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'updatedBy', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'periodLockDate', 'updatedBy', 'updatedAt'])
           ) ||
           (
             isManagerOrAdmin()
@@ -2642,6 +2663,26 @@ service cloud.firestore {
         && (!('receivingPhotoDataUrl' in incoming()) || (incoming().receivingPhotoDataUrl is string && incoming().receivingPhotoDataUrl.size() <= 160000 && incoming().receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
         && isOptStr(incoming(), 'remarks', 400);
       allow delete: if isAdmin() && isValidId(damageId);
+    }
+
+    // Daily Cash Closing / Roznamcha Denomination Reconciliation & Lock
+    match /dailyCashClosings/{closingId} {
+      allow get: if isActiveStaff() && isValidId(closingId);
+      allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
+      allow create: if isManagerOrAdmin()
+        && isValidId(closingId)
+        && isValidDailyCashClosing(incoming())
+        && incoming().closedBy == request.auth.uid
+        && incoming().closedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(closingId)
+        && isValidDailyCashClosing(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().closingDate == existing().closingDate
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['openingCash', 'cashIn', 'cashOut', 'expectedClosingCash', 'countedCash', 'variance', 'denominations', 'status', 'notes', 'closedBy', 'closedByName', 'closedAt', 'reopenedBy', 'reopenedByName', 'reopenedAt', 'updatedAt']);
+      allow delete: if false;
     }
   }
 }
