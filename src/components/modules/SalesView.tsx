@@ -24,6 +24,7 @@ import {
   Invoice,
   InvoiceItem,
   InvoiceStatus,
+  ItemNetRate,
   BatchRecall,
   DamagedStockEntry,
   OrgSettings,
@@ -34,6 +35,27 @@ import {
   StockBatch,
   UserRole,
 } from '../../types/erp';
+import { InvoiceLocksBar } from '../InvoiceLocksBar';
+import {
+  buildCustomerLockMetaMap,
+  buildProductLockMetaMap,
+  clearAllInvoiceLocks,
+  clearInvoiceLockFieldFromConfig,
+  doesCustomerMatchLocks,
+  doesProductMatchLocks,
+  filterBatchesByExpiryLock,
+  filterCustomersByLocks,
+  filterProductsByLocks,
+  getUniqueAreaOptions,
+  getUniqueCityOptions,
+  getUniqueCompanyOptions,
+  getUniqueGroupOptions,
+  isBatchAllowedByExpiryLock,
+  loadInvoiceLocks,
+  saveInvoiceLocks,
+  type InvoiceLockConfig,
+  type InvoiceLockFieldKey,
+} from '../../lib/invoiceLocksEngine';
 import { SalesmanSelect } from '../SalesmanSelect';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } from '../../lib/rbac';
 import { getAvailableProductBatches, resolveLockedBatchForProduct } from '../../lib/batchLock';
@@ -83,6 +105,7 @@ interface SalesViewProps {
   invoices: Invoice[];
   products: Product[];
   stockBatches?: StockBatch[];
+  itemRates?: ItemNetRate[];
   salesReps?: SalesRep[];
   salesmen?: SalesmanDocument[];
   salesOffers?: SalesOffer[];
@@ -136,6 +159,7 @@ export function SalesView({
   invoices,
   products,
   stockBatches = [],
+  itemRates = [],
   salesReps = [],
   salesmen = [],
   salesOffers = [],
@@ -200,6 +224,11 @@ export function SalesView({
   const [invoiceStatus, setInvoiceStatus] = useState<InvoiceStatus>('draft');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [lineItems, setLineItems] = useState<DraftInvoiceLine[]>([]);
+  const [invoiceLocks, setInvoiceLocks] = useState<InvoiceLockConfig>(() => loadInvoiceLocks(actor.uid));
+
+  useEffect(() => {
+    setInvoiceLocks(loadInvoiceLocks(actor.uid));
+  }, [actor.uid]);
 
   // Invoice Inspect Modal (Distribution Layout)
   const [inspectInvoice, setInspectInvoice] = useState<Invoice | null>(null);
@@ -258,6 +287,117 @@ export function SalesView({
     });
     return ordered;
   }, [salesReps]);
+
+  const customerLockMetaMap = useMemo(
+    () => buildCustomerLockMetaMap(customers, distributionSales),
+    [customers, distributionSales]
+  );
+  const areaOptions = useMemo(
+    () => getUniqueAreaOptions(customers, distributionSales, invoiceLocks.area),
+    [customers, distributionSales, invoiceLocks.area]
+  );
+  const cityOptions = useMemo(
+    () => getUniqueCityOptions(customers, distributionSales, invoiceLocks.city),
+    [customers, distributionSales, invoiceLocks.city]
+  );
+  const lockedCustomers = useMemo(
+    () => filterCustomersByLocks(customers, distributionSales, invoiceLocks),
+    [customers, distributionSales, invoiceLocks]
+  );
+
+  const productLockMetaMap = useMemo(
+    () => buildProductLockMetaMap(products, itemRates, stockBatches, distributionSales, settings),
+    [products, itemRates, stockBatches, distributionSales, settings]
+  );
+  const companyOptions = useMemo(
+    () => getUniqueCompanyOptions(productLockMetaMap, settings, invoiceLocks.company),
+    [productLockMetaMap, settings, invoiceLocks.company]
+  );
+  const groupOptions = useMemo(
+    () => getUniqueGroupOptions(productLockMetaMap, settings, invoiceLocks.group),
+    [productLockMetaMap, settings, invoiceLocks.group]
+  );
+  const lockedProducts = useMemo(
+    () => filterProductsByLocks(products, productLockMetaMap, invoiceLocks),
+    [products, productLockMetaMap, invoiceLocks]
+  );
+
+  const isSalesmanLocked = Boolean(invoiceLocks.salesmanId || invoiceLocks.salesmanName);
+  const isBookerLocked = Boolean(invoiceLocks.bookerId || invoiceLocks.bookerName);
+
+  const resolveSalesmanFromLock = (id?: string, name?: string): SalesmanDocument | null => {
+    if (id) {
+      const byId = salesmen.find((s) => s.id === id);
+      if (byId) return byId;
+    }
+    const norm = (name || '').trim().toLowerCase();
+    if (norm) {
+      const byName = salesmen.find((s) => s.name.trim().toLowerCase() === norm);
+      if (byName) return byName;
+    }
+    return null;
+  };
+
+  useEffect(() => {
+    if (!showInvoiceModal) return;
+    if (isSalesmanLocked) {
+      const sm = resolveSalesmanFromLock(invoiceLocks.salesmanId, invoiceLocks.salesmanName);
+      setSelectedSalesmanObj(sm);
+      setSalesmanName(sm?.name || invoiceLocks.salesmanName || '');
+    }
+    if (isBookerLocked) {
+      const bk = resolveSalesmanFromLock(invoiceLocks.bookerId, invoiceLocks.bookerName);
+      setSelectedBookerObj(bk);
+      setBookerName(bk?.name || invoiceLocks.bookerName || '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    showInvoiceModal,
+    isSalesmanLocked,
+    isBookerLocked,
+    invoiceLocks.salesmanId,
+    invoiceLocks.salesmanName,
+    invoiceLocks.bookerId,
+    invoiceLocks.bookerName,
+    salesmen,
+  ]);
+
+  const handleUpdateInvoiceLock = (patch: Partial<InvoiceLockConfig>) => {
+    const next = saveInvoiceLocks(actor.uid, { ...invoiceLocks, ...patch });
+    setInvoiceLocks(next);
+    if (showInvoiceModal) {
+      if (patch.area !== undefined || patch.city !== undefined) {
+        const nextAllowed = filterCustomersByLocks(customers, distributionSales, next);
+        if (selectedCustomerId && !nextAllowed.some((c) => c.id === selectedCustomerId)) {
+          const fallbackCust = nextAllowed.find((c) => c.status === 'active') || nextAllowed[0];
+          const nextId = fallbackCust?.id || '';
+          setSelectedCustomerId(nextId);
+          syncDraftDualFromCustomer(nextId);
+          setLineItems((prev) => applyOffersToDraftLines(prev, nextId, issueDate));
+        }
+      }
+      if (patch.salesmanId !== undefined || patch.salesmanName !== undefined) {
+        const sm = resolveSalesmanFromLock(next.salesmanId, next.salesmanName);
+        setSelectedSalesmanObj(sm);
+        setSalesmanName(sm?.name || next.salesmanName || '');
+      }
+      if (patch.bookerId !== undefined || patch.bookerName !== undefined) {
+        const bk = resolveSalesmanFromLock(next.bookerId, next.bookerName);
+        setSelectedBookerObj(bk);
+        setBookerName(bk?.name || next.bookerName || '');
+      }
+    }
+  };
+
+  const handleUnlockInvoiceField = (field: InvoiceLockFieldKey) => {
+    const next = saveInvoiceLocks(actor.uid, clearInvoiceLockFieldFromConfig(invoiceLocks, field));
+    setInvoiceLocks(next);
+  };
+
+  const handleUnlockAllInvoices = () => {
+    const next = clearAllInvoiceLocks(actor.uid);
+    setInvoiceLocks(next);
+  };
 
   useUnsavedWorkGuard(
     'sales_view',
@@ -436,26 +576,55 @@ export function SalesView({
   };
 
   const resolveFefoLockedBatch = (prod: Product, refDate: string) => {
-    const candidates = getAvailableProductBatches(prod, stockBatches).filter(
+    const effectiveDate = refDate || new Date().toISOString().slice(0, 10);
+    const baseCandidates = getAvailableProductBatches(prod, stockBatches).filter(
       (b) =>
         !findActiveBatchRecall(prod.sku, b.batchNo, batchRecalls) &&
         !inspectBatchDamageHold(prod.sku, b.batchNo, stockBatches, damagedStock).isFullyInDamage
     );
-    const fefo = pickFefoBatchNo(candidates, refDate || new Date().toISOString().slice(0, 10));
-    return resolveLockedBatchForProduct(prod, stockBatches, fefo?.batchNo);
+    const candidates = filterBatchesByExpiryLock(baseCandidates, effectiveDate, invoiceLocks.minExpiryDays);
+    const fefo = pickFefoBatchNo(candidates, effectiveDate);
+    if (fefo?.batchNo) {
+      return resolveLockedBatchForProduct(prod, stockBatches, fefo.batchNo);
+    }
+    if ((invoiceLocks.minExpiryDays || 0) > 0 && baseCandidates.length > 0 && candidates.length === 0) {
+      return {
+        batchNo: '',
+        expiryDate: '',
+        batchExp: '',
+        mrp: calcMrpFromTp(prod.unitPrice || 0),
+        tp: prod.unitPrice || 0,
+        isLocked: false,
+        isPriceLocked: false,
+        options: [],
+      };
+    }
+    return resolveLockedBatchForProduct(prod, stockBatches, undefined);
   };
 
   const openNewInvoiceModal = () => {
     setErrorMsg(null);
-    const firstCust = customers.find((c) => c.status === 'active') || customers[0];
-    const firstProd = products.find((p) => p.status === 'active') || products[0];
+    const firstCust = lockedCustomers.find((c) => c.status === 'active') || lockedCustomers[0];
+    const firstProd = lockedProducts.find((p) => p.status === 'active') || lockedProducts[0];
     const custId = firstCust?.id || '';
     setSelectedCustomerId(custId);
     syncDraftDualFromCustomer(custId);
-    setBookerName('');
-    setSelectedBookerObj(null);
-    setSalesmanName('');
-    setSelectedSalesmanObj(null);
+    if (isBookerLocked) {
+      const bk = resolveSalesmanFromLock(invoiceLocks.bookerId, invoiceLocks.bookerName);
+      setSelectedBookerObj(bk);
+      setBookerName(bk?.name || invoiceLocks.bookerName || '');
+    } else {
+      setBookerName('');
+      setSelectedBookerObj(null);
+    }
+    if (isSalesmanLocked) {
+      const sm = resolveSalesmanFromLock(invoiceLocks.salesmanId, invoiceLocks.salesmanName);
+      setSelectedSalesmanObj(sm);
+      setSalesmanName(sm?.name || invoiceLocks.salesmanName || '');
+    } else {
+      setSalesmanName('');
+      setSelectedSalesmanObj(null);
+    }
     setInvoiceStatus(rbac.canIssueOrPayInvoice(role) ? 'issued' : 'draft');
     setInvoiceNotes('');
     const initialLines: DraftInvoiceLine[] = firstProd
@@ -498,9 +667,41 @@ export function SalesView({
       setErrorMsg('Please select a party / customer first.');
       return;
     }
+    const custMeta = customerLockMetaMap.get(customer.id) || {
+      areas: [],
+      cities: [],
+      allTokensNorm: [],
+      primaryArea: '',
+      primaryCity: '',
+    };
+    const custLockCheck = doesCustomerMatchLocks(customer, custMeta, invoiceLocks);
+    if (!custLockCheck.allowed) {
+      setErrorMsg(`BLOCKED BY INVOICE LOCK — ${custLockCheck.reasons.join(' ')}`);
+      return;
+    }
     if (!salesmanName.trim()) {
       setErrorMsg('Salesman selection is mandatory! Please select a Salesman before saving or proceeding with any invoice.');
       return;
+    }
+    if (isSalesmanLocked) {
+      const lockedSm = (invoiceLocks.salesmanName || '').trim().toLowerCase();
+      if (
+        (invoiceLocks.salesmanId && selectedSalesmanObj?.id !== invoiceLocks.salesmanId && (!lockedSm || salesmanName.trim().toLowerCase() !== lockedSm)) ||
+        (!invoiceLocks.salesmanId && lockedSm && salesmanName.trim().toLowerCase() !== lockedSm)
+      ) {
+        setErrorMsg(`BLOCKED BY SALESMAN LOCK — Only "${invoiceLocks.salesmanName || invoiceLocks.salesmanId}" is allowed.`);
+        return;
+      }
+    }
+    if (isBookerLocked) {
+      const lockedBk = (invoiceLocks.bookerName || '').trim().toLowerCase();
+      if (
+        (invoiceLocks.bookerId && selectedBookerObj?.id !== invoiceLocks.bookerId && (!lockedBk || bookerName.trim().toLowerCase() !== lockedBk)) ||
+        (!invoiceLocks.bookerId && lockedBk && bookerName.trim().toLowerCase() !== lockedBk)
+      ) {
+        setErrorMsg(`BLOCKED BY BOOKER LOCK — Only "${invoiceLocks.bookerName || invoiceLocks.bookerId}" is allowed.`);
+        return;
+      }
     }
     const chosenSettlement =
       draftAccountOn === 'fake'
@@ -534,10 +735,28 @@ export function SalesView({
       return;
     }
 
+    const effectiveRefDate = issueDate || new Date().toISOString().slice(0, 10);
     for (const li of lineItems) {
       const prod = products.find((p) => p.id === li.productId);
+      if (prod) {
+        const prodLockCheck = doesProductMatchLocks(productLockMetaMap.get(prod.id), invoiceLocks);
+        if (!prodLockCheck.allowed) {
+          setErrorMsg(`BLOCKED BY INVOICE LOCK — ${prod.name}: ${prodLockCheck.reasons.join(' ')}`);
+          return;
+        }
+      }
       const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
       const batchNoToCheck = locked?.batchNo || li.batchNo;
+      const expiryToCheck = locked?.isLocked ? locked.expiryDate : li.expiryDate;
+      if ((invoiceLocks.minExpiryDays || 0) > 0) {
+        const expCheck = isBatchAllowedByExpiryLock(expiryToCheck, effectiveRefDate, invoiceLocks.minExpiryDays);
+        if (!expCheck.allowed) {
+          setErrorMsg(
+            `BLOCKED BY SHORT EXPIRY LOCK — ${prod?.name || 'Item'}${batchNoToCheck ? ` (${batchNoToCheck})` : ''}: ${expCheck.reason}`
+          );
+          return;
+        }
+      }
       const recalled = findActiveBatchRecall(prod?.sku, batchNoToCheck, batchRecalls);
       if (recalled) {
         setErrorMsg(
@@ -943,6 +1162,26 @@ export function SalesView({
         )}
       </div>
 
+      {/* Invoice Locks Bar (Area / City / Salesman / Booker / Company / Group / Short Expiry) */}
+      {tab === 'invoices' && (
+        <InvoiceLocksBar
+          locks={invoiceLocks}
+          areaOptions={areaOptions}
+          cityOptions={cityOptions}
+          companyOptions={companyOptions}
+          groupOptions={groupOptions}
+          salesmen={salesmen}
+          salesmanOptions={salesmanOptions}
+          matchingCustomerCount={lockedCustomers.length}
+          totalCustomerCount={customers.length}
+          matchingProductCount={lockedProducts.length}
+          totalProductCount={products.length}
+          onUpdateLock={handleUpdateInvoiceLock}
+          onUnlockField={handleUnlockInvoiceField}
+          onUnlockAll={handleUnlockAllInvoices}
+        />
+      )}
+
       {errorMsg && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
           {errorMsg}
@@ -1280,6 +1519,24 @@ export function SalesView({
             </div>
 
             <form onSubmit={handleCreateInvoice} className="mt-5 space-y-4">
+              <InvoiceLocksBar
+                compact
+                locks={invoiceLocks}
+                areaOptions={areaOptions}
+                cityOptions={cityOptions}
+                companyOptions={companyOptions}
+                groupOptions={groupOptions}
+                salesmen={salesmen}
+                salesmanOptions={salesmanOptions}
+                matchingCustomerCount={lockedCustomers.length}
+                totalCustomerCount={customers.length}
+                matchingProductCount={lockedProducts.length}
+                totalProductCount={products.length}
+                onUpdateLock={handleUpdateInvoiceLock}
+                onUnlockField={handleUnlockInvoiceField}
+                onUnlockAll={handleUnlockAllInvoices}
+              />
+
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-800 mb-1">
@@ -1325,13 +1582,41 @@ export function SalesView({
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
-                    {customers.map((c) => (
+                    {lockedCustomers.length === 0 && (
+                      <option value="">-- No customers match active Area/City Lock --</option>
+                    )}
+                    {selectedCustomerId &&
+                      !lockedCustomers.some((c) => c.id === selectedCustomerId) &&
+                      customers.find((c) => c.id === selectedCustomerId) && (
+                        <option value={selectedCustomerId}>
+                          [LOCKED OUT] {customers.find((c) => c.id === selectedCustomerId)?.company}
+                        </option>
+                      )}
+                    {lockedCustomers.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.custCode ? `${c.custCode}-` : ''}
                         {c.company} ({c.custType || 'Pharmacy'})
                       </option>
                     ))}
                   </select>
+                  {(() => {
+                    const selCust = customers.find((c) => c.id === selectedCustomerId);
+                    if (!selCust) return null;
+                    const cMeta = customerLockMetaMap.get(selCust.id) || {
+                      areas: [],
+                      cities: [],
+                      allTokensNorm: [],
+                      primaryArea: '',
+                      primaryCity: '',
+                    };
+                    const lockRes = doesCustomerMatchLocks(selCust, cMeta, invoiceLocks);
+                    if (lockRes.allowed) return null;
+                    return (
+                      <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-rose-50 border-rose-300 text-rose-800">
+                        LOCKED OUT: {lockRes.reasons.join(' ')}
+                      </div>
+                    );
+                  })()}
                   {(() => {
                     const selCust = customers.find((c) => c.id === selectedCustomerId);
                     if (!selCust) return null;
@@ -1439,15 +1724,25 @@ export function SalesView({
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Booker</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
+                    Booker
+                    {isBookerLocked && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-800">
+                        <Lock className="w-2.5 h-2.5" /> Locked
+                      </span>
+                    )}
+                  </label>
                   {salesmen.length > 0 ? (
                     <SalesmanSelect
                       salesmen={salesmen}
                       valueId={selectedBookerObj?.id}
+                      fallbackName={bookerName}
+                      disabled={isBookerLocked}
                       roleFilter="Booker"
-                      allowClear
+                      allowClear={!isBookerLocked}
                       placeholder="Optional (Booker)"
                       onChange={(s) => {
+                        if (isBookerLocked) return;
                         setSelectedBookerObj(s);
                         setBookerName(s ? s.name : '');
                       }}
@@ -1455,8 +1750,9 @@ export function SalesView({
                   ) : (
                     <select
                       value={bookerName}
+                      disabled={isBookerLocked}
                       onChange={(e) => setBookerName(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-amber-50 disabled:text-amber-900"
                     >
                       <option value="">-- Optional --</option>
                       {salesmanOptions.map((rep) => (
@@ -1468,17 +1764,25 @@ export function SalesView({
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  <label className="block text-xs font-semibold text-slate-800 mb-1 flex items-center gap-1">
                     Saleman <span className="text-red-600">*</span>
+                    {isSalesmanLocked && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-800">
+                        <Lock className="w-2.5 h-2.5" /> Locked
+                      </span>
+                    )}
                   </label>
                   {salesmen.length > 0 ? (
                     <SalesmanSelect
                       salesmen={salesmen}
                       valueId={selectedSalesmanObj?.id}
+                      fallbackName={salesmanName}
+                      disabled={isSalesmanLocked}
                       roleFilter="Salesman"
                       required
                       placeholder="Select SM Code - Name..."
                       onChange={(s) => {
+                        if (isSalesmanLocked) return;
                         setSelectedSalesmanObj(s);
                         setSalesmanName(s ? s.name : '');
                         if (errorMsg) setErrorMsg(null);
@@ -1488,11 +1792,12 @@ export function SalesView({
                     <select
                       required
                       value={salesmanName}
+                      disabled={isSalesmanLocked}
                       onChange={(e) => {
                         setSalesmanName(e.target.value);
                         if (errorMsg) setErrorMsg(null);
                       }}
-                      className={`w-full px-3 py-2 text-sm border rounded-lg bg-white ${
+                      className={`w-full px-3 py-2 text-sm border rounded-lg bg-white disabled:bg-amber-50 disabled:text-amber-900 ${
                         salesmanName.trim() ? 'border-slate-300' : 'border-amber-400 bg-amber-50/40'
                       }`}
                     >
@@ -1552,8 +1857,9 @@ export function SalesView({
                   </span>
                   <button
                     type="button"
+                    disabled={lockedProducts.length === 0}
                     onClick={() => {
-                      const p = products[0];
+                      const p = lockedProducts.find((x) => x.status === 'active') || lockedProducts[0];
                       if (p) {
                         const locked = resolveFefoLockedBatch(p, issueDate);
                         const nextLines: DraftInvoiceLine[] = [
@@ -1576,7 +1882,7 @@ export function SalesView({
                         setLineItems(applyOffersToDraftLines(nextLines, selectedCustomerId, issueDate));
                       }
                     }}
-                    className="text-xs font-medium text-blue-700 hover:text-blue-800"
+                    className="text-xs font-medium text-blue-700 hover:text-blue-800 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     + Add Line Item
                   </button>
@@ -1643,42 +1949,71 @@ export function SalesView({
                         }}
                         className="col-span-3 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                       >
-                        {products.map((p) => (
+                        {lockedProducts.length === 0 && (
+                          <option value="">-- No items match active Company/Group Lock --</option>
+                        )}
+                        {lineProd && !lockedProducts.some((p) => p.id === lineProd.id) && (
+                          <option value={lineProd.id}>
+                            [LOCKED OUT] {lineProd.name} ({lineProd.sku})
+                          </option>
+                        )}
+                        {lockedProducts.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name} ({p.sku})
                           </option>
                         ))}
                       </select>
-                      {batchInfo.options.length > 1 ? (
-                        <select
-                          value={batchInfo.batchNo}
-                          onChange={(e) => {
-                            const chosen = batchInfo.options.find((o) => o.batchNo === e.target.value);
-                            if (!chosen) return;
-                            const copy = [...lineItems];
-                            copy[idx] = {
-                              ...copy[idx],
-                              batchNo: chosen.batchNo,
-                              expiryDate: chosen.expiryDate,
-                              batchExp: chosen.batchExp,
-                              batchLocked: true,
-                              priceLocked: chosen.tp > 0 || chosen.mrp > 0,
-                              mrp: chosen.mrp,
-                              unitPrice: chosen.tp,
-                              offerManualOverride: false,
-                            };
-                            setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
-                          }}
-                          title="Locked to Purchase batches — select batch to load its fixed Expiry, MRP & TP"
-                          className="col-span-2 px-2 py-1.5 text-xs font-mono border border-emerald-300 bg-emerald-50/40 text-slate-900 rounded-lg"
-                        >
-                          {batchInfo.options.map((o) => (
-                            <option key={`${o.batchNo}-${o.expiryDate}-${o.tp}`} value={o.batchNo}>
-                              {o.batchExp} · TP {o.tp.toFixed(2)} ({o.closingUnits})
-                            </option>
-                          ))}
-                        </select>
-                      ) : batchInfo.isLocked ? (
+                      {(() => {
+                        const expiryRefDate = issueDate || new Date().toISOString().slice(0, 10);
+                        const filteredOptions = (invoiceLocks.minExpiryDays || 0) > 0
+                          ? batchInfo.options.filter((o) =>
+                              isBatchAllowedByExpiryLock(o.expiryDate, expiryRefDate, invoiceLocks.minExpiryDays).allowed
+                            )
+                          : batchInfo.options;
+                        const hasSelectedInFiltered = filteredOptions.some((o) => o.batchNo === batchInfo.batchNo);
+                        if (batchInfo.options.length > 1) {
+                          return (
+                            <select
+                              value={batchInfo.batchNo}
+                              onChange={(e) => {
+                                const chosen = batchInfo.options.find((o) => o.batchNo === e.target.value);
+                                if (!chosen) return;
+                                const copy = [...lineItems];
+                                copy[idx] = {
+                                  ...copy[idx],
+                                  batchNo: chosen.batchNo,
+                                  expiryDate: chosen.expiryDate,
+                                  batchExp: chosen.batchExp,
+                                  batchLocked: true,
+                                  priceLocked: chosen.tp > 0 || chosen.mrp > 0,
+                                  mrp: chosen.mrp,
+                                  unitPrice: chosen.tp,
+                                  offerManualOverride: false,
+                                };
+                                setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
+                              }}
+                              title="Locked to Purchase batches — select batch to load its fixed Expiry, MRP & TP"
+                              className="col-span-2 px-2 py-1.5 text-xs font-mono border border-emerald-300 bg-emerald-50/40 text-slate-900 rounded-lg"
+                            >
+                              {!hasSelectedInFiltered && batchInfo.batchNo && (
+                                <option value={batchInfo.batchNo}>
+                                  [SHORT EXP] {batchInfo.batchExp}
+                                </option>
+                              )}
+                              {filteredOptions.length === 0 && !batchInfo.batchNo && (
+                                <option value="">No batch &gt; {invoiceLocks.minExpiryDays}d</option>
+                              )}
+                              {filteredOptions.map((o) => (
+                                <option key={`${o.batchNo}-${o.expiryDate}-${o.tp}`} value={o.batchNo}>
+                                  {o.batchExp} · TP {o.tp.toFixed(2)} ({o.closingUnits})
+                                </option>
+                              ))}
+                            </select>
+                          );
+                        }
+                        return null;
+                      })()}
+                      {batchInfo.options.length <= 1 && (batchInfo.isLocked ? (
                         <div className="col-span-2 relative" title="Fixed from Purchase — Batch & Expiry cannot be edited">
                           <input
                             type="text"
@@ -1702,7 +2037,7 @@ export function SalesView({
                           title="No received Purchase batch found for this item yet"
                           className="col-span-2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                         />
-                      )}
+                      ))}
                       {batchInfo.isPriceLocked ? (
                         <div className="col-span-1 relative" title="Fixed MRP for this batch — cannot be edited in Invoice">
                           <input
@@ -1840,8 +2175,30 @@ export function SalesView({
                         stockBatches,
                         damagedStock
                       );
+                      const prodLockCheck = lineProd
+                        ? doesProductMatchLocks(productLockMetaMap.get(lineProd.id), invoiceLocks)
+                        : { allowed: true, reasons: [] as string[] };
+                      const expLockCheck = (invoiceLocks.minExpiryDays || 0) > 0
+                        ? isBatchAllowedByExpiryLock(
+                            batchInfo.isLocked ? batchInfo.expiryDate : li.expiryDate,
+                            issueDate || new Date().toISOString().slice(0, 10),
+                            invoiceLocks.minExpiryDays
+                          )
+                        : { allowed: true, daysLeft: null, expiryIso: null };
                       return (
                         <>
+                          {!prodLockCheck.allowed && (
+                            <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-amber-600 text-white flex items-center justify-between gap-2">
+                              <span>LOCKED OUT — {prodLockCheck.reasons.join(' ')}</span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Remove / Switch</span>
+                            </div>
+                          )}
+                          {!expLockCheck.allowed && (
+                            <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-600 text-white flex items-center justify-between gap-2">
+                              <span>SHORT EXPIRY LOCK — {expLockCheck.reason}</span>
+                              <span className="font-mono text-[10px] uppercase shrink-0">Cannot Bill</span>
+                            </div>
+                          )}
                           {recalled && (
                             <div className="px-2.5 py-1.5 rounded text-[11px] font-bold bg-rose-600 text-white flex items-center justify-between gap-2">
                               <span>

@@ -2488,6 +2488,7 @@ function ErpWorkspace() {
               invoices={invoices}
               products={products}
               stockBatches={stockBatches}
+              itemRates={itemRates}
               salesReps={salesReps}
               salesmen={salesmen}
               salesOffers={salesOffers}
