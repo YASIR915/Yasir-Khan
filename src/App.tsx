@@ -103,6 +103,18 @@ import {
   isExpiryBannerSnoozedToday,
   snoozeExpiryBannerToday,
 } from './lib/expiryAlerts';
+import { PdcRegisterView } from './components/modules/PdcRegisterView';
+import { DeepAccountingView } from './components/modules/DeepAccountingView';
+import { HrPayrollSuiteView } from './components/modules/HrPayrollSuiteView';
+import { FleetComplianceView } from './components/modules/FleetComplianceView';
+import { FollowUpClaimsSlaView } from './components/modules/FollowUpClaimsSlaView';
+import { SmartAnalyticsView } from './components/modules/SmartAnalyticsView';
+import {
+  fetchExtensionsFromServer,
+  loadExtensionsLocal,
+  persistExtensionsState,
+} from './lib/erpExtensionsStore';
+import type { ErpExtensionsState } from './types/extensions';
 import { fetchSalesmen } from './lib/salesmanService';
 import { fetchClaims, fetchClaimSettlements } from './lib/claimsService';
 import { fetchSalesOffers } from './lib/salesOffersService';
@@ -280,6 +292,12 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   salesman_new: 'New Salesman (Auto SM Code)',
   salesman_list: 'Salesman Master List',
   salesman_reports: 'Salesman Reports & Migration',
+  pdc_register: 'PDC (Post-Dated Cheques) Register',
+  deep_accounting: 'Deep Accounting, Assets, Partners & Budgets',
+  hr_payroll_suite: 'HR, Loans, Leave/OT & Commission Engine',
+  fleet_compliance: 'Fleet Fuel, Certificates & Narcotics Register',
+  followup_claims_sla: 'Payment Follow-Ups & Company Claim SLA',
+  smart_analytics: 'Smart Analytics & Custom Report Builder',
 };
 
 function ErpWorkspace() {
@@ -341,7 +359,26 @@ function ErpWorkspace() {
   const [ccvInvoiceLocks, setCcvInvoiceLocks] = useState<CCVInvoiceLock[]>([]);
   const [ccvNotifications, setCcvNotifications] = useState<CCVNotification[]>([]);
   const [salesmen, setSalesmen] = useState<SalesmanDocument[]>([]);
+  const [extensionsState, setExtensionsState] = useState<ErpExtensionsState>(() => loadExtensionsLocal());
   const [actionBanner, setActionBanner] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
+
+  const handleUpdateExtensions = useCallback(async (next: ErpExtensionsState) => {
+    setExtensionsState(next);
+    await persistExtensionsState(next);
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || effectiveRole === 'employee') return;
+    let active = true;
+    void fetchExtensionsFromServer().then((remote) => {
+      if (active && remote) {
+        setExtensionsState(remote);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [authReady, effectiveRole, authMode]);
   const [invoiceItemsById, setInvoiceItemsById] = useState<Record<string, InvoiceItem[]>>({});
   const alertedCcvNotifIdsRef = useRef<Set<string>>(new Set());
   const todayIsoKey = useMemo(() => new Date().toISOString().slice(0, 10), []);
@@ -568,6 +605,12 @@ function ErpWorkspace() {
         applyDatasetState(patched);
         recordSyncTimestamp(res.lastSyncedAt || new Date().toISOString());
         void saveOfflineDatasetCache(profile.uid, patched);
+        if (!res.lastSyncedAt) {
+          setActionBanner({
+            tone: 'error',
+            message: 'Server workspace data abhi sync nahi hua. Admin account se ek dafa online login karke sync karein.',
+          });
+        }
       } catch (error) {
         if (isLikelyOfflineError(error)) {
           const [cached, queue] = await Promise.all([
@@ -584,6 +627,13 @@ function ErpWorkspace() {
             );
             applyDatasetState(patched);
           }
+        } else {
+          const msg = error instanceof Error ? error.message : 'Unable to load workspace data from server.';
+          console.error('Staff workspace load failed:', error);
+          setActionBanner({
+            tone: 'error',
+            message: `Data load error (${msg}). Agar session expire ho gaya hai to sign out karke dubara sign in karein.`,
+          });
         }
       } finally {
         setLoadingData(false);
@@ -603,6 +653,31 @@ function ErpWorkspace() {
       const canReadRates = rbac.canViewProfit(profile.role);
       const isAdminUser = profile.role === 'admin';
       const isRestrictedMR = profile.role === 'employee';
+      const failedCollections: string[] = [];
+      let offlineErrorsCount = 0;
+      let attemptedQueries = 0;
+
+      const safeFetch = async <T,>(label: string, run: () => Promise<T>, fallback: T): Promise<T> => {
+        attemptedQueries += 1;
+        try {
+          return await run();
+        } catch (err) {
+          if (isLikelyOfflineError(err)) {
+            offlineErrorsCount += 1;
+          }
+          let shortMsg = err instanceof Error ? err.message : String(err);
+          try {
+            const parsed = JSON.parse(shortMsg) as { error?: string };
+            if (parsed && typeof parsed.error === 'string') shortMsg = parsed.error;
+          } catch {
+            // keep raw error message
+          }
+          console.error(`Failed loading ${label}:`, err);
+          failedCollections.push(`${label} (${shortMsg})`);
+          return fallback;
+        }
+      };
+
       const [
         cfg,
         custList,
@@ -638,32 +713,54 @@ function ErpWorkspace() {
         complianceLogList,
         batchRecallList,
         damagedStockList,
-      ] = await Promise.all([
-        fetchOrgSettings(),
-        fetchCustomers(),
-        isRestrictedMR ? Promise.resolve([] as Vendor[]) : fetchVendors(),
-        isRestrictedMR ? Promise.resolve([] as Product[]) : fetchProducts(),
-        isAdminUser ? fetchInvoices() : Promise.resolve([] as Invoice[]),
-        isRestrictedMR ? Promise.resolve([] as PurchaseOrder[]) : fetchPurchaseOrders(),
-        isRestrictedMR ? Promise.resolve([] as Expense[]) : fetchExpenses(currentActor),
-        fetchDistributionSales(),
-        isRestrictedMR ? Promise.resolve([] as StockBatch[]) : fetchStockBatches(),
-        isRestrictedMR ? Promise.resolve([] as CustomerTarget[]) : fetchCustomerTargets(),
-        canReadRates ? fetchItemNetRates() : Promise.resolve([] as ItemNetRate[]),
-        isRestrictedMR ? Promise.resolve([] as Investment[]) : fetchInvestments(),
-        isRestrictedMR ? Promise.resolve([] as CashBookEntry[]) : fetchCashBookEntries(),
-        fetchSalesReps(),
-        fetchSalesRepTargets(),
-        fetchBookerOrders(),
-        fetchAttendanceLogsForActor(currentActor),
-        fetchRepLocationsForActor(currentActor),
-        isRestrictedMR ? Promise.resolve([] as RecoveryVoucher[]) : fetchRecoveryVouchers(),
-        isRestrictedMR ? Promise.resolve([] as PartyLedgerNote[]) : fetchPartyLedgerNotes(),
-        isRestrictedMR ? Promise.resolve([] as MRSalarySlip[]) : fetchSalarySlips(),
-        isRestrictedMR ? Promise.resolve([] as CCVDocument[]) : fetchCCVs(),
-        isRestrictedMR ? Promise.resolve([] as CCVInvoiceLock[]) : fetchCCVInvoiceLocks(),
-        isRestrictedMR ? Promise.resolve([] as CCVNotification[]) : fetchCCVNotifications(),
-        isRestrictedMR ? Promise.resolve([] as SalesmanDocument[]) : fetchSalesmen(),
+            ] = await Promise.all([
+        safeFetch('settings', () => fetchOrgSettings(), DEFAULT_SETTINGS),
+        safeFetch('customers', () => fetchCustomers(), [] as Customer[]),
+        isRestrictedMR ? Promise.resolve([] as Vendor[]) : safeFetch('vendors', () => fetchVendors(), [] as Vendor[]),
+        isRestrictedMR ? Promise.resolve([] as Product[]) : safeFetch('products', () => fetchProducts(), [] as Product[]),
+        isAdminUser ? safeFetch('invoices', () => fetchInvoices(), [] as Invoice[]) : Promise.resolve([] as Invoice[]),
+        isRestrictedMR
+          ? Promise.resolve([] as PurchaseOrder[])
+          : safeFetch('purchaseOrders', () => fetchPurchaseOrders(), [] as PurchaseOrder[]),
+        isRestrictedMR
+          ? Promise.resolve([] as Expense[])
+          : safeFetch('expenses', () => fetchExpenses(currentActor), [] as Expense[]),
+        safeFetch('distributionSales', () => fetchDistributionSales(), [] as DistributionSale[]),
+        isRestrictedMR
+          ? Promise.resolve([] as StockBatch[])
+          : safeFetch('stockBatches', () => fetchStockBatches(), [] as StockBatch[]),
+        isRestrictedMR
+          ? Promise.resolve([] as CustomerTarget[])
+          : safeFetch('customerTargets', () => fetchCustomerTargets(), [] as CustomerTarget[]),
+        canReadRates ? safeFetch('itemRates', () => fetchItemNetRates(), [] as ItemNetRate[]) : Promise.resolve([] as ItemNetRate[]),
+        isRestrictedMR
+          ? Promise.resolve([] as Investment[])
+          : safeFetch('investments', () => fetchInvestments(), [] as Investment[]),
+        isRestrictedMR
+          ? Promise.resolve([] as CashBookEntry[])
+          : safeFetch('cashBook', () => fetchCashBookEntries(), [] as CashBookEntry[]),
+        safeFetch('salesReps', () => fetchSalesReps(), [] as SalesRep[]),
+        safeFetch('salesRepTargets', () => fetchSalesRepTargets(), [] as SalesRepTarget[]),
+        safeFetch('bookerOrders', () => fetchBookerOrders(), [] as BookerOrder[]),
+        safeFetch('attendanceLogs', () => fetchAttendanceLogsForActor(currentActor), [] as AttendanceLog[]),
+        safeFetch('repLocations', () => fetchRepLocationsForActor(currentActor), [] as RepLocationPing[]),
+        isRestrictedMR
+          ? Promise.resolve([] as RecoveryVoucher[])
+          : safeFetch('recoveryVouchers', () => fetchRecoveryVouchers(), [] as RecoveryVoucher[]),
+        isRestrictedMR
+          ? Promise.resolve([] as PartyLedgerNote[])
+          : safeFetch('partyLedgerNotes', () => fetchPartyLedgerNotes(), [] as PartyLedgerNote[]),
+        isRestrictedMR
+          ? Promise.resolve([] as MRSalarySlip[])
+          : safeFetch('salarySlips', () => fetchSalarySlips(), [] as MRSalarySlip[]),
+        isRestrictedMR ? Promise.resolve([] as CCVDocument[]) : safeFetch('ccvs', () => fetchCCVs(), [] as CCVDocument[]),
+        isRestrictedMR
+          ? Promise.resolve([] as CCVInvoiceLock[])
+          : safeFetch('ccvInvoiceLocks', () => fetchCCVInvoiceLocks(), [] as CCVInvoiceLock[]),
+        isRestrictedMR
+          ? Promise.resolve([] as CCVNotification[])
+          : safeFetch('ccvNotifications', () => fetchCCVNotifications(), [] as CCVNotification[]),
+        isRestrictedMR ? Promise.resolve([] as SalesmanDocument[]) : safeFetch('salesmen', () => fetchSalesmen(), [] as SalesmanDocument[]),
         isRestrictedMR ? Promise.resolve([] as BankAccount[]) : fetchBanks().catch(() => [] as BankAccount[]),
         isRestrictedMR ? Promise.resolve([] as CustomerClaim[]) : fetchClaims().catch(() => [] as CustomerClaim[]),
         isRestrictedMR ? Promise.resolve([] as ClaimSettlement[]) : fetchClaimSettlements().catch(() => [] as ClaimSettlement[]),
@@ -674,6 +771,25 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as BatchRecall[]) : fetchBatchRecalls().catch(() => [] as BatchRecall[]),
         isRestrictedMR ? Promise.resolve([] as DamagedStockEntry[]) : fetchDamagedStock().catch(() => [] as DamagedStockEntry[]),
       ]);
+
+      if (attemptedQueries > 0 && offlineErrorsCount === attemptedQueries) {
+        const [cached, queue] = await Promise.all([
+          loadOfflineDatasetCache(profile.uid),
+          getOfflineQueue(),
+        ]);
+        const baseDataset = cached?.dataset || latestBackupDatasetRef.current;
+        if (baseDataset) {
+          const patched = applyOutboxOverlayToDataset(
+            baseDataset,
+            queue,
+            profile.uid,
+            profile.displayName || 'Offline Staff'
+          );
+          applyDatasetState(patched);
+        }
+        return;
+      }
+
       setPharmaReturns(pharmaReturnList);
       if (!isRestrictedMR) {
         setBanks(bankList);
@@ -724,10 +840,20 @@ function ErpWorkspace() {
           : fullDataset;
       applyDatasetState(syncedDataset);
       recordSyncTimestamp(new Date().toISOString());
-      void saveOfflineDatasetCache(profile.uid, syncedDataset);
-      if (profile.role === 'admin' || profile.role === 'manager') {
-        if (typeof navigator === 'undefined' || navigator.onLine) {
-          void syncErpWorkspaceToServer(syncedDataset).catch(() => false);
+
+      if (failedCollections.length > 0) {
+        const preview = failedCollections.slice(0, 3).join('; ');
+        const extra = failedCollections.length > 3 ? ` (+${failedCollections.length - 3} more)` : '';
+        setActionBanner({
+          tone: 'error',
+          message: `Kuch data load nahi ho saka: ${preview}${extra}`,
+        });
+      } else {
+        void saveOfflineDatasetCache(profile.uid, syncedDataset);
+        if (profile.role === 'admin' || profile.role === 'manager') {
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            void syncErpWorkspaceToServer(syncedDataset).catch(() => false);
+          }
         }
       }
     } catch (error) {
@@ -747,7 +873,11 @@ function ErpWorkspace() {
           applyDatasetState(patched);
         }
       } else {
-        throw error;
+        console.error('Workspace load failed:', error);
+        setActionBanner({
+          tone: 'error',
+          message: `Data load error: ${error instanceof Error ? error.message : 'Unable to fetch Firestore data.'}`,
+        });
       }
     } finally {
       setLoadingData(false);
@@ -2399,6 +2529,69 @@ function ErpWorkspace() {
               ccvs={ccvs}
               notifications={ccvNotifications}
               onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'pdc_register' && canAccessModule(effectiveRole, 'pdc_register', customModules) && (
+            <PdcRegisterView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              companyName={companyDisplayName}
+            />
+          )}
+
+          {activeModule === 'deep_accounting' && canAccessModule(effectiveRole, 'deep_accounting', customModules) && (
+            <DeepAccountingView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              expenses={expenses}
+              actorName={actor.displayName}
+            />
+          )}
+
+          {activeModule === 'hr_payroll_suite' && canAccessModule(effectiveRole, 'hr_payroll_suite', customModules) && (
+            <HrPayrollSuiteView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              salesReps={salesReps}
+              distributionSales={distributionSales}
+              recoveryVouchers={recoveryVouchers}
+              principalCompanies={effectiveCompanies}
+            />
+          )}
+
+          {activeModule === 'fleet_compliance' && canAccessModule(effectiveRole, 'fleet_compliance', customModules) && (
+            <FleetComplianceView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              principalCompanies={effectiveCompanies}
+              companyName={companyDisplayName}
+            />
+          )}
+
+          {activeModule === 'followup_claims_sla' && canAccessModule(effectiveRole, 'followup_claims_sla', customModules) && (
+            <FollowUpClaimsSlaView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              claims={claims}
+              companyName={companyDisplayName}
+            />
+          )}
+
+          {activeModule === 'smart_analytics' && canAccessModule(effectiveRole, 'smart_analytics', customModules) && (
+            <SmartAnalyticsView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              distributionSales={distributionSales}
+              stockBatches={stockBatches}
+              products={products}
+              customers={customers}
+              invoices={effectiveRole === 'admin' ? invoices : []}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              expenses={expenses}
+              claims={claims}
+              principalCompanies={effectiveCompanies}
+              companyName={companyDisplayName}
             />
           )}
 

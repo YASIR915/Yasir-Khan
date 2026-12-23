@@ -39,8 +39,15 @@ window.addEventListener('vite:preloadError', (event) => {
   }
 });
 
+const isNativeCapacitorApp =
+  typeof window !== 'undefined' &&
+  Boolean(
+    (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
+
 // Register PWA Service Worker with safe prompt-based update control (never interrupts data entry)
-if ('serviceWorker' in navigator) {
+// Skipped inside native Capacitor APK WebViews where assets are already bundled locally.
+if ('serviceWorker' in navigator && !isNativeCapacitorApp) {
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {

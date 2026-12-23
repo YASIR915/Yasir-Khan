@@ -30,6 +30,7 @@ export function LoginScreen() {
     signInWithUsername,
     signInAdminOffline,
     retryProvisioning,
+    logout,
     signingIn,
     authError,
   } = useAuth();
@@ -127,6 +128,61 @@ export function LoginScreen() {
           </div>
         )}
 
+        {authError && (
+          <div className="max-w-4xl w-full mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-col gap-2 text-xs text-red-800">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span className="break-words">{authError}</span>
+            </div>
+            {firebaseUser && (
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={logout}
+                  disabled={signingIn}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-red-200 text-red-800 font-medium rounded-md disabled:opacity-60"
+                >
+                  Sign Out
+                </button>
+                <button
+                  type="button"
+                  onClick={retryProvisioning}
+                  disabled={signingIn}
+                  className="px-3 py-1.5 bg-red-700 hover:bg-red-800 text-white font-medium rounded-md disabled:opacity-60"
+                >
+                  {signingIn ? 'Retrying...' : 'Retry Profile Setup'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!authError && firebaseUser && (
+          <div className="max-w-4xl w-full mb-5 p-3.5 rounded-xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
+            <span className="break-words">
+              Signed in with Google as <strong>{firebaseUser.email || firebaseUser.uid}</strong>. Completing profile setup...
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={logout}
+                disabled={signingIn}
+                className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-blue-200 text-blue-900 font-medium rounded-md disabled:opacity-60"
+              >
+                Sign Out
+              </button>
+              <button
+                type="button"
+                onClick={retryProvisioning}
+                disabled={signingIn}
+                className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white font-medium rounded-md disabled:opacity-60"
+              >
+                {signingIn ? 'Retrying...' : 'Retry Profile Setup'}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Primary Staff Username & Password Login (Online + Offline) */}
           <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-7 sm:p-8 flex flex-col justify-between">
@@ -144,27 +200,6 @@ export function LoginScreen() {
                   </p>
                 </div>
               </div>
-
-              {authError && (
-                <div className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 flex flex-col gap-2 text-xs text-red-800">
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                    <span className="break-words">{authError}</span>
-                  </div>
-                  {firebaseUser && (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={retryProvisioning}
-                        disabled={signingIn}
-                        className="px-3 py-1.5 bg-red-700 hover:bg-red-800 text-white font-medium rounded-md disabled:opacity-60"
-                      >
-                        {signingIn ? 'Retrying...' : 'Retry Profile Setup'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
 
               {offlineStaffUsernames.length > 0 && (
                 <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-slate-200">

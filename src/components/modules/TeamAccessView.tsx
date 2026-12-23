@@ -57,7 +57,7 @@ interface TeamAccessViewProps {
   onWorkspaceReset?: () => Promise<void>;
 }
 
-const SHARED_APP_URL = 'https://ais-pre-lrhfi55l62qcytszoz6vpb-1036318784812.asia-east1.run.app';
+const SHARED_APP_URL = 'https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app';
 const REPORT_ONLY_MODULES: ModuleId[] = ['dashboard', 'distribution', 'sales_drops', 'targets', 'mr_targets'];
 const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales'];
 const ASSIGNABLE_MODULES = ALL_MODULES_META.filter(
@@ -145,14 +145,21 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     try {
       const canListUsers = Boolean(auth.currentUser && (actor.role === 'admin' || actor.role === 'manager'));
       const canListInvites = Boolean(auth.currentUser && actor.role === 'admin');
+      let credsError: string | null = null;
       const [usersList, invitesList, credsList] = await Promise.all([
         canListUsers ? fetchTeamMembers() : Promise.resolve([] as UserProfile[]),
         canListInvites ? fetchRoleInvites() : Promise.resolve([] as RoleInvite[]),
-        fetchStaffCredentials().catch(() => [] as StaffCredentialView[]),
+        fetchStaffCredentials().catch((err) => {
+          credsError = err instanceof Error ? err.message : 'Unable to load staff username/password accounts.';
+          return [] as StaffCredentialView[];
+        }),
       ]);
       setMembers(usersList);
       setInvites(invitesList);
       setStaffCredentials(credsList);
+      if (credsError) {
+        setErrorMsg(credsError);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load team directory.');
     } finally {
@@ -216,6 +223,15 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
 
   const handleSaveCredential = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanUsername = credForm.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    if (cleanUsername.length < 3 || cleanUsername.length > 40) {
+      setErrorMsg('Username must have 3–40 letters, numbers, dots (.), underscores (_), or dashes (-).');
+      return;
+    }
+    if (!credForm.displayName.trim()) {
+      setErrorMsg('Full Display Name is required.');
+      return;
+    }
     if (!editingCred && credForm.password.length < 6) {
       setErrorMsg('Password must be at least 6 characters.');
       return;
@@ -230,12 +246,12 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     try {
       const savedCred = await saveStaffCredential({
         id: editingCred?.id,
-        username: credForm.username,
+        username: cleanUsername,
         password: credForm.password || undefined,
-        displayName: credForm.displayName,
+        displayName: credForm.displayName.trim(),
         role: credForm.role,
-        department: credForm.department,
-        jobTitle: credForm.jobTitle,
+        department: credForm.department.trim() || 'Operations',
+        jobTitle: credForm.jobTitle.trim() || (credForm.role === 'manager' ? 'Manager' : 'Field Staff'),
         repId: credForm.repId || undefined,
         allowedModules:
           credForm.role === 'employee'
@@ -248,31 +264,35 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
         status: credForm.status,
       });
       if (credForm.password) {
-        await saveOfflineStaffVerifier(
-          savedCred,
-          {
-            uid: savedCred.id,
-            displayName: savedCred.displayName,
-            role: savedCred.role,
-            department: savedCred.department,
-            jobTitle: savedCred.jobTitle,
-            status: savedCred.status,
-            allowedModules:
-              Array.isArray(savedCred.allowedModules) && savedCred.allowedModules.length > 0
-                ? savedCred.allowedModules
-                : undefined,
-            ccvPermissions:
-              Array.isArray(savedCred.ccvPermissions) && savedCred.ccvPermissions.length > 0
-                ? savedCred.ccvPermissions
-                : undefined,
-          },
-          credForm.password
-        );
-        void refreshOfflineVaultAccounts();
+        try {
+          await saveOfflineStaffVerifier(
+            savedCred,
+            {
+              uid: savedCred.id,
+              displayName: savedCred.displayName,
+              role: savedCred.role,
+              department: savedCred.department,
+              jobTitle: savedCred.jobTitle,
+              status: savedCred.status,
+              allowedModules:
+                Array.isArray(savedCred.allowedModules) && savedCred.allowedModules.length > 0
+                  ? savedCred.allowedModules
+                  : undefined,
+              ccvPermissions:
+                Array.isArray(savedCred.ccvPermissions) && savedCred.ccvPermissions.length > 0
+                  ? savedCred.ccvPermissions
+                  : undefined,
+            },
+            credForm.password
+          );
+          void refreshOfflineVaultAccounts();
+        } catch {
+          // Offline verifier cache is best-effort; server account is already saved
+        }
       }
       setShowCredModal(false);
       setSuccessMsg(
-        `${editingCred ? 'Updated' : 'Created'} login "${credForm.username.toLowerCase()}" (${ROLE_META[credForm.role].label}). Share the live app URL with them!`
+        `${editingCred ? 'Updated' : 'Created'} login "${savedCred.username}" (${ROLE_META[savedCred.role].label}). Share the published app URL with them!`
       );
       await loadData();
     } catch (err) {
@@ -1394,6 +1414,11 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
             </div>
 
             <form onSubmit={handleSaveCredential} className="mt-4 space-y-3">
+              {errorMsg && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                  {errorMsg}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Username</label>

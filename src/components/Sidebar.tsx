@@ -48,6 +48,11 @@ import {
   ThermometerSnowflake,
   Ban,
   PackageX,
+  CreditCard,
+  Fuel,
+  PhoneCall,
+  Sparkles,
+  Award,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -125,6 +130,12 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'pdc_tracker', label: 'PDC / Cheque Tracker', icon: Landmark, group: 'Operations' },
   { id: 'aging_profit', label: 'Aging & Route Profit', icon: Clock, group: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
+  { id: 'pdc_register', label: 'PDC Cheques Register', icon: CreditCard, group: 'Operations' },
+  { id: 'deep_accounting', label: 'Deep Accounting & Budgets', icon: BookOpen, group: 'Operations' },
+  { id: 'hr_payroll_suite', label: 'HR, Loans & Commissions', icon: Award, group: 'Operations' },
+  { id: 'fleet_compliance', label: 'Fleet, Certs & Narcotics', icon: Fuel, group: 'Operations' },
+  { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', icon: PhoneCall, group: 'Operations' },
+  { id: 'smart_analytics', label: 'Analytics & Report Builder', icon: Sparkles, group: 'Operations' },
   { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
   { id: 'compliance_log', label: 'Cold-Chain & Narcotics', icon: ThermometerSnowflake, group: 'Governance' },
   { id: 'batch_recall', label: 'Batch Recall & Quarantine', icon: Ban, group: 'Governance' },

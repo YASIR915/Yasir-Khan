@@ -22,6 +22,7 @@ import {
   validateCcvTransition,
 } from './src/lib/ccvEngine.ts';
 import { validateSalesmanSelection } from './src/lib/salesmanEngine.ts';
+import { getCustomDomainOrigins, isValidDomain, normalizeDomainInput } from './src/lib/domainUtils.ts';
 import type {
   CCVDocument,
   CCVInvoiceLock,
@@ -44,8 +45,24 @@ const BOOTSTRAP_ADMINS = new Set<string>([
   'alharramenterprises@gmail.com',
 ]);
 
-// Ephemeral random signing secret if ERP_SESSION_SECRET is not provided in environment
-const SESSION_SECRET = process.env.ERP_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+// Load or persist a random signing secret in .data/ when ERP_SESSION_SECRET is not provided in environment
+function resolveSessionSecret(): string {
+  if (process.env.ERP_SESSION_SECRET) return process.env.ERP_SESSION_SECRET;
+  const secretFile = path.join(DATA_DIR, 'session-secret');
+  try {
+    ensureDataDir();
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+const SESSION_SECRET = resolveSessionSecret();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 16; // 16 hours
 
 // Load Firebase projectId solely for verifyIdToken() (no IAM needed)
@@ -128,6 +145,7 @@ interface PersistedServerState {
     lastSyncedAt?: string;
     syncedBy?: string;
   };
+  extensions?: Record<string, unknown>;
   pendingMutations: PendingMutation[];
 }
 
@@ -158,6 +176,7 @@ function loadState(): PersistedServerState {
     return {
       credentials: Array.isArray(parsed.credentials) ? parsed.credentials : [],
       workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : {},
+      extensions: parsed.extensions && typeof parsed.extensions === 'object' ? parsed.extensions : undefined,
       pendingMutations: Array.isArray(parsed.pendingMutations) ? parsed.pendingMutations : [],
     };
   } catch {
@@ -242,40 +261,66 @@ interface AuthenticatedCaller {
   ccvPermissions?: string[];
 }
 
-async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> {
+type CallerFailureReason =
+  | 'missing_token'
+  | 'staff_inactive'
+  | 'no_admin_app'
+  | 'email_unverified'
+  | 'invalid_token';
+
+async function resolveCallerDetailed(
+  req: Request
+): Promise<{ caller: AuthenticatedCaller | null; reason?: CallerFailureReason; detail?: string }> {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) return null;
+  if (!authHeader.startsWith('Bearer ')) {
+    return { caller: null, reason: 'missing_token' };
+  }
   const token = authHeader.slice(7).trim();
-  if (!token) return null;
+  if (!token) {
+    return { caller: null, reason: 'missing_token' };
+  }
 
   // 1. Check server-issued staff session token first
   const staffPayload = verifySessionToken(token);
   if (staffPayload) {
     const state = loadState();
     const cred = state.credentials.find((c) => c.id === staffPayload.uid);
-    if (!cred || cred.status !== 'active') return null;
+    if (!cred || cred.status !== 'active') {
+      return { caller: null, reason: 'staff_inactive' };
+    }
     return {
-      kind: 'staff',
-      uid: cred.id,
-      username: cred.username,
-      displayName: cred.displayName,
-      role: cred.role,
-      department: cred.department,
-      jobTitle: cred.jobTitle,
-      repId: cred.repId,
-      allowedModules: cred.allowedModules,
-      ccvPermissions: cred.ccvPermissions,
+      caller: {
+        kind: 'staff',
+        uid: cred.id,
+        username: cred.username,
+        displayName: cred.displayName,
+        role: cred.role,
+        department: cred.department,
+        jobTitle: cred.jobTitle,
+        repId: cred.repId,
+        allowedModules: cred.allowedModules,
+        ccvPermissions: cred.ccvPermissions,
+      },
     };
   }
 
   // 2. Otherwise verify Firebase ID token (zero IAM needed)
-  if (adminApp) {
-    try {
-      const decoded = await getAuth(adminApp).verifyIdToken(token);
-      if (!decoded.email_verified) return null;
-      const emailLower = (decoded.email || '').toLowerCase();
-      const role: 'admin' | 'manager' | 'employee' = BOOTSTRAP_ADMINS.has(emailLower) ? 'admin' : 'manager';
-      return {
+  if (!adminApp) {
+    return { caller: null, reason: 'no_admin_app' };
+  }
+  const lowerToken = token.toLowerCase();
+  if (lowerToken === 'null' || lowerToken === 'undefined' || token.split('.').length !== 3) {
+    return { caller: null, reason: 'invalid_token', detail: 'Malformed bearer token.' };
+  }
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    if (!decoded.email_verified) {
+      return { caller: null, reason: 'email_unverified' };
+    }
+    const emailLower = (decoded.email || '').toLowerCase();
+    const role: 'admin' | 'manager' | 'employee' = BOOTSTRAP_ADMINS.has(emailLower) ? 'admin' : 'manager';
+    return {
+      caller: {
         kind: 'firebase',
         uid: decoded.uid,
         email: emailLower,
@@ -283,13 +328,61 @@ async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> 
         role,
         department: 'Executive',
         jobTitle: role === 'admin' ? 'Administrator' : 'Staff',
-      };
-    } catch {
-      return null;
-    }
+      },
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    const detail =
+      code === 'auth/id-token-expired'
+        ? 'Your Google Admin session expired. Refresh the page and sign in again.'
+        : 'Admin session verification failed. Please refresh the page and sign in again with Google.';
+    return { caller: null, reason: 'invalid_token', detail };
   }
+}
 
-  return null;
+async function resolveCaller(req: Request): Promise<AuthenticatedCaller | null> {
+  const result = await resolveCallerDetailed(req);
+  return result.caller;
+}
+
+function sendAdminAuthError(
+  res: Response,
+  authResult: { caller: AuthenticatedCaller | null; reason?: CallerFailureReason; detail?: string }
+): void {
+  if (!authResult.caller) {
+    if (authResult.reason === 'missing_token') {
+      res.status(401).json({
+        error: 'Online Admin session required. Please sign in online with your Google Admin account (not Offline PIN).',
+      });
+      return;
+    }
+    if (authResult.reason === 'invalid_token') {
+      res.status(401).json({
+        error:
+          authResult.detail ||
+          'Admin session verification failed. Please refresh the page and sign in again with Google.',
+      });
+      return;
+    }
+    if (authResult.reason === 'email_unverified') {
+      res.status(403).json({
+        error: 'Your Google account email is not verified. Verify your email and sign in again.',
+      });
+      return;
+    }
+    if (authResult.reason === 'no_admin_app') {
+      res.status(500).json({
+        error: 'Server Firebase verification is not configured (missing projectId in firebase-applet-config.json).',
+      });
+      return;
+    }
+    res.status(401).json({ error: 'Authentication required. Please sign in again as Admin.' });
+    return;
+  }
+  const who = authResult.caller.email || authResult.caller.username || authResult.caller.displayName;
+  res.status(403).json({
+    error: `Administrator access required. Signed in as ${who} (${authResult.caller.role}).`,
+  });
 }
 
 // Login brute-force throttle map: key -> timestamps[]
@@ -354,6 +447,38 @@ async function createServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '50mb' }));
 
+  // Allow native Capacitor APK WebViews to call /api/* on this server when VITE_API_BASE_URL is configured
+  const CAPACITOR_ALLOWED_ORIGINS = new Set<string>([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+  ]);
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = String(req.headers.origin || '');
+    if (origin) {
+      let allowed = CAPACITOR_ALLOWED_ORIGINS.has(origin);
+      if (!allowed) {
+        const state = loadState();
+        const savedDomain = (state.workspace.settings as { customDomain?: string } | undefined)?.customDomain;
+        if (savedDomain && getCustomDomainOrigins(savedDomain).includes(origin)) {
+          allowed = true;
+        }
+      }
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+        res.setHeader('Access-Control-Max-Age', '86400');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      }
+    }
+    next();
+  });
+
   // Public app build/version check for automatic client updates without manual reinstall
   app.get('/api/app-version', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -372,11 +497,13 @@ async function createServer() {
   // Public branding endpoint (strictly non-sensitive display names only)
   app.get('/api/branding', (_req: Request, res: Response) => {
     const state = loadState();
-    const s = (state.workspace.settings || {}) as { erpName?: string; companyName?: string };
+    const s = (state.workspace.settings || {}) as { erpName?: string; companyName?: string; customDomain?: string };
     const brand = resolveBrandIdentity(s);
+    const cleanDomain = normalizeDomainInput(s.customDomain);
     res.json({
       erpName: brand.softwareName,
       companyName: brand.companyName,
+      customDomain: isValidDomain(cleanDomain) ? cleanDomain : '',
       version: brand.version,
       revision: brand.revision,
       buildNumber: brand.buildNumber,
@@ -450,9 +577,9 @@ async function createServer() {
 
   // Admin: List staff username/password credentials (password hashes NEVER returned)
   app.get('/api/auth/credentials', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || caller.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
       return;
     }
     const state = loadState();
@@ -461,11 +588,12 @@ async function createServer() {
 
   // Admin: Create or update staff username & password account
   app.post('/api/auth/credentials', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || caller.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
       return;
     }
+    const caller = authResult.caller;
 
     const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') : '';
@@ -551,7 +679,14 @@ async function createServer() {
         updatedAt: nowIso,
       };
       state.credentials[idx] = updated;
-      saveState(state);
+      try {
+        saveState(state);
+      } catch (err) {
+        res.status(500).json({
+          error: `Failed to save staff account on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+        });
+        return;
+      }
       res.json({ credential: sanitizeCredential(updated) });
       return;
     }
@@ -580,15 +715,22 @@ async function createServer() {
       updatedAt: nowIso,
     };
     state.credentials.unshift(created);
-    saveState(state);
+    try {
+      saveState(state);
+    } catch (err) {
+      res.status(500).json({
+        error: `Failed to save staff account on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+      });
+      return;
+    }
     res.status(201).json({ credential: sanitizeCredential(created) });
   });
 
   // Admin: Delete a staff credential
   app.delete('/api/auth/credentials/:id', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || caller.role !== 'admin') {
-      res.status(403).json({ error: 'Administrator access required.' });
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
       return;
     }
     const targetId = req.params.id;
@@ -599,7 +741,14 @@ async function createServer() {
       res.status(404).json({ error: 'Staff credential not found.' });
       return;
     }
-    saveState(state);
+    try {
+      saveState(state);
+    } catch (err) {
+      res.status(500).json({
+        error: `Failed to delete staff account on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+      });
+      return;
+    }
     res.json({ deleted: true });
   });
 
@@ -1427,6 +1576,38 @@ async function createServer() {
     state.pendingMutations = state.pendingMutations.filter((m) => !ids.has(m.id));
     saveState(state);
     res.json({ remaining: state.pendingMutations.length });
+  });
+
+  // Manager / Admin: Operational suite extensions state (PDC, CoA/JV, Fixed Assets, Partners, HR, Fleet, Certs, Narcotics, Follow-ups, Report Templates)
+  app.get('/api/erp/extensions', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({ extensions: state.extensions || null });
+  });
+
+  app.post('/api/erp/extensions', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const ext = req.body?.extensions;
+    if (!ext || typeof ext !== 'object' || Array.isArray(ext)) {
+      res.status(400).json({ error: 'Invalid extensions payload.' });
+      return;
+    }
+    const state = loadState();
+    state.extensions = {
+      ...(ext as Record<string, unknown>),
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.uid,
+    };
+    saveState(state);
+    res.json({ saved: true, updatedAt: state.extensions.updatedAt });
   });
 
   const isProd = process.env.NODE_ENV === 'production';

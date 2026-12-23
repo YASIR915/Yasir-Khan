@@ -55,7 +55,13 @@ export type ModuleId =
   | 'aging_profit'
   | 'compliance_log'
   | 'batch_recall'
-  | 'damage_stock';
+  | 'damage_stock'
+  | 'pdc_register'
+  | 'deep_accounting'
+  | 'hr_payroll_suite'
+  | 'fleet_compliance'
+  | 'followup_claims_sla'
+  | 'smart_analytics';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -144,6 +150,12 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'inventory', label: 'Inventory & SKU Catalog', category: 'Operations' },
   { id: 'procurement', label: 'Procurement & Companies', category: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', category: 'Operations' },
+  { id: 'pdc_register', label: 'PDC Cheques Register', category: 'Operations' },
+  { id: 'deep_accounting', label: 'Deep Accounting & Budgets', category: 'Operations' },
+  { id: 'hr_payroll_suite', label: 'HR, Loans, Leave & Commissions', category: 'Operations' },
+  { id: 'fleet_compliance', label: 'Fleet, Certificates & Narcotics', category: 'Operations' },
+  { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', category: 'Operations' },
+  { id: 'smart_analytics', label: 'Smart Analytics & Report Builder', category: 'Reports' },
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m) & Server Save', category: 'Governance' },
@@ -517,6 +529,7 @@ export interface OrgSettings {
   shortcutBindings?: string[];
   ccvLabel?: CCVMenuLabel;
   periodLockDate?: string;
+  customDomain?: string;
   updatedBy: string;
   updatedAt?: unknown;
 }

@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Keyboard, RefreshCw, Save, WifiOff } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Globe,
+  Keyboard,
+  RefreshCw,
+  Save,
+  Trash2,
+  WifiOff,
+} from 'lucide-react';
 import { AuditLog, CCVMenuLabel, CurrencyCode, OrgSettings } from '../../types/erp';
 import { formatShortDate } from '../../lib/rbac';
 import { ActorContext, fetchAuditLogs, saveOrgSettings } from '../../lib/erpService';
+import { buildDomainOrigin, isValidDomain, normalizeDomainInput } from '../../lib/domainUtils';
 import { resolveBrandIdentity } from '../../lib/version';
 import { useAuth } from '../../context/AuthContext';
 import { PWAInstallButton } from '../PWAInstallButton';
@@ -145,11 +157,22 @@ export function OrgSettingsView({
     ccvLabel: (settings.ccvLabel || 'CCV') as CCVMenuLabel,
     periodLockDate: settings.periodLockDate || '',
   });
+  const [domainInput, setDomainInput] = useState(settings.customDomain || '');
   const [saving, setSaving] = useState(false);
+  const [savingDomain, setSavingDomain] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [domainNotice, setDomainNotice] = useState<string | null>(null);
+  const [domainError, setDomainError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'origin' | 'custom' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const canSaveCloudSettings = isOnline && !isOfflineSession && authMode === 'google';
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const normalizedDomainPreview = normalizeDomainInput(domainInput);
+  const isDomainPreviewValid = !normalizedDomainPreview || isValidDomain(normalizedDomainPreview);
+  const savedDomain = normalizeDomainInput(settings.customDomain);
+  const savedDomainUrl = buildDomainOrigin(savedDomain);
 
   useEffect(() => {
     const nextBrand = resolveBrandIdentity(settings);
@@ -163,7 +186,65 @@ export function OrgSettingsView({
       ccvLabel: (settings.ccvLabel || 'CCV') as CCVMenuLabel,
       periodLockDate: settings.periodLockDate || '',
     });
+    setDomainInput(settings.customDomain || '');
   }, [settings]);
+
+  const handleCopy = async (value: string, key: 'origin' | 'custom') => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore clipboard errors in restricted contexts
+    }
+  };
+
+  const handleSaveDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSaveCloudSettings) {
+      setDomainError('Custom domain save karne ke liye online Google Admin session zaroori hai.');
+      return;
+    }
+    const clean = normalizeDomainInput(domainInput);
+    if (clean && !isValidDomain(clean)) {
+      setDomainError('Valid domain likhein (misal: erp.alharram.com ya alharramenterprises.com).');
+      return;
+    }
+    setSavingDomain(true);
+    setDomainNotice(null);
+    setDomainError(null);
+    try {
+      await saveOrgSettings(actor, { ...form, customDomain: clean });
+      await onSaved();
+      setDomainInput(clean);
+      setDomainNotice(clean ? `Custom domain saved: https://${clean}` : 'Custom domain removed.');
+    } catch (err) {
+      setDomainError(err instanceof Error ? err.message : 'Failed to save custom domain.');
+    } finally {
+      setSavingDomain(false);
+    }
+  };
+
+  const handleClearDomain = async () => {
+    if (!canSaveCloudSettings) {
+      setDomainError('Custom domain remove karne ke liye online Google Admin session zaroori hai.');
+      return;
+    }
+    setSavingDomain(true);
+    setDomainNotice(null);
+    setDomainError(null);
+    try {
+      await saveOrgSettings(actor, { ...form, customDomain: '' });
+      await onSaved();
+      setDomainInput('');
+      setDomainNotice('Custom domain removed.');
+    } catch (err) {
+      setDomainError(err instanceof Error ? err.message : 'Failed to remove custom domain.');
+    } finally {
+      setSavingDomain(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,6 +440,154 @@ export function OrgSettingsView({
           </div>
         </div>
       </form>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0 mt-0.5">
+              <Globe className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Custom Domain &amp; App URL</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Configure your organization domain (e.g. <span className="font-mono">erp.alharram.com</span>). Saved domains are automatically added to server API CORS allowlist and branding config.
+              </p>
+            </div>
+          </div>
+          {savedDomain && (
+            <span className="px-2 py-0.5 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md whitespace-nowrap">
+              Configured
+            </span>
+          )}
+        </div>
+
+        {domainError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-center gap-2 text-xs text-red-800">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{domainError}</span>
+          </div>
+        )}
+
+        {domainNotice && (
+          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs text-emerald-900">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{domainNotice}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSaveDomain} className="space-y-3">
+          <div>
+            <label htmlFor="org-custom-domain-input" className="block text-xs font-medium text-slate-700 mb-1">
+              Custom Domain Name
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex-1 flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white focus-within:ring-2 focus-within:ring-slate-900/10 focus-within:border-slate-500">
+                <span className="px-3 py-2 text-xs font-mono text-slate-500 bg-slate-50 border-r border-slate-200 select-none">
+                  https://
+                </span>
+                <input
+                  id="org-custom-domain-input"
+                  type="text"
+                  maxLength={120}
+                  value={domainInput}
+                  onChange={(e) => {
+                    setDomainInput(e.target.value);
+                    setDomainError(null);
+                    setDomainNotice(null);
+                  }}
+                  placeholder="erp.alharram.com"
+                  className="w-full px-3 py-2 text-sm font-mono text-slate-900 outline-none bg-transparent"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  disabled={savingDomain || !canSaveCloudSettings || !isDomainPreviewValid}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingDomain ? 'Saving...' : 'Save Domain'}</span>
+                </button>
+                {savedDomain && (
+                  <button
+                    type="button"
+                    disabled={savingDomain || !canSaveCloudSettings}
+                    onClick={handleClearDomain}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-red-50 border border-slate-300 hover:border-red-300 text-slate-700 hover:text-red-700 disabled:opacity-60 text-xs font-medium rounded-lg"
+                    title="Remove custom domain"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            {normalizedDomainPreview && !isDomainPreviewValid && (
+              <p className="mt-1 text-xs text-red-600">
+                Enter a valid domain without spaces or special paths (example: <span className="font-mono">erp.alharram.com</span>).
+              </p>
+            )}
+            {normalizedDomainPreview && isDomainPreviewValid && (
+              <p className="mt-1 text-xs text-slate-500">
+                Normalized URL: <span className="font-mono text-slate-700">https://{normalizedDomainPreview}</span>
+              </p>
+            )}
+          </div>
+        </form>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-500">Current App Origin</div>
+              <div className="text-xs font-mono text-slate-800 truncate">{currentOrigin || '—'}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopy(currentOrigin, 'origin')}
+              className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/70 shrink-0"
+              aria-label="Copy current app URL"
+            >
+              {copiedKey === 'origin' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-500">Saved Custom URL</div>
+              <div className="text-xs font-mono text-slate-800 truncate">{savedDomainUrl || 'Not configured yet'}</div>
+            </div>
+            {savedDomainUrl && (
+              <button
+                type="button"
+                onClick={() => void handleCopy(savedDomainUrl, 'custom')}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/70 shrink-0"
+                aria-label="Copy saved custom domain URL"
+              >
+                {copiedKey === 'custom' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs text-slate-700">
+          <div className="font-semibold text-slate-900">DNS &amp; Go-Live Checklist</div>
+          <ol className="list-decimal list-inside space-y-1 text-slate-600">
+            <li>
+              In your domain registrar DNS (Cloudflare / Namecheap / GoDaddy), point a{' '}
+              <span className="font-mono text-slate-800">CNAME</span> record for{' '}
+              <span className="font-mono text-slate-800">{savedDomain || 'erp.yourdomain.com'}</span> to{' '}
+              <span className="font-mono text-slate-800">{currentHost || 'your-published-app-host'}</span>.
+            </li>
+            <li>
+              Connect the same domain in your hosting / Publish panel so SSL (HTTPS) is issued automatically.
+            </li>
+            <li>
+              Add <span className="font-mono text-slate-800">{savedDomain || 'erp.yourdomain.com'}</span> under{' '}
+              <span className="font-medium text-slate-800">Firebase Console → Authentication → Settings → Authorized domains</span>{' '}
+              so Google Admin Sign-In works on your domain.
+            </li>
+          </ol>
+        </div>
       </div>
 
       <PWAInstallButton

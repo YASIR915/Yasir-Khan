@@ -81,6 +81,24 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const inFlightProvisions = new Map<string, Promise<void>>();
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function ensureUserProvisionedOnce(user: User): Promise<void> {
   const existing = inFlightProvisions.get(user.uid);
   if (existing) return existing;
@@ -99,7 +117,11 @@ async function ensureUserProvisioned(user: User): Promise<void> {
   let snap;
   try {
     try {
-      snap = await getDocFromServer(userRef);
+      snap = await withTimeout(
+        getDocFromServer(userRef),
+        12000,
+        'Firestore profile lookup'
+      );
     } catch (serverErr) {
       if (isLikelyOfflineError(serverErr)) {
         snap = await getDoc(userRef);
@@ -107,14 +129,18 @@ async function ensureUserProvisioned(user: User): Promise<void> {
         const msg = serverErr instanceof Error ? serverErr.message.toLowerCase() : String(serverErr).toLowerCase();
         if (msg.includes('permission')) {
           await user.getIdToken(true);
-          snap = await getDocFromServer(userRef);
+          snap = await withTimeout(
+            getDocFromServer(userRef),
+            12000,
+            'Firestore profile lookup'
+          );
         } else {
           throw serverErr;
         }
       }
     }
   } catch (error) {
-    if (isLikelyOfflineError(error)) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
   }
 
@@ -419,9 +445,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           (snapshot) => {
             if (snapshot.exists()) {
               const nextProfile = snapshot.data() as UserProfile;
+              setAuthError(null);
               setProfile(nextProfile);
               void saveOfflineProfile(nextProfile);
               void persistGoogleOfflineAccount(user, nextProfile);
+            } else if (!cachedProfile) {
+              setAuthError(
+                `Signed in as ${user.email || 'Google user'}, but your profile record was not found in the database. Click "Retry Profile Setup" to finish signing in.`
+              );
             }
             setAuthReady(true);
           },
@@ -431,7 +462,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setAuthReady(true);
               return;
             }
-            handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
+            console.error('Firestore profile listener error:', error);
+            const rawMsg = error instanceof Error ? error.message : String(error);
+            setAuthError(
+              `Profile sync failed (${rawMsg}). Check internet/database access and click "Retry Profile Setup".`
+            );
+            setAuthReady(true);
           }
         );
       } catch (err) {
@@ -504,27 +540,73 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user && cred.user.emailVerified) {
-        await ensureUserProvisionedOnce(cred.user);
-        const snap = await getDocFromServer(doc(db, 'users', cred.user.uid)).catch(() =>
-          getDoc(doc(db, 'users', cred.user.uid))
+      if (!cred.user) {
+        setAuthError('Google Sign-In did not return an account. Please try again.');
+        return;
+      }
+      if (!cred.user.emailVerified) {
+        setAuthError('A verified Google account is required for Administrator login.');
+        await signOut(auth);
+        return;
+      }
+      await ensureUserProvisionedOnce(cred.user);
+      const userRef = doc(db, 'users', cred.user.uid);
+      let snap;
+      try {
+        snap = await withTimeout(
+          getDocFromServer(userRef),
+          12000,
+          'Firestore profile fetch'
         );
-        if (snap.exists()) {
-          const nextProfile = snap.data() as UserProfile;
-          setOfflineAdminEmail(null);
-          setProfile(nextProfile);
-          void saveOfflineProfile(nextProfile);
-          if (cred.user.email) {
-            await saveOfflineGoogleAccount(cred.user.uid, cred.user.email, nextProfile);
-            void refreshOfflineVaultAccounts();
-          }
+      } catch (serverErr) {
+        if (isLikelyOfflineError(serverErr)) {
+          snap = await getDoc(userRef);
+        } else {
+          throw serverErr;
         }
       }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Google Sign-In failed.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
+      if (snap.exists()) {
+        const nextProfile = snap.data() as UserProfile;
+        setAuthError(null);
+        setOfflineAdminEmail(null);
+        setProfile(nextProfile);
+        void saveOfflineProfile(nextProfile);
+        if (cred.user.email) {
+          await saveOfflineGoogleAccount(cred.user.uid, cred.user.email, nextProfile);
+          void refreshOfflineVaultAccounts();
+        }
+      } else {
+        setAuthError(
+          `Google account (${cred.user.email || cred.user.uid}) signed in, but no ERP profile document exists yet. Click "Retry Profile Setup" below.`
+        );
       }
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      const rawMsg = error instanceof Error ? error.message : String(error || 'Google Sign-In failed.');
+      let friendly = rawMsg;
+      if (code === 'auth/popup-closed-by-user' || rawMsg.includes('popup-closed-by-user')) {
+        friendly =
+          'Google Sign-In popup closed before login completed. Please try again, or open the app in a new browser tab if popups close inside the preview frame.';
+      } else if (code === 'auth/cancelled-popup-request' || rawMsg.includes('cancelled-popup-request')) {
+        friendly = 'Previous Google Sign-In popup was cancelled. Click "Admin Sign in with Google" once and wait for the popup.';
+      } else if (code === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
+        friendly = 'Browser blocked the Google Sign-In popup. Allow popups for this site or open the app in a new tab.';
+      } else if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
+        friendly = `This domain (${typeof window !== 'undefined' ? window.location.hostname : ''}) is not authorized in Firebase Authentication → Settings → Authorized domains.`;
+      } else {
+        try {
+          const parsed = JSON.parse(rawMsg) as { error?: string; operationType?: string; path?: string };
+          if (parsed && typeof parsed.error === 'string') {
+            friendly = `Database error (${parsed.operationType || 'AUTH'} on ${parsed.path || 'users'}): ${parsed.error}`;
+          }
+        } catch {
+          // keep rawMsg
+        }
+      }
+      setAuthError(friendly);
     } finally {
       setSigningIn(false);
     }

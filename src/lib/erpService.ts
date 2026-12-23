@@ -90,6 +90,7 @@ import { parseCsvText, ParsedSaleRow, ParsedStockRow } from './importExport';
 import { resolveInvoiceParties, UnifiedParty } from './dualAccount';
 import { calcMrpFromTp, calcTpFromMrp, numberToWordsPKR } from './rbac';
 import { normalizeBatchNo, normalizeExpiry, resolveBatchPricing } from './batchLock';
+import { isValidDomain, normalizeDomainInput } from './domainUtils';
 import {
   assertInvoiceNumberMandatory,
   formatAnnualInvoiceNumber,
@@ -221,6 +222,7 @@ export async function saveOrgSettings(
     shortcutBindings?: string[];
     ccvLabel?: CCVMenuLabel;
     periodLockDate?: string;
+    customDomain?: string;
   }
 ): Promise<void> {
   const path = `settings/${ORG_ID}`;
@@ -274,12 +276,35 @@ export async function saveOrgSettings(
     } else if (typeof existingData.periodLockDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(existingData.periodLockDate)) {
       payload.periodLockDate = existingData.periodLockDate;
     }
+    if (input.customDomain !== undefined) {
+      const cleanDomain = normalizeDomainInput(input.customDomain);
+      if (cleanDomain) {
+        if (!isValidDomain(cleanDomain)) {
+          throw new Error('Please enter a valid domain name (e.g. erp.alharram.com).');
+        }
+        payload.customDomain = cleanDomain;
+      } else if (existing.exists() && existingData.customDomain) {
+        payload.customDomain = deleteField();
+      }
+    } else if (existingData.customDomain) {
+      payload.customDomain = existingData.customDomain;
+    }
     if (existing.exists()) {
       await updateDoc(ref, payload);
     } else {
       await setDoc(ref, payload);
     }
-    await logAudit(actor, 'UPDATE_SETTINGS', 'Settings', ORG_ID, `Updated organization settings (${erpNameClean}, ${payload.currency}, Tax ${payload.defaultTaxRate}%)`);
+    const domainSummary =
+      input.customDomain !== undefined
+        ? normalizeDomainInput(input.customDomain) || 'Cleared'
+        : existingData.customDomain || 'None';
+    await logAudit(
+      actor,
+      'UPDATE_SETTINGS',
+      'Settings',
+      ORG_ID,
+      `Updated organization settings (${erpNameClean}, ${payload.currency}, Tax ${payload.defaultTaxRate}%, Domain ${domainSummary})`
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
