@@ -41,6 +41,11 @@ import {
   Building2,
   BadgePercent,
   CalendarClock,
+  CreditCard,
+  Fuel,
+  PhoneCall,
+  Sparkles,
+  Award,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -104,6 +109,12 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'sales_offers', label: 'Offers & Approvals', icon: BadgePercent, group: 'Operations' },
   { id: 'expiry_offers', label: 'Expiry / Batch Offers', icon: CalendarClock, group: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
+  { id: 'pdc_register', label: 'PDC Cheques Register', icon: CreditCard, group: 'Operations' },
+  { id: 'deep_accounting', label: 'Deep Accounting & Budgets', icon: BookOpen, group: 'Operations' },
+  { id: 'hr_payroll_suite', label: 'HR, Loans & Commissions', icon: Award, group: 'Operations' },
+  { id: 'fleet_compliance', label: 'Fleet, Certs & Narcotics', icon: Fuel, group: 'Operations' },
+  { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', icon: PhoneCall, group: 'Operations' },
+  { id: 'smart_analytics', label: 'Analytics & Report Builder', icon: Sparkles, group: 'Operations' },
   { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
   { id: 'audit', label: 'Audit Trail', icon: ShieldAlert, group: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m)', icon: Database, group: 'Governance' },

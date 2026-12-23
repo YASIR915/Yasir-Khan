@@ -336,6 +336,31 @@ const MODULE_RICH_META: Record<
     subtitle: 'Operating expenses & financial transactions',
     keywords: ['finance', 'expenses', 'kharcha', 'expense entry', 'e1'],
   },
+  pdc_register: {
+    subtitle: 'Post-Dated Cheques received & issued, maturity alerts, deposits, clearances & bounces',
+    keywords: ['pdc', 'cheque', 'cheques', 'post dated cheque', 'bounced', 'deposit', 'clearing', 'q1'],
+  },
+  deep_accounting: {
+    subtitle: 'Chart of Accounts, Journal Vouchers (JV), Trial Balance, Fixed Assets, Partner Capital & Expense Budgets',
+    keywords: ['chart of accounts', 'coa', 'journal voucher', 'jv', 'trial balance', 'fixed assets', 'depreciation', 'partner capital', 'drawings', 'expense budget', 'approval', 'q2'],
+  },
+  hr_payroll_suite: {
+    subtitle: 'Staff Advance Salary/Loans, Leave/Overtime/Holidays & Tiered Commission Engine',
+    keywords: ['advance salary', 'loan', 'installment', 'leave', 'overtime', 'holiday', 'incentive', 'commission', 'slab', 'h1'],
+  },
+  fleet_compliance: {
+    subtitle: 'Vehicle fuel & mileage expenses, Distributor Certificates & Narcotics/Controlled Drug Register',
+    keywords: ['fleet', 'van', 'fuel', 'mileage', 'vehicle expense', 'distributor certificate', 'license expiry', 'narcotics', 'controlled drug', 'g1'],
+  },
+  followup_claims_sla: {
+    subtitle: 'Payment follow-up calls, promised dates, WhatsApp reminders & Company Claim SLA aging',
+    keywords: ['follow up', 'payment reminder', 'promise date', 'broken promise', 'claim sla', 'escalation', 'aging', 'n1'],
+  },
+  smart_analytics: {
+    subtitle: 'Demand & Stock-Out Forecast, Silent Parties/Churn, Cross-Sell Gaps, Margin Leakage & Custom Report Builder',
+    keywords: ['forecast', 'stock out', 'reorder', 'silent party', 'churn', 'cross sell', 'gap analysis', 'margin leakage', 'custom report', 'report builder', 'pdf', 'excel', 'z1'],
+    categoryOverride: 'Reports',
+  },
   team: {
     subtitle: 'Manage staff users, roles, module access & Medical Reps / Salesmen directory',
     keywords: [
@@ -369,8 +394,8 @@ const MODULE_RICH_META: Record<
     ],
   },
   settings: {
-    subtitle: 'Organization profile, currency, tax, companies, item groups & WhatsApp preferences',
-    keywords: ['settings', 'organization', 'company profile', 'currency', 'tax rate', 'preferences', 's1'],
+    subtitle: 'Organization profile, custom domain, currency, tax, companies, item groups & preferences',
+    keywords: ['settings', 'organization', 'company profile', 'custom domain', 'domain', 'url', 'website', 'hosting', 'dns', 'currency', 'tax rate', 'preferences', 's1'],
   },
   dashboard: {
     subtitle: 'Executive KPI summary, sales trends, receivables & quick financial snapshot',

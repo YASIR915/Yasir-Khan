@@ -76,6 +76,18 @@ import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
 import { SalesOffersView } from './components/modules/SalesOffersView';
 import { ExpiryOffersView } from './components/modules/ExpiryOffersView';
+import { PdcRegisterView } from './components/modules/PdcRegisterView';
+import { DeepAccountingView } from './components/modules/DeepAccountingView';
+import { HrPayrollSuiteView } from './components/modules/HrPayrollSuiteView';
+import { FleetComplianceView } from './components/modules/FleetComplianceView';
+import { FollowUpClaimsSlaView } from './components/modules/FollowUpClaimsSlaView';
+import { SmartAnalyticsView } from './components/modules/SmartAnalyticsView';
+import {
+  fetchExtensionsFromServer,
+  loadExtensionsLocal,
+  persistExtensionsState,
+} from './lib/erpExtensionsStore';
+import type { ErpExtensionsState } from './types/extensions';
 import { fetchSalesmen } from './lib/salesmanService';
 import { fetchClaims, fetchClaimSettlements } from './lib/claimsService';
 import { fetchSalesOffers } from './lib/salesOffersService';
@@ -239,6 +251,12 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   salesman_new: 'New Salesman (Auto SM Code)',
   salesman_list: 'Salesman Master List',
   salesman_reports: 'Salesman Reports & Migration',
+  pdc_register: 'PDC (Post-Dated Cheques) Register',
+  deep_accounting: 'Deep Accounting, Assets, Partners & Budgets',
+  hr_payroll_suite: 'HR, Loans, Leave/OT & Commission Engine',
+  fleet_compliance: 'Fleet Fuel, Certificates & Narcotics Register',
+  followup_claims_sla: 'Payment Follow-Ups & Company Claim SLA',
+  smart_analytics: 'Smart Analytics & Custom Report Builder',
 };
 
 function ErpWorkspace() {
@@ -295,7 +313,26 @@ function ErpWorkspace() {
   const [ccvInvoiceLocks, setCcvInvoiceLocks] = useState<CCVInvoiceLock[]>([]);
   const [ccvNotifications, setCcvNotifications] = useState<CCVNotification[]>([]);
   const [salesmen, setSalesmen] = useState<SalesmanDocument[]>([]);
+  const [extensionsState, setExtensionsState] = useState<ErpExtensionsState>(() => loadExtensionsLocal());
   const [actionBanner, setActionBanner] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
+
+  const handleUpdateExtensions = useCallback(async (next: ErpExtensionsState) => {
+    setExtensionsState(next);
+    await persistExtensionsState(next);
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || effectiveRole === 'employee') return;
+    let active = true;
+    void fetchExtensionsFromServer().then((remote) => {
+      if (active && remote) {
+        setExtensionsState(remote);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [authReady, effectiveRole, authMode]);
   const [invoiceItemsById, setInvoiceItemsById] = useState<Record<string, InvoiceItem[]>>({});
   const alertedCcvNotifIdsRef = useRef<Set<string>>(new Set());
 
@@ -2250,6 +2287,69 @@ function ErpWorkspace() {
               ccvs={ccvs}
               notifications={ccvNotifications}
               onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'pdc_register' && canAccessModule(effectiveRole, 'pdc_register', customModules) && (
+            <PdcRegisterView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              companyName={companyDisplayName}
+            />
+          )}
+
+          {activeModule === 'deep_accounting' && canAccessModule(effectiveRole, 'deep_accounting', customModules) && (
+            <DeepAccountingView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              expenses={expenses}
+              actorName={actor.displayName}
+            />
+          )}
+
+          {activeModule === 'hr_payroll_suite' && canAccessModule(effectiveRole, 'hr_payroll_suite', customModules) && (
+            <HrPayrollSuiteView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              salesReps={salesReps}
+              distributionSales={distributionSales}
+              recoveryVouchers={recoveryVouchers}
+              principalCompanies={effectiveCompanies}
+            />
+          )}
+
+          {activeModule === 'fleet_compliance' && canAccessModule(effectiveRole, 'fleet_compliance', customModules) && (
+            <FleetComplianceView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              principalCompanies={effectiveCompanies}
+              companyName={companyDisplayName}
+            />
+          )}
+
+          {activeModule === 'followup_claims_sla' && canAccessModule(effectiveRole, 'followup_claims_sla', customModules) && (
+            <FollowUpClaimsSlaView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              claims={claims}
+              companyName={companyDisplayName}
+            />
+          )}
+
+          {activeModule === 'smart_analytics' && canAccessModule(effectiveRole, 'smart_analytics', customModules) && (
+            <SmartAnalyticsView
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              distributionSales={distributionSales}
+              stockBatches={stockBatches}
+              products={products}
+              customers={customers}
+              invoices={effectiveRole === 'admin' ? invoices : []}
+              itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              expenses={expenses}
+              claims={claims}
+              principalCompanies={effectiveCompanies}
+              companyName={companyDisplayName}
             />
           )}
 

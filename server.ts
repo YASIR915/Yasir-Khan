@@ -22,6 +22,7 @@ import {
   validateCcvTransition,
 } from './src/lib/ccvEngine.ts';
 import { validateSalesmanSelection } from './src/lib/salesmanEngine.ts';
+import { getCustomDomainOrigins, isValidDomain, normalizeDomainInput } from './src/lib/domainUtils.ts';
 import type {
   CCVDocument,
   CCVInvoiceLock,
@@ -144,6 +145,7 @@ interface PersistedServerState {
     lastSyncedAt?: string;
     syncedBy?: string;
   };
+  extensions?: Record<string, unknown>;
   pendingMutations: PendingMutation[];
 }
 
@@ -174,6 +176,7 @@ function loadState(): PersistedServerState {
     return {
       credentials: Array.isArray(parsed.credentials) ? parsed.credentials : [],
       workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : {},
+      extensions: parsed.extensions && typeof parsed.extensions === 'object' ? parsed.extensions : undefined,
       pendingMutations: Array.isArray(parsed.pendingMutations) ? parsed.pendingMutations : [],
     };
   } catch {
@@ -452,15 +455,25 @@ async function createServer() {
   ]);
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const origin = String(req.headers.origin || '');
-    if (origin && CAPACITOR_ALLOWED_ORIGINS.has(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
-      res.setHeader('Access-Control-Max-Age', '86400');
-      if (req.method === 'OPTIONS') {
-        res.status(204).end();
-        return;
+    if (origin) {
+      let allowed = CAPACITOR_ALLOWED_ORIGINS.has(origin);
+      if (!allowed) {
+        const state = loadState();
+        const savedDomain = (state.workspace.settings as { customDomain?: string } | undefined)?.customDomain;
+        if (savedDomain && getCustomDomainOrigins(savedDomain).includes(origin)) {
+          allowed = true;
+        }
+      }
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+        res.setHeader('Access-Control-Max-Age', '86400');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
       }
     }
     next();
@@ -484,11 +497,13 @@ async function createServer() {
   // Public branding endpoint (strictly non-sensitive display names only)
   app.get('/api/branding', (_req: Request, res: Response) => {
     const state = loadState();
-    const s = (state.workspace.settings || {}) as { erpName?: string; companyName?: string };
+    const s = (state.workspace.settings || {}) as { erpName?: string; companyName?: string; customDomain?: string };
     const brand = resolveBrandIdentity(s);
+    const cleanDomain = normalizeDomainInput(s.customDomain);
     res.json({
       erpName: brand.softwareName,
       companyName: brand.companyName,
+      customDomain: isValidDomain(cleanDomain) ? cleanDomain : '',
       version: brand.version,
       revision: brand.revision,
       buildNumber: brand.buildNumber,
@@ -1505,6 +1520,38 @@ async function createServer() {
     state.pendingMutations = state.pendingMutations.filter((m) => !ids.has(m.id));
     saveState(state);
     res.json({ remaining: state.pendingMutations.length });
+  });
+
+  // Manager / Admin: Operational suite extensions state (PDC, CoA/JV, Fixed Assets, Partners, HR, Fleet, Certs, Narcotics, Follow-ups, Report Templates)
+  app.get('/api/erp/extensions', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({ extensions: state.extensions || null });
+  });
+
+  app.post('/api/erp/extensions', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const ext = req.body?.extensions;
+    if (!ext || typeof ext !== 'object' || Array.isArray(ext)) {
+      res.status(400).json({ error: 'Invalid extensions payload.' });
+      return;
+    }
+    const state = loadState();
+    state.extensions = {
+      ...(ext as Record<string, unknown>),
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.uid,
+    };
+    saveState(state);
+    res.json({ saved: true, updatedAt: state.extensions.updatedAt });
   });
 
   const isProd = process.env.NODE_ENV === 'production';

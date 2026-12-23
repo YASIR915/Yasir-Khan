@@ -413,7 +413,7 @@ service cloud.firestore {
 
     function isValidOrgSettings(data) {
       return data.keys().hasAll(['orgId', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'customDomain', 'updatedBy', 'updatedAt'])
         && isOrgData(data)
         && (!('erpName' in data) || (data.erpName is string && data.erpName.size() >= 1 && data.erpName.size() <= 80))
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120
@@ -426,6 +426,7 @@ service cloud.firestore {
         && (!('itemGroupMappings' in data) || isStringList(data.itemGroupMappings, 500))
         && (!('shortcutBindings' in data) || isStringList(data.shortcutBindings, 45))
         && (!('ccvLabel' in data) || data.ccvLabel in ['CCV', 'Summary', 'DC'])
+        && (!('customDomain' in data) || (data.customDomain is string && data.customDomain.size() >= 4 && data.customDomain.size() <= 120 && data.customDomain.matches('^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}$')))
         && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
@@ -1580,7 +1581,7 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'updatedBy', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['erpName', 'companyName', 'currency', 'defaultTaxRate', 'invoicePrefix', 'poPrefix', 'principalCompanies', 'itemGroups', 'itemGroupMappings', 'shortcutBindings', 'ccvLabel', 'customDomain', 'updatedBy', 'updatedAt'])
           ) ||
           (
             isManagerOrAdmin()

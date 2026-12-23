@@ -132,6 +132,12 @@ export function canAccessModule(
     case 'inventory':
     case 'procurement':
     case 'finance':
+    case 'pdc_register':
+    case 'deep_accounting':
+    case 'hr_payroll_suite':
+    case 'fleet_compliance':
+    case 'followup_claims_sla':
+    case 'smart_analytics':
     case 'ssr':
     case 'items':
     case 'profit':
