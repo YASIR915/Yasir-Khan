@@ -308,3 +308,37 @@ export function buildShortSupplyClaimText(params: {
 
   return [...header, ...body, ...footer].join('\n');
 }
+
+// ---------------------------------------------------------------------------
+// Invoice Discount % & Value helpers
+// ---------------------------------------------------------------------------
+export function calcDiscountPct(discountAmount: number, grossAmount: number): number {
+  const gross = Number(grossAmount) || 0;
+  const disc = Number(discountAmount) || 0;
+  if (gross <= 0 || disc <= 0) return 0;
+  return Math.round((disc / gross) * 10000) / 100;
+}
+
+export function calcDiscountAmountFromPct(discountPct: number, grossAmount: number): number {
+  const gross = Number(grossAmount) || 0;
+  const pct = Math.max(0, Math.min(100, Number(discountPct) || 0));
+  if (gross <= 0 || pct <= 0) return 0;
+  return Math.round(((gross * pct) / 100) * 100) / 100;
+}
+
+export function formatDiscountPctAndValue(
+  discountAmount: number,
+  grossAmount: number
+): { pct: number; pctLabel: string; valueLabel: string; combined: string } {
+  const disc = Math.max(0, Number(discountAmount) || 0);
+  const pct = calcDiscountPct(disc, grossAmount);
+  const pctLabel = pct > 0 ? `${Number.isInteger(pct) ? pct : pct.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}%` : '0%';
+  const valueLabel = disc.toFixed(2);
+  return {
+    pct,
+    pctLabel,
+    valueLabel,
+    combined: disc > 0 ? `${pctLabel} / ${valueLabel}` : '',
+  };
+}
+

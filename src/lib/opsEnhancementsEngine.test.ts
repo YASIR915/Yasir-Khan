@@ -2,10 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildShortSupplyClaimText,
+  calcDiscountAmountFromPct,
+  calcDiscountPct,
   checkExpenseBudgetImpact,
   computeExpenseBudgetStatuses,
   computePoReceiveVariance,
   findPartyRateContract,
+  formatDiscountPctAndValue,
   matchRepeatInvoiceItems,
   upsertPartyRateContract,
 } from './opsEnhancementsEngine';
@@ -117,5 +120,20 @@ describe('opsEnhancementsEngine', () => {
     assert.match(claim, /Amoxil 500/);
     assert.match(claim, /Short 8/);
     assert.match(claim, /Extra Bonus \+2/);
+  });
+
+  it('calculates and formats invoice discount % and value together', () => {
+    assert.equal(calcDiscountPct(150, 1500), 10);
+    assert.equal(calcDiscountPct(0, 1500), 0);
+    assert.equal(calcDiscountPct(50, 0), 0);
+    assert.equal(calcDiscountAmountFromPct(7.5, 2000), 150);
+    assert.equal(calcDiscountAmountFromPct(120, 1000), 1000);
+
+    const fmt = formatDiscountPctAndValue(150, 2000);
+    assert.equal(fmt.pct, 7.5);
+    assert.equal(fmt.pctLabel, '7.5%');
+    assert.equal(fmt.valueLabel, '150.00');
+    assert.equal(fmt.combined, '7.5% / 150.00');
+    assert.equal(formatDiscountPctAndValue(0, 2000).combined, '');
   });
 });

@@ -76,7 +76,10 @@ import {
   shouldReverseCashBookOnInvoiceAction,
 } from '../../lib/accountingControlsEngine';
 import {
+  calcDiscountAmountFromPct,
+  calcDiscountPct,
   findPartyRateContract,
+  formatDiscountPctAndValue,
   loadPartyRateContracts,
   matchRepeatInvoiceItems,
   savePartyRateContracts,
@@ -2562,7 +2565,7 @@ export function SalesView({
                     <div className="col-span-2 text-right">TP / RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
                     <div className="col-span-1 text-right">BON</div>
-                    <div className="col-span-1 text-right">DISC</div>
+                    <div className="col-span-1 text-right">DISC %</div>
                     <div className="col-span-1 text-right">DEL</div>
                   </div>
                   {lineItems.map((li, idx) => {
@@ -2811,26 +2814,42 @@ export function SalesView({
                             : 'border-slate-300'
                         }`}
                       />
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={li.discountAmount}
-                        onChange={(e) => {
-                          const copy = [...lineItems];
-                          copy[idx] = {
-                            ...copy[idx],
-                            discountAmount: Math.max(0, Number(e.target.value) || 0),
-                            offerManualOverride: true,
-                          };
-                          setLineItems(copy);
-                        }}
-                        className={`col-span-1 px-2 py-1.5 text-xs font-mono text-right border rounded-lg ${
-                          li.appliedOfferId && !li.offerManualOverride && li.discountAmount > 0
-                            ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
-                            : 'border-slate-300'
-                        }`}
-                      />
+                      {(() => {
+                        const lineTp = batchInfo.isPriceLocked ? batchInfo.tp : Math.max(0, li.unitPrice);
+                        const lineGross = Math.max(0, li.quantity) * lineTp;
+                        const lineDiscPct = calcDiscountPct(li.discountAmount, lineGross);
+                        return (
+                          <div className="col-span-1 relative">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.1"
+                              title="Discount %"
+                              placeholder="0"
+                              value={lineDiscPct > 0 ? lineDiscPct : ''}
+                              onChange={(e) => {
+                                const pctVal = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                                const copy = [...lineItems];
+                                copy[idx] = {
+                                  ...copy[idx],
+                                  discountAmount: calcDiscountAmountFromPct(pctVal, lineGross),
+                                  offerManualOverride: true,
+                                };
+                                setLineItems(copy);
+                              }}
+                              className={`w-full pl-2 pr-5 py-1.5 text-xs font-mono text-right border rounded-lg ${
+                                li.appliedOfferId && !li.offerManualOverride && li.discountAmount > 0
+                                  ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
+                                  : li.discountAmount > 0
+                                  ? 'border-blue-300 bg-blue-50/40 text-blue-900 font-semibold'
+                                  : 'border-slate-300'
+                              }`}
+                            />
+                            <span className="text-[10px] text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">%</span>
+                          </div>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => {
@@ -3380,19 +3399,41 @@ export function SalesView({
                     <span>ITEM</span>
                     <span>AMT</span>
                   </div>
-                  {inspectItems.map((it) => (
-                    <div key={it.id} className="text-[10px]">
-                      <div className="truncate font-semibold">{it.productName}</div>
-                      <div className="flex justify-between text-slate-700">
-                        <span>
-                          {it.quantity}{it.bonus ? `+${it.bonus}B` : ''} × {it.unitPrice.toFixed(2)}
-                        </span>
-                        <span>{Math.round(it.lineTotal).toLocaleString('en-PK')}</span>
+                  {inspectItems.map((it) => {
+                    const tGross = it.grossAmount ?? it.quantity * it.unitPrice;
+                    const tDisc = it.discountAmount || 0;
+                    const tDiscFmt = formatDiscountPctAndValue(tDisc, tGross);
+                    return (
+                      <div key={it.id} className="text-[10px]">
+                        <div className="truncate font-semibold">{it.productName}</div>
+                        <div className="flex justify-between text-slate-700">
+                          <span>
+                            {it.quantity}{it.bonus ? `+${it.bonus}B` : ''} × {it.unitPrice.toFixed(2)}
+                          </span>
+                          <span>{Math.round(it.lineTotal).toLocaleString('en-PK')}</span>
+                        </div>
+                        {tDisc > 0 && (
+                          <div className="text-right text-[9px] text-slate-600">
+                            Disc: {tDiscFmt.pctLabel} ({tDiscFmt.valueLabel})
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="space-y-0.5 text-[10px]">
+                  {(() => {
+                    const tGrossSum = inspectItems.reduce((s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice), 0);
+                    const tDiscSum = inspectInvoice.discountTotal ?? inspectItems.reduce((s, i) => s + (i.discountAmount || 0), 0);
+                    if (tDiscSum <= 0) return null;
+                    const tDiscSumFmt = formatDiscountPctAndValue(tDiscSum, tGrossSum);
+                    return (
+                      <div className="flex justify-between text-slate-700">
+                        <span>Discount ({tDiscSumFmt.pctLabel})</span>
+                        <span>-{tDiscSumFmt.valueLabel}</span>
+                      </div>
+                    );
+                  })()}
                   <div className="flex justify-between">
                     <span>Subtotal</span>
                     <span>{formatMoney(inspectInvoice.subtotal, currency)}</span>
@@ -3469,9 +3510,12 @@ export function SalesView({
                         <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-left">ITEM</th>
                         <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-left">BATCH &amp; EXP</th>
                         <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">TP / RATE</th>
-                        <th colSpan={5} className="border border-slate-700 px-2 py-1 text-center">QUANTITY</th>
+                        <th colSpan={3} className="border border-slate-700 px-2 py-1 text-center">QUANTITY</th>
                         <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">GROSS AMT</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">DISCOUNT</th>
+                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">
+                          DISC
+                          <div className="text-[9px] font-normal text-slate-500">% / Val</div>
+                        </th>
                         <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">TAX</th>
                         <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">NET</th>
                       </tr>
@@ -3479,8 +3523,6 @@ export function SalesView({
                         <th className="border border-slate-700 px-1.5 py-1 text-right">QTY</th>
                         <th className="border border-slate-700 px-1.5 py-1 text-right">BON</th>
                         <th className="border border-slate-700 px-1.5 py-1 text-right">TTL</th>
-                        <th className="border border-slate-700 px-1.5 py-1 text-right">CRTN</th>
-                        <th className="border border-slate-700 px-1.5 py-1 text-right">PKT</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -3488,8 +3530,6 @@ export function SalesView({
                         const qty = it.quantity || 0;
                         const bon = it.bonus || 0;
                         const ttl = qty + bon;
-                        const crtn = it.cartons || 0;
-                        const pkt = it.packets ?? ttl;
                         const gross = it.grossAmount ?? qty * it.unitPrice;
                         const disc = it.discountAmount || 0;
                         const lineWht =
@@ -3523,10 +3563,18 @@ export function SalesView({
                             <td className="border border-slate-400 px-1.5 py-1 text-right">{qty}</td>
                             <td className="border border-slate-400 px-1.5 py-1 text-right">{bon}</td>
                             <td className="border border-slate-400 px-1.5 py-1 text-right">{ttl}</td>
-                            <td className="border border-slate-400 px-1.5 py-1 text-right">{crtn}</td>
-                            <td className="border border-slate-400 px-1.5 py-1 text-right">{pkt}</td>
                             <td className="border border-slate-400 px-2 py-1 text-right">{gross.toFixed(2)}</td>
-                            <td className="border border-slate-400 px-2 py-1 text-right">{disc > 0 ? disc.toFixed(2) : ''}</td>
+                            <td className="border border-slate-400 px-2 py-1 text-right">
+                              {disc > 0 ? (() => {
+                                const dFmt = formatDiscountPctAndValue(disc, gross);
+                                return (
+                                  <div className="leading-tight">
+                                    <div className="text-[9px] font-semibold text-blue-800">{dFmt.pctLabel}</div>
+                                    <div>{dFmt.valueLabel}</div>
+                                  </div>
+                                );
+                              })() : ''}
+                            </td>
                             <td className="border border-slate-400 px-2 py-1 text-right">WHT: {lineWht.toFixed(2)}</td>
                             <td className="border border-slate-400 px-2 py-1 text-right font-semibold">{it.lineTotal.toFixed(2)}</td>
                           </tr>
@@ -3550,18 +3598,22 @@ export function SalesView({
                           {(inspectInvoice.totalUnits ?? inspectItems.reduce((s, i) => s + i.quantity, 0)) +
                             (inspectInvoice.totalBonus ?? inspectItems.reduce((s, i) => s + (i.bonus || 0), 0))}
                         </td>
-                        <td className="border border-slate-700 px-1.5 py-1.5 text-right">
-                          {inspectInvoice.totalCartons ?? 0}
-                        </td>
-                        <td className="border border-slate-700 px-1.5 py-1.5 text-right">
-                          {inspectInvoice.totalPackets ??
-                            inspectItems.reduce((s, i) => s + (i.packets ?? i.quantity + (i.bonus || 0)), 0)}
-                        </td>
                         <td className="border border-slate-700 px-2 py-1.5 text-right">
                           {inspectInvoice.subtotal.toFixed(2)}
                         </td>
                         <td className="border border-slate-700 px-2 py-1.5 text-right">
-                          {inspectInvoice.discountTotal ?? 0}
+                          {(() => {
+                            const sumGross = inspectItems.reduce((s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice), 0);
+                            const sumDisc = inspectInvoice.discountTotal ?? inspectItems.reduce((s, i) => s + (i.discountAmount || 0), 0);
+                            if (sumDisc <= 0) return '0';
+                            const sFmt = formatDiscountPctAndValue(sumDisc, sumGross);
+                            return (
+                              <div className="leading-tight">
+                                <div className="text-[9px] text-blue-900">{sFmt.pctLabel}</div>
+                                <div>{sFmt.valueLabel}</div>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="border border-slate-700 px-2 py-1.5 text-right">0</td>
                         <td className="border border-slate-700 px-2 py-1.5 text-right">

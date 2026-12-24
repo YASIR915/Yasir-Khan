@@ -6,6 +6,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { AccountOnMode } from '../types/erp';
 import { resolveInvoiceParties } from './dualAccount';
+import { formatDiscountPctAndValue } from './opsEnhancementsEngine';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -500,18 +501,35 @@ function buildDistributionInvoicePdfDoc(
       docPdf.text(nameLines[0] || '', left, y);
       y += 9;
       const qtyTxt = `${it.quantity}${it.bonus ? `+${it.bonus}b` : ''}`;
+      const gross = it.grossAmount ?? it.quantity * it.unitPrice;
+      const disc = it.discountAmount || 0;
+      const discFmt = formatDiscountPctAndValue(disc, gross);
       docPdf.text(it.batchExp ? `B:${it.batchExp}` : '', left, y);
       docPdf.text(qtyTxt, right - 58, y, { align: 'right' });
       docPdf.text(it.unitPrice.toFixed(0), right - 30, y, { align: 'right' });
       docPdf.text(Math.round(it.lineTotal).toLocaleString('en-US'), right, y, { align: 'right' });
+      if (disc > 0) {
+        y += 8;
+        docPdf.setFontSize(6.5);
+        docPdf.text(`Disc: ${discFmt.pctLabel} (${discFmt.valueLabel})`, right, y, { align: 'right' });
+        docPdf.setFontSize(7.5);
+      }
       y += 12;
     });
 
     docPdf.line(left, y, right, y);
     y += 11;
+    const thermalGrossSum = items.reduce((s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice), 0);
+    const thermalDiscSum = inv.discountTotal ?? items.reduce((s, i) => s + (i.discountAmount || 0), 0);
+    const thermalDiscFmt = formatDiscountPctAndValue(thermalDiscSum, thermalGrossSum);
     const whtRateVal = inv.whtRate ?? 0.5;
     const whtAmtVal = inv.whtAmount ?? Number(((inv.subtotal * whtRateVal) / 100).toFixed(2));
     docPdf.setFontSize(7.5);
+    if (thermalDiscSum > 0) {
+      docPdf.text(`Discount (${thermalDiscFmt.pctLabel}):`, left, y);
+      docPdf.text(`-${thermalDiscFmt.valueLabel}`, right, y, { align: 'right' });
+      y += 10;
+    }
     docPdf.text('Subtotal:', left, y);
     docPdf.text(Math.round(inv.subtotal).toLocaleString('en-US'), right, y, { align: 'right' });
     y += 10;
@@ -588,10 +606,9 @@ function buildDistributionInvoicePdfDoc(
     const qty = it.quantity || 0;
     const bon = it.bonus || 0;
     const ttl = qty + bon;
-    const crtn = it.cartons || 0;
-    const pkt = it.packets ?? ttl;
     const gross = it.grossAmount ?? qty * it.unitPrice;
     const disc = it.discountAmount || 0;
+    const discFmt = formatDiscountPctAndValue(disc, gross);
     const wht = it.whtAmount ?? Number(((it.lineTotal * (inv.whtRate ?? 0.5)) / 100).toFixed(2));
     return [
       String(idx + 1),
@@ -601,10 +618,8 @@ function buildDistributionInvoicePdfDoc(
       String(qty),
       String(bon),
       String(ttl),
-      String(crtn),
-      String(pkt),
       gross.toFixed(2),
-      disc > 0 ? disc.toFixed(2) : '',
+      disc > 0 ? `${discFmt.pctLabel}\n${discFmt.valueLabel}` : '',
       `WHT: ${wht.toFixed(2)}`,
       it.lineTotal.toFixed(2),
     ];
@@ -613,9 +628,9 @@ function buildDistributionInvoicePdfDoc(
   const sumQty = inv.totalUnits ?? items.reduce((s, i) => s + i.quantity, 0);
   const sumBon = inv.totalBonus ?? items.reduce((s, i) => s + (i.bonus || 0), 0);
   const sumTtl = sumQty + sumBon;
-  const sumCrtn = inv.totalCartons ?? items.reduce((s, i) => s + (i.cartons || 0), 0);
-  const sumPkt = inv.totalPackets ?? items.reduce((s, i) => s + (i.packets ?? i.quantity + (i.bonus || 0)), 0);
-  const sumDisc = inv.discountTotal ?? 0;
+  const sumGross = items.reduce((s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice), 0);
+  const sumDisc = inv.discountTotal ?? items.reduce((s, i) => s + (i.discountAmount || 0), 0);
+  const sumDiscFmt = formatDiscountPctAndValue(sumDisc, sumGross);
 
   bodyRows.push([
     `Items: ${items.length}`,
@@ -625,10 +640,8 @@ function buildDistributionInvoicePdfDoc(
     String(sumQty),
     String(sumBon),
     String(sumTtl),
-    String(sumCrtn),
-    String(sumPkt),
     inv.subtotal.toFixed(2),
-    String(sumDisc),
+    sumDisc > 0 ? `${sumDiscFmt.pctLabel}\n${sumDiscFmt.valueLabel}` : '0',
     '0',
     Math.round(inv.subtotal).toLocaleString('en-US'),
   ]);
@@ -645,10 +658,8 @@ function buildDistributionInvoicePdfDoc(
         'QTY',
         'BON',
         'TTL',
-        'CRTN',
-        'PKT',
         'GROSS AMT',
-        'DISCOUNT',
+        'DISC (%/VAL)',
         'TAX',
         'NET',
       ],
