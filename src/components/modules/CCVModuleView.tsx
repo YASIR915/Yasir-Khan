@@ -38,6 +38,7 @@ import {
   Product,
   SalesmanDocument,
   SalesRep,
+  StockBatch,
   UserRole,
 } from '../../types/erp';
 import { SalesmanSelect } from '../SalesmanSelect';
@@ -86,6 +87,7 @@ interface CCVModuleViewProps {
   onLoadedInvoiceItems?: (map: Record<string, InvoiceItem[]>) => void;
   itemRates: ItemNetRate[];
   products: Product[];
+  stockBatches?: StockBatch[];
   salesReps: SalesRep[];
   salesmen?: SalesmanDocument[];
   ccvs: CCVDocument[];
@@ -138,6 +140,7 @@ export function CCVModuleView({
   onLoadedInvoiceItems,
   itemRates,
   products,
+  stockBatches = [],
   salesReps,
   salesmen = [],
   ccvs,
@@ -308,8 +311,8 @@ export function CCVModuleView({
   }, [invoicePool.eligibleInvoices, editingCcv, selectedKeys]);
 
   const liveDraftSummary = useMemo(
-    () => buildConsolidatedStockSummary(selectedInvoiceObjs, companies),
-    [selectedInvoiceObjs, companies]
+    () => buildConsolidatedStockSummary(selectedInvoiceObjs, companies, { stockBatches, products }),
+    [selectedInvoiceObjs, companies, stockBatches, products]
   );
 
   const pendingCcvCount = useMemo(
@@ -456,6 +459,18 @@ export function CCVModuleView({
     }
     if (selectedInvoiceObjs.length === 0) {
       setErrorMsg('Select at least one unassigned invoice before saving.');
+      return;
+    }
+    if (targetStatus !== 'Draft' && liveDraftSummary.missingBatchCount > 0) {
+      const missingNames = liveDraftSummary.companies
+        .flatMap((sec) => sec.items)
+        .filter((it) => !it.batch || !it.expiry)
+        .slice(0, 3)
+        .map((it) => it.prodName)
+        .join(', ');
+      setErrorMsg(
+        `Batch Number & Expiry lazmi hain: ${liveDraftSummary.missingBatchCount} item(s) missing (${missingNames}). Pehle invoice/stock batch mein Batch aur Expiry add karein.`
+      );
       return;
     }
 
@@ -1831,6 +1846,8 @@ export function CCVModuleView({
         currency={currency}
         ccvLabel={ccvLabel}
         companyOrder={companies}
+        products={products}
+        stockBatches={stockBatches}
         canPrint={canPrint}
         onClose={() => setPreviewCcv(null)}
       />

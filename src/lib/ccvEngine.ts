@@ -12,6 +12,7 @@ import type {
   InvoiceItem,
   ItemNetRate,
   Product,
+  StockBatch,
   UserRole,
 } from '../types/erp.ts';
 import { hasCcvPermission } from './rbac.ts';
@@ -464,6 +465,9 @@ export interface CCVConsolidatedItemRow {
   company: string;
   prodCode: string;
   prodName: string;
+  batch: string;
+  expiry: string;
+  remainingStock: number | null;
   totalQty: number;
   totalBonus: number;
   totalUnits: number;
@@ -496,15 +500,183 @@ export interface CCVConsolidatedSummary {
   grandTotalBonus: number;
   grandTotalUnits: number;
   grandTotalAmount: number;
+  missingBatchCount: number;
+}
+
+export interface CCVLiveStockContext {
+  stockBatches?: StockBatch[];
+  products?: Product[];
+}
+
+export function splitBatchAndExpiry(
+  rawBatch?: string,
+  rawExpiry?: string
+): { batch: string; expiry: string } {
+  const cleanBatchInput = String(rawBatch || '').trim();
+  const cleanExpiryInput = String(rawExpiry || '').trim();
+
+  if (cleanBatchInput && cleanExpiryInput) {
+    return { batch: cleanBatchInput, expiry: cleanExpiryInput };
+  }
+
+  if (!cleanBatchInput) {
+    return { batch: '', expiry: cleanExpiryInput };
+  }
+
+  // Handle common formats: "B-104 / 12-2027", "B-104 | 2027-12", "B-104 (Exp: 12/27)", "B-104 EXP 12-2027"
+  const parenMatch = cleanBatchInput.match(/^(.+?)\s*\((?:exp(?:iry)?\s*[:.]?\s*)?([^)]+)\)\s*$/i);
+  if (parenMatch) {
+    return {
+      batch: parenMatch[1].trim(),
+      expiry: cleanExpiryInput || parenMatch[2].trim(),
+    };
+  }
+
+  const slashOrPipe = cleanBatchInput.split(/\s*[\/|]\s*/);
+  if (slashOrPipe.length >= 2) {
+    return {
+      batch: slashOrPipe[0].trim(),
+      expiry: cleanExpiryInput || slashOrPipe.slice(1).join(' / ').trim(),
+    };
+  }
+
+  const expWord = cleanBatchInput.match(/^(.+?)\s+exp(?:iry)?\s*[:.]?\s*(\S.*)$/i);
+  if (expWord) {
+    return {
+      batch: expWord[1].trim(),
+      expiry: cleanExpiryInput || expWord[2].trim(),
+    };
+  }
+
+  return { batch: cleanBatchInput, expiry: cleanExpiryInput };
+}
+
+function normalizeLookupToken(val?: string): string {
+  return String(val || '').trim().toUpperCase();
+}
+
+/**
+ * Resolves live remaining stock (at print time) and fills missing batch/expiry
+ * from current StockBatches (preferred) or Products catalog.
+ */
+export function resolveItemLiveStockAndBatch(
+  item: {
+    prodCode: string;
+    prodName: string;
+    company: string;
+    batch: string;
+    expiry: string;
+  },
+  ctx?: CCVLiveStockContext
+): { batch: string; expiry: string; remainingStock: number | null } {
+  const stockBatches = ctx?.stockBatches || [];
+  const products = ctx?.products || [];
+  const codeKey = normalizeLookupToken(item.prodCode);
+  const nameKey = normalizeLookupToken(item.prodName);
+  const batchKey = normalizeLookupToken(item.batch);
+
+  let batch = item.batch.trim();
+  let expiry = item.expiry.trim();
+
+  // Match all StockBatch rows for this product
+  const matchingBatches = stockBatches.filter((b) => {
+    const bCode = normalizeLookupToken(b.prodCode);
+    const bName = normalizeLookupToken(b.prodName);
+    if (codeKey && bCode && bCode === codeKey) return true;
+    if (nameKey && bName && bName === nameKey) return true;
+    return false;
+  });
+
+  if (matchingBatches.length > 0) {
+    if (batchKey) {
+      const exact = matchingBatches.filter(
+        (b) => normalizeLookupToken(b.batchCode) === batchKey
+      );
+      if (exact.length > 0) {
+        const rem = exact.reduce((sum, b) => sum + (Number(b.closingUnits) || 0), 0);
+        if (!expiry) {
+          expiry = String(exact.find((b) => b.expiryDate)?.expiryDate || '').trim();
+        }
+        return { batch, expiry, remainingStock: Number(rem.toFixed(2)) };
+      }
+    }
+
+    // No exact batch match -> sum live stock across all batches of this item and fill default batch/expiry
+    const totalRem = matchingBatches.reduce((sum, b) => sum + (Number(b.closingUnits) || 0), 0);
+    const preferredBatch =
+      matchingBatches
+        .filter((b) => (Number(b.closingUnits) || 0) > 0)
+        .sort((a, b) => String(a.expiryDate || '9999').localeCompare(String(b.expiryDate || '9999')))[0] ||
+      matchingBatches[0];
+    if (!batch && preferredBatch?.batchCode) {
+      batch = String(preferredBatch.batchCode).trim();
+    }
+    if (!expiry && preferredBatch?.expiryDate) {
+      expiry = String(preferredBatch.expiryDate).trim();
+    }
+    return { batch, expiry, remainingStock: Number(totalRem.toFixed(2)) };
+  }
+
+  // Fallback to Products catalog stockQty & batchNo/expiryDate
+  const prod = products.find((p) => {
+    const skuKey = normalizeLookupToken(p.sku);
+    const pNameKey = normalizeLookupToken(p.name);
+    return (codeKey && skuKey && skuKey === codeKey) || (nameKey && pNameKey && pNameKey === nameKey);
+  });
+
+  if (prod) {
+    if (!batch && prod.batchNo) batch = String(prod.batchNo).trim();
+    if (!expiry && prod.expiryDate) expiry = String(prod.expiryDate).trim();
+    const qty = Number(prod.stockQty);
+    return {
+      batch,
+      expiry,
+      remainingStock: Number.isFinite(qty) ? Number(qty.toFixed(2)) : null,
+    };
+  }
+
+  return { batch, expiry, remainingStock: null };
+}
+
+export function formatCcvTimestamp(raw: unknown): string {
+  if (!raw) return '—';
+  let date: Date | null = null;
+  if (raw instanceof Date) {
+    date = raw;
+  } else if (typeof raw === 'string' || typeof raw === 'number') {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  } else if (typeof raw === 'object' && raw !== null) {
+    const maybeTs = raw as { toDate?: () => Date; seconds?: number };
+    if (typeof maybeTs.toDate === 'function') {
+      const d = maybeTs.toDate();
+      if (d instanceof Date && !Number.isNaN(d.getTime())) date = d;
+    } else if (typeof maybeTs.seconds === 'number') {
+      date = new Date(maybeTs.seconds * 1000);
+    }
+  }
+  if (!date) return '—';
+
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mon = months[date.getMonth()];
+  const yy = String(date.getFullYear()).slice(-2);
+  let hh = date.getHours();
+  const min = String(date.getMinutes()).padStart(2, '0');
+  const ampm = hh >= 12 ? 'PM' : 'AM';
+  hh = hh % 12 || 12;
+  return `${dd}-${mon}-${yy} ${String(hh).padStart(2, '0')}:${min} ${ampm}`;
 }
 
 /**
  * Groups all items across invoices strictly by COMPANY (e.g., LISKO heading -> its items A-Z,
- * then STERIES heading -> its items A-Z), with optional per-invoice breakup and bottom invoice table.
+ * then STERIES heading -> its items A-Z), with batch/expiry separation, live print-time
+ * remaining stock, optional per-invoice breakup, and bottom invoice table.
  */
 export function buildConsolidatedStockSummary(
   invoices: CCVInvoiceRef[],
-  companyOrder: string[] = [...PRINCIPAL_COMPANIES]
+  companyOrder: string[] = [...PRINCIPAL_COMPANIES],
+  liveStockContext?: CCVLiveStockContext
 ): CCVConsolidatedSummary {
   const companyMap = new Map<string, Map<string, CCVConsolidatedItemRow>>();
 
@@ -513,7 +685,19 @@ export function buildConsolidatedStockSummary(
       const company = (line.company || 'GENERAL').trim().toUpperCase() || 'GENERAL';
       const prodName = (line.prodName || line.prodCode || 'Unnamed Item').trim();
       const prodCode = (line.prodCode || '').trim();
-      const itemKey = `${prodName.toUpperCase()}::${prodCode.toUpperCase()}`;
+      const split = splitBatchAndExpiry(line.batch, line.expiry);
+      const resolved = resolveItemLiveStockAndBatch(
+        {
+          prodCode,
+          prodName,
+          company,
+          batch: split.batch,
+          expiry: split.expiry,
+        },
+        liveStockContext
+      );
+      const batchKey = resolved.batch.toUpperCase();
+      const itemKey = `${prodName.toUpperCase()}::${prodCode.toUpperCase()}::${batchKey}`;
 
       let itemsMap = companyMap.get(company);
       if (!itemsMap) {
@@ -531,6 +715,9 @@ export function buildConsolidatedStockSummary(
           company,
           prodCode,
           prodName,
+          batch: resolved.batch,
+          expiry: resolved.expiry,
+          remainingStock: resolved.remainingStock,
           totalQty: 0,
           totalBonus: 0,
           totalUnits: 0,
@@ -538,6 +725,11 @@ export function buildConsolidatedStockSummary(
           breakup: [],
         };
         itemsMap.set(itemKey, row);
+      } else {
+        if (!row.expiry && resolved.expiry) row.expiry = resolved.expiry;
+        if (row.remainingStock === null && resolved.remainingStock !== null) {
+          row.remainingStock = resolved.remainingStock;
+        }
       }
 
       row.totalQty += qty;
@@ -575,17 +767,23 @@ export function buildConsolidatedStockSummary(
   let grandTotalQty = 0;
   let grandTotalBonus = 0;
   let grandTotalUnits = 0;
+  let missingBatchCount = 0;
 
   const companies: CCVCompanyStockSection[] = sortedCompanyNames.map((company) => {
     const itemsMap = companyMap.get(company)!;
     const items = Array.from(itemsMap.values()).sort((a, b) => {
       const nameCmp = a.prodName.localeCompare(b.prodName, 'en', { sensitivity: 'base' });
       if (nameCmp !== 0) return nameCmp;
-      return a.prodCode.localeCompare(b.prodCode, 'en', { sensitivity: 'base' });
+      const codeCmp = a.prodCode.localeCompare(b.prodCode, 'en', { sensitivity: 'base' });
+      if (codeCmp !== 0) return codeCmp;
+      return a.batch.localeCompare(b.batch, 'en', { sensitivity: 'base' });
     });
 
     items.forEach((item) => {
       item.breakup.sort((a, b) => compareInvoiceNumbers(a.invoiceNo, b.invoiceNo));
+      if (!item.batch || !item.expiry) {
+        missingBatchCount += 1;
+      }
     });
 
     const subtotalQty = items.reduce((s, r) => s + r.totalQty, 0);
@@ -629,6 +827,7 @@ export function buildConsolidatedStockSummary(
     grandTotalBonus,
     grandTotalUnits,
     grandTotalAmount,
+    missingBatchCount,
   };
 }
 

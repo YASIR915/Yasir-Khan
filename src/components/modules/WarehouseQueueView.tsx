@@ -19,8 +19,10 @@ import {
   CCVPermissionKey,
   CCVStatus,
   CurrencyCode,
+  Product,
   SalesmanDocument,
   SalesRep,
+  StockBatch,
   UserRole,
 } from '../../types/erp';
 import { ActorContext } from '../../lib/erpService';
@@ -39,6 +41,8 @@ interface WarehouseQueueViewProps {
   companyName: string;
   currency: CurrencyCode;
   companies: string[];
+  products?: Product[];
+  stockBatches?: StockBatch[];
   salesReps: SalesRep[];
   salesmen?: SalesmanDocument[];
   ccvs: CCVDocument[];
@@ -77,6 +81,8 @@ export function WarehouseQueueView({
   companyName,
   currency,
   companies,
+  products = [],
+  stockBatches = [],
   salesReps,
   salesmen = [],
   ccvs,
@@ -529,6 +535,8 @@ export function WarehouseQueueView({
         currency={currency}
         ccvLabel={ccvLabel}
         companyOrder={companies}
+        products={products}
+        stockBatches={stockBatches}
         canPrint={canPrint}
         onClose={() => setPreviewCcv(null)}
       />

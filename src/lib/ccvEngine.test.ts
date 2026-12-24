@@ -7,11 +7,21 @@ import {
   buildConsolidatedStockSummary,
   filterEligibleCcvInvoices,
   formatCcvNumber,
+  formatCcvTimestamp,
   makeCcvLockDocId,
   resolveInvoiceClosedCcv,
+  splitBatchAndExpiry,
   validateCcvTransition,
 } from './ccvEngine';
-import { CCVDocument, CCVInvoiceLock, CCVInvoiceRef, DistributionSale, ORG_ID } from '../types/erp';
+import {
+  CCVDocument,
+  CCVInvoiceLock,
+  CCVInvoiceRef,
+  DistributionSale,
+  ORG_ID,
+  Product,
+  StockBatch,
+} from '../types/erp';
 
 function makeDistSale(overrides: Partial<DistributionSale>): DistributionSale {
   return {
@@ -458,3 +468,108 @@ test('resolveInvoiceClosedCcv shows Unposted until closed in a CCV and ignores o
   assert.equal(inCancelled.isAssigned, false);
   assert.equal(inCancelled.label, 'Unposted');
 });
+
+test('CCV splits batch & expiry, separates distinct batches, and pulls live remaining stock at print time', () => {
+  assert.deepEqual(splitBatchAndExpiry('B-104 / 12-2027'), { batch: 'B-104', expiry: '12-2027' });
+  assert.deepEqual(splitBatchAndExpiry('LOT9 (Exp: 2028-03)'), { batch: 'LOT9', expiry: '2028-03' });
+  assert.deepEqual(splitBatchAndExpiry('X1', '05-2029'), { batch: 'X1', expiry: '05-2029' });
+
+  const invoices: CCVInvoiceRef[] = [
+    {
+      invoiceKey: 'inv:1',
+      lockId: 'l1',
+      source: 'manual_invoice',
+      invoiceNo: 'INV-1',
+      invoiceDate: '2026-12-24',
+      custCode: 'C1',
+      custName: 'City Pharmacy',
+      area: 'Kohat',
+      salesmanName: 'Ali',
+      amount: 3000,
+      items: [
+        { prodCode: 'P-1', prodName: 'Amoxil 250', company: 'LISKO', qty: 10, bonus: 1, amount: 1100, batch: 'B-101 / 08-2027' },
+        { prodCode: 'P-1', prodName: 'Amoxil 250', company: 'LISKO', qty: 5, bonus: 0, amount: 500, batch: 'B-202' },
+        { prodCode: 'P-2', prodName: 'NoBatch Item', company: 'LISKO', qty: 4, bonus: 0, amount: 400 },
+      ],
+    },
+  ];
+
+  const batchesAtPrintTime: StockBatch[] = [
+    {
+      id: 'sb1',
+      orgId: ORG_ID,
+      prodCode: 'P-1',
+      prodName: 'Amoxil 250',
+      batchCode: 'B-101',
+      expiryDate: '08-2027',
+      batchPrice: 100,
+      closingUnits: 42,
+      closingBonus: 0,
+      date: '2026-12-24',
+      createdBy: 'u1',
+    },
+    {
+      id: 'sb2',
+      orgId: ORG_ID,
+      prodCode: 'P-1',
+      prodName: 'Amoxil 250',
+      batchCode: 'B-202',
+      expiryDate: '11-2028',
+      batchPrice: 100,
+      closingUnits: 19,
+      closingBonus: 0,
+      date: '2026-12-24',
+      createdBy: 'u1',
+    },
+  ];
+  const products: Product[] = [
+    {
+      id: 'p2',
+      orgId: ORG_ID,
+      sku: 'P-2',
+      name: 'NoBatch Item',
+      category: 'LISKO',
+      unit: 'pack',
+      costPrice: 80,
+      unitPrice: 100,
+      stockQty: 7,
+      reorderLevel: 5,
+      status: 'active',
+      createdBy: 'u1',
+    },
+  ];
+
+  const summary = buildConsolidatedStockSummary(invoices, ['LISKO'], {
+    stockBatches: batchesAtPrintTime,
+    products,
+  });
+  const rows = summary.companies[0].items;
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].batch, 'B-101');
+  assert.equal(rows[0].expiry, '08-2027');
+  assert.equal(rows[0].remainingStock, 42);
+  assert.equal(rows[0].totalUnits, 11);
+  assert.equal(rows[0].totalAmount, 1100);
+
+  assert.equal(rows[1].batch, 'B-202');
+  assert.equal(rows[1].expiry, '11-2028');
+  assert.equal(rows[1].remainingStock, 19);
+
+  // Missing batch & expiry detected and counted, live fallback stock still shown
+  assert.equal(rows[2].prodCode, 'P-2');
+  assert.equal(rows[2].remainingStock, 7);
+  assert.equal(summary.missingBatchCount, 1);
+
+  // When stock updates before re-printing, summary immediately reflects new live stock
+  const updatedBatches = [{ ...batchesAtPrintTime[0], closingUnits: 25 }, batchesAtPrintTime[1]];
+  const reprinted = buildConsolidatedStockSummary(invoices, ['LISKO'], {
+    stockBatches: updatedBatches,
+    products,
+  });
+  assert.equal(reprinted.companies[0].items[0].remainingStock, 25);
+
+  // Compact timestamp formatting
+  assert.ok(formatCcvTimestamp('2026-12-24T06:55:00Z').includes('24-Dec-26'));
+  assert.equal(formatCcvTimestamp(null), '—');
+});
+

@@ -1,11 +1,19 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import { CCVDocument, CCVInvoiceRef, CCVMenuLabel, PRINCIPAL_COMPANIES } from '../types/erp';
+import {
+  CCVDocument,
+  CCVInvoiceRef,
+  CCVMenuLabel,
+  PRINCIPAL_COMPANIES,
+  Product,
+  StockBatch,
+} from '../types/erp';
 import {
   buildConsolidatedStockSummary,
   CCVGroupedReportRow,
   CCVReportType,
+  formatCcvTimestamp,
 } from './ccvEngine';
 import { formatMoney } from './rbac';
 
@@ -16,12 +24,22 @@ function formatNum(val: number): string {
   });
 }
 
+function formatVal(val: number): string {
+  return Number(val || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
 export function exportCcvPdf(params: {
   ccv: CCVDocument;
   companyName: string;
   ccvLabel?: CCVMenuLabel;
   includeBreakup?: boolean;
   companyOrder?: string[];
+  stockBatches?: StockBatch[];
+  products?: Product[];
+  printedAt?: Date;
   mode?: 'download' | 'print';
 }): void {
   const {
@@ -30,184 +48,218 @@ export function exportCcvPdf(params: {
     ccvLabel = 'CCV',
     includeBreakup = false,
     companyOrder = [...PRINCIPAL_COMPANIES],
+    stockBatches = [],
+    products = [],
+    printedAt = new Date(),
     mode = 'download',
   } = params;
 
-  const summary = buildConsolidatedStockSummary(ccv.invoices || [], companyOrder);
+  const summary = buildConsolidatedStockSummary(ccv.invoices || [], companyOrder, {
+    stockBatches,
+    products,
+  });
+  const createdLabel = formatCcvTimestamp(ccv.createdAt || ccv.ccvDate);
+  const printedLabel = formatCcvTimestamp(printedAt);
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
-  const marginX = 12;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 8;
 
-  // Header Banner
+  // Compact Header Banner (leaves maximum vertical space for items)
   doc.setFillColor(15, 23, 42);
-  doc.rect(marginX, 10, pageWidth - marginX * 2, 16, 'F');
+  doc.rect(marginX, 7, pageWidth - marginX * 2, 12.5, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.text(companyName.toUpperCase(), marginX + 4, 16.5);
+  doc.setFontSize(10.5);
+  doc.text(companyName.toUpperCase(), marginX + 3, 12.2);
+  doc.setFontSize(7.2);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    `CONSOLIDATED CHALLAN VOUCHER (${ccvLabel.toUpperCase()}) — BATCH, EXPIRY & LIVE REMAINING STOCK`,
+    marginX + 3,
+    16.8
+  );
+
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(`CONSOLIDATED CHALLAN VOUCHER (${ccvLabel.toUpperCase()}) — STOCK & INVOICE SUMMARY`, marginX + 4, 22.5);
+  doc.text(ccv.ccvNumber, pageWidth - marginX - 3, 12.2, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  doc.text(`Status: ${ccv.status}`, pageWidth - marginX - 3, 16.8, { align: 'right' });
 
-  doc.setFontSize(11);
-  doc.text(ccv.ccvNumber, pageWidth - marginX - 4, 17, { align: 'right' });
-  doc.setFontSize(8.5);
-  doc.text(`Status: ${ccv.status}`, pageWidth - marginX - 4, 22.5, { align: 'right' });
-
-  // CCV Metadata Grid
+  // Compact 2-Row Metadata Strip (includes Create Time + small Print Time)
   doc.setTextColor(15, 23, 42);
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.rect(marginX, 28, pageWidth - marginX * 2, 22, 'FD');
+  doc.rect(marginX, 20.5, pageWidth - marginX * 2, 13, 'FD');
 
-  doc.setFontSize(8.5);
+  doc.setFontSize(6.8);
   doc.setFont('helvetica', 'bold');
-  doc.text('Date:', marginX + 3, 33.5);
-  doc.text('Area:', marginX + 3, 39.5);
-  doc.text('Remarks:', marginX + 3, 45.5);
+  doc.text('Date:', marginX + 2.5, 25);
+  doc.text('Area:', marginX + 42, 25);
+  doc.text('Salesman:', marginX + 94, 25);
+  doc.text('Receiver:', marginX + 142, 25);
 
-  doc.text('Salesman / Booker:', marginX + 75, 33.5);
-  doc.text('Created By:', marginX + 75, 39.5);
-  doc.text('Receiver / Handover:', marginX + 75, 45.5);
+  doc.text('Created:', marginX + 2.5, 30.2);
+  doc.text('By:', marginX + 52, 30.2);
+  doc.text('Remarks:', marginX + 94, 30.2);
+  doc.setFontSize(6.0);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Print:', marginX + 150, 30.2);
 
   doc.setFont('helvetica', 'normal');
-  doc.text(ccv.ccvDate || '—', marginX + 18, 33.5);
-  doc.text(ccv.area || 'All Areas', marginX + 18, 39.5);
-  doc.text((ccv.remarks || '—').slice(0, 42), marginX + 18, 45.5);
+  doc.setFontSize(6.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(ccv.ccvDate || '—', marginX + 10.5, 25);
+  doc.text((ccv.area || 'All Areas').slice(0, 28), marginX + 50, 25);
+  doc.text((ccv.salesmanName || 'Unassigned').slice(0, 24), marginX + 108, 25);
+  const receiverLabel = ccv.handover ? ccv.handover.receiverName : 'Pending';
+  doc.text(receiverLabel.slice(0, 24), marginX + 155.5, 25);
 
-  doc.text(ccv.salesmanName || 'Unassigned', marginX + 107, 33.5);
-  doc.text(ccv.createdByName || 'Staff', marginX + 107, 39.5);
-  const receiverLabel = ccv.handover
-    ? `${ccv.handover.receiverName}${ccv.handover.receiverMobile ? ` (${ccv.handover.receiverMobile})` : ''}`
-    : 'Pending Handover';
-  doc.text(receiverLabel.slice(0, 40), marginX + 107, 45.5);
+  doc.text(createdLabel, marginX + 14, 30.2);
+  doc.text((ccv.createdByName || 'Staff').slice(0, 24), marginX + 57.5, 30.2);
+  doc.text((ccv.remarks || '—').slice(0, 30), marginX + 107, 30.2);
+  doc.setFontSize(6.0);
+  doc.setTextColor(71, 85, 105);
+  doc.text(printedLabel, marginX + 158, 30.2);
 
-  let cursorY = 55;
+  let cursorY = 36;
 
-  // Company-separated Stock Sections (e.g. LISKO heading -> its items A-Z, then STERIES heading -> its items A-Z)
+  // Company-separated dense Stock Sections (fits far more items per page)
   for (const section of summary.companies) {
-    if (cursorY > 255) {
+    if (cursorY > pageHeight - 28) {
       doc.addPage();
-      cursorY = 14;
+      cursorY = 10;
     }
 
     doc.setFillColor(226, 232, 240);
     doc.setDrawColor(148, 163, 184);
-    doc.rect(marginX, cursorY, pageWidth - marginX * 2, 7.5, 'FD');
+    doc.rect(marginX, cursorY, pageWidth - marginX * 2, 5.6, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
+    doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`COMPANY: ${section.company}`, marginX + 3, cursorY + 5.2);
-    doc.setFontSize(8.5);
+    doc.text(`COMPANY: ${section.company}`, marginX + 2.5, cursorY + 3.9);
+    doc.setFontSize(6.8);
     doc.text(
-      `Items: ${section.items.length}  |  Qty: ${formatNum(section.subtotalQty)}  |  Bonus: ${formatNum(section.subtotalBonus)}  |  Total Units: ${formatNum(section.subtotalUnits)}`,
-      pageWidth - marginX - 3,
-      cursorY + 5.2,
+      `Items: ${section.items.length}  |  Qty: ${formatNum(section.subtotalQty)}  |  Bonus: ${formatNum(section.subtotalBonus)}  |  Total: ${formatNum(section.subtotalUnits)}  |  Value: ${formatVal(section.subtotalAmount)}`,
+      pageWidth - marginX - 2.5,
+      cursorY + 3.9,
       { align: 'right' }
     );
-    cursorY += 8.5;
+    cursorY += 6.1;
 
-    const headRow = includeBreakup
-      ? [['#', 'Company', 'Item Name (A-Z)', 'Total Qty', 'Bonus', 'Units', 'Invoice-wise Breakup']]
-      : [['#', 'Company', 'Item Name (A-Z)', 'Code', 'Total Qty', 'Bonus', 'Total Units']];
+    const headRow = [
+      [
+        'Item Code',
+        'Item Name',
+        'Batch',
+        'Expiry',
+        'Qty',
+        'Bonus',
+        'Total',
+        'Rem. Stock',
+        'Value',
+      ],
+    ];
 
-    const bodyRows = section.items.map((item, idx) => {
-      if (includeBreakup) {
-        const breakupStr = item.breakup
-          .map((b) => `#${b.invoiceNo}: ${formatNum(b.qty)}${b.bonus > 0 ? `+${formatNum(b.bonus)}` : ''}`)
-          .join(', ');
-        return [
-          String(idx + 1),
-          section.company,
-          item.prodName,
-          formatNum(item.totalQty),
-          formatNum(item.totalBonus),
-          formatNum(item.totalUnits),
-          breakupStr,
-        ];
-      }
+    const bodyRows = section.items.map((item) => {
+      const nameCell = includeBreakup
+        ? `${item.prodName}\n[${item.breakup
+            .map((b) => `#${b.invoiceNo}:${formatNum(b.qty)}${b.bonus > 0 ? `+${formatNum(b.bonus)}` : ''}`)
+            .join(', ')}]`
+        : item.prodName;
       return [
-        String(idx + 1),
-        section.company,
-        item.prodName,
         item.prodCode || '—',
+        nameCell,
+        item.batch || '—',
+        item.expiry || '—',
         formatNum(item.totalQty),
         formatNum(item.totalBonus),
         formatNum(item.totalUnits),
+        item.remainingStock !== null ? formatNum(item.remainingStock) : '—',
+        formatVal(item.totalAmount),
       ];
     });
 
-    bodyRows.push(
-      includeBreakup
-        ? [
-            '',
-            section.company,
-            `Subtotal (${section.company})`,
-            formatNum(section.subtotalQty),
-            formatNum(section.subtotalBonus),
-            formatNum(section.subtotalUnits),
-            '',
-          ]
-        : [
-            '',
-            section.company,
-            `Subtotal (${section.company})`,
-            '',
-            formatNum(section.subtotalQty),
-            formatNum(section.subtotalBonus),
-            formatNum(section.subtotalUnits),
-          ]
-    );
+    bodyRows.push([
+      '',
+      `Subtotal (${section.company})`,
+      '',
+      '',
+      formatNum(section.subtotalQty),
+      formatNum(section.subtotalBonus),
+      formatNum(section.subtotalUnits),
+      '',
+      formatVal(section.subtotalAmount),
+    ]);
 
     autoTable(doc, {
       startY: cursorY,
-      margin: { left: marginX, right: marginX },
+      margin: { left: marginX, right: marginX, top: 8, bottom: 10 },
       head: headRow,
       body: bodyRows,
       theme: 'grid',
-      styles: { fontSize: 8, cellPadding: 1.8, textColor: [15, 23, 42] },
-      headStyles: { fillColor: [51, 65, 85], textColor: 255, fontStyle: 'bold' },
+      rowPageBreak: 'avoid',
+      styles: {
+        fontSize: 6.7,
+        cellPadding: { top: 0.9, right: 1.2, bottom: 0.9, left: 1.2 },
+        lineWidth: 0.15,
+        lineColor: [203, 213, 225],
+        textColor: [15, 23, 42],
+        overflow: 'linebreak',
+      },
+      headStyles: {
+        fillColor: [30, 41, 59],
+        textColor: 255,
+        fontStyle: 'bold',
+        fontSize: 6.5,
+        cellPadding: { top: 1.2, right: 1.2, bottom: 1.2, left: 1.2 },
+      },
       didParseCell: (data) => {
         if (data.section === 'body' && data.row.index === bodyRows.length - 1) {
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.fillColor = [241, 245, 249];
         }
+        // Highlight missing batch/expiry subtly
+        if (
+          data.section === 'body' &&
+          data.row.index < bodyRows.length - 1 &&
+          (data.column.index === 2 || data.column.index === 3) &&
+          data.cell.text[0] === '—'
+        ) {
+          data.cell.styles.textColor = [180, 83, 9];
+          data.cell.styles.fontStyle = 'bold';
+        }
       },
-      columnStyles: includeBreakup
-        ? {
-            0: { cellWidth: 8, halign: 'center' },
-            1: { cellWidth: 22 },
-            2: { cellWidth: 50 },
-            3: { cellWidth: 16, halign: 'right' },
-            4: { cellWidth: 14, halign: 'right' },
-            5: { cellWidth: 16, halign: 'right' },
-            6: { cellWidth: 'auto' },
-          }
-        : {
-            0: { cellWidth: 9, halign: 'center' },
-            1: { cellWidth: 24 },
-            2: { cellWidth: 'auto' },
-            3: { cellWidth: 24 },
-            4: { cellWidth: 20, halign: 'right' },
-            5: { cellWidth: 18, halign: 'right' },
-            6: { cellWidth: 22, halign: 'right' },
-          },
+      columnStyles: {
+        0: { cellWidth: 20 },
+        1: { cellWidth: 'auto' },
+        2: { cellWidth: 21 },
+        3: { cellWidth: 16, halign: 'center' },
+        4: { cellWidth: 12, halign: 'right' },
+        5: { cellWidth: 12, halign: 'right' },
+        6: { cellWidth: 13, halign: 'right', fontStyle: 'bold' },
+        7: { cellWidth: 17, halign: 'right' },
+        8: { cellWidth: 20, halign: 'right' },
+      },
     });
 
     const lastAuto = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
-    cursorY = (lastAuto?.finalY || cursorY) + 5;
+    cursorY = (lastAuto?.finalY || cursorY) + 3.2;
   }
 
-  // Bottom Section: Included Invoices List & Grand Total
-  if (cursorY > 240) {
+  // Bottom Section: Compact Included Invoices List & Grand Total
+  if (cursorY > pageHeight - 36) {
     doc.addPage();
-    cursorY = 14;
+    cursorY = 10;
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(7.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(`INCLUDED INVOICES LIST (${summary.invoiceList.length} Invoices)`, marginX, cursorY + 2);
-  cursorY += 4.5;
+  doc.text(`INCLUDED INVOICES (${summary.invoiceList.length})`, marginX, cursorY + 2);
+  cursorY += 3.2;
 
   const invBody = summary.invoiceList.map((inv, idx) => [
     String(idx + 1),
@@ -222,7 +274,7 @@ export function exportCcvPdf(params: {
     '',
     'GRAND TOTAL',
     `${summary.invoiceList.length} Inv`,
-    `Total Units: ${formatNum(summary.grandTotalUnits)}`,
+    `Qty: ${formatNum(summary.grandTotalQty)} + Bon: ${formatNum(summary.grandTotalBonus)} = ${formatNum(summary.grandTotalUnits)}`,
     '',
     '',
     formatMoney(summary.grandTotalAmount, 'PKR'),
@@ -230,12 +282,18 @@ export function exportCcvPdf(params: {
 
   autoTable(doc, {
     startY: cursorY,
-    margin: { left: marginX, right: marginX },
+    margin: { left: marginX, right: marginX, top: 8, bottom: 10 },
     head: [['#', 'Invoice No', 'Date', 'Customer', 'Area', 'Salesman', 'Amount']],
     body: invBody,
     theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 1.8, textColor: [15, 23, 42] },
-    headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+    styles: {
+      fontSize: 6.7,
+      cellPadding: { top: 0.9, right: 1.2, bottom: 0.9, left: 1.2 },
+      textColor: [15, 23, 42],
+      lineWidth: 0.15,
+      lineColor: [203, 213, 225],
+    },
+    headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', fontSize: 6.5 },
     didParseCell: (data) => {
       if (data.section === 'body' && data.row.index === invBody.length - 1) {
         data.cell.styles.fontStyle = 'bold';
@@ -243,37 +301,53 @@ export function exportCcvPdf(params: {
       }
     },
     columnStyles: {
-      0: { cellWidth: 8, halign: 'center' },
+      0: { cellWidth: 7, halign: 'center' },
       1: { cellWidth: 22 },
-      2: { cellWidth: 22 },
+      2: { cellWidth: 18 },
       3: { cellWidth: 'auto' },
-      4: { cellWidth: 26 },
-      5: { cellWidth: 26 },
-      6: { cellWidth: 28, halign: 'right' },
+      4: { cellWidth: 24 },
+      5: { cellWidth: 24 },
+      6: { cellWidth: 26, halign: 'right' },
     },
   });
 
   const lastTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
-  let sigY = (lastTable?.finalY || cursorY) + 12;
-  if (sigY > 265) {
+  let sigY = (lastTable?.finalY || cursorY) + 10;
+  if (sigY > pageHeight - 16) {
     doc.addPage();
-    sigY = 20;
+    sigY = 18;
   }
 
-  doc.setFontSize(8.5);
+  doc.setFontSize(7);
   doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
   doc.line(marginX, sigY, marginX + 48, sigY);
-  doc.text(`Prepared By: ${ccv.createdByName || 'Staff'}`, marginX, sigY + 4.5);
+  doc.text(`Prepared By: ${ccv.createdByName || 'Staff'}`, marginX, sigY + 3.5);
 
-  doc.line(marginX + 68, sigY, marginX + 116, sigY);
-  doc.text('Warehouse Checked By', marginX + 68, sigY + 4.5);
+  doc.line(marginX + 70, sigY, marginX + 118, sigY);
+  doc.text('Warehouse Checked By', marginX + 70, sigY + 3.5);
 
-  doc.line(marginX + 136, sigY, pageWidth - marginX, sigY);
+  doc.line(marginX + 140, sigY, pageWidth - marginX, sigY);
   doc.text(
     ccv.handover ? `Received By: ${ccv.handover.receiverName}` : 'Receiver Signature & Date',
-    marginX + 136,
-    sigY + 4.5
+    marginX + 140,
+    sigY + 3.5
   );
+
+  // Small print timestamp & page numbers on every page
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFontSize(5.8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Created: ${createdLabel}  |  Printed: ${printedLabel}  (Live remaining stock as of print time)`,
+      marginX,
+      pageHeight - 4
+    );
+    doc.text(`Page ${p} / ${totalPages}`, pageWidth - marginX, pageHeight - 4, { align: 'right' });
+  }
 
   if (mode === 'print') {
     doc.autoPrint();

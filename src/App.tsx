@@ -2565,6 +2565,7 @@ function ErpWorkspace() {
                 }
                 itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
                 products={products}
+                stockBatches={stockBatches}
                 salesReps={salesReps}
                 salesmen={salesmen}
                 ccvs={ccvs}
@@ -2583,6 +2584,8 @@ function ErpWorkspace() {
               companyName={companyDisplayName}
               currency={settings.currency}
               companies={effectiveCompanies}
+              products={products}
+              stockBatches={stockBatches}
               salesReps={salesReps}
               salesmen={salesmen}
               ccvs={ccvs}

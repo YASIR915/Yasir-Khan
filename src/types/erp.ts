@@ -1055,6 +1055,7 @@ export interface CCVInvoiceItemLine {
   bonus: number;
   amount: number;
   batch?: string;
+  expiry?: string;
 }
 
 export interface CCVInvoiceRef {
