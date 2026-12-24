@@ -106,6 +106,7 @@ import {
   isOfflineProvisionalNumber,
   reserveNextDeviceOfflineSequence,
 } from './multiUserSafetyEngine';
+import { emitLiveSyncEvent } from './liveSyncClient';
 import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
@@ -180,6 +181,7 @@ export async function logAudit(
       summary: clampText(summary, FIELD_LIMITS.MAX_SUMMARY),
       createdAt: serverTimestamp(),
     });
+    void emitLiveSyncEvent({ module, action, targetId });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

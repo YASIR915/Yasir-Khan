@@ -201,8 +201,10 @@ export async function staffUsernameLogin(
       );
     }
     if (res.status === 404 || (!isJson && rawText.trim().startsWith('<'))) {
+      const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+      const targetDisplay = API_BASE_URL ? loginUrl : `${currentOrigin}${loginUrl}`;
       throw new Error(
-        `Login endpoint unreachable (HTTP ${res.status}). Verify VITE_API_BASE_URL points to your Published ERP server URL.`
+        `Login backend not found (HTTP ${res.status}) at ${targetDisplay}. This link is serving static frontend files only (no Node/Express server). Open the live Dev/Published server URL — or rebuild APK with VITE_API_BASE_URL.`
       );
     }
     throw new Error(data.error || `Login failed (HTTP ${res.status}).`);

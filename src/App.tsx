@@ -204,6 +204,7 @@ import {
   saveBackupToServer,
   syncErpWorkspaceToServer,
 } from './lib/serverAuthClient';
+import { startLiveSyncSubscription } from './lib/liveSyncClient';
 import {
   BACKUP_INTERVAL_MS,
   BackupPreferences,
@@ -529,9 +530,20 @@ function ErpWorkspace() {
     [effectiveRole]
   );
 
-  const loadWorkspaceData = useCallback(async () => {
+  const reloadInFlightRef = useRef(false);
+  const queuedSilentReloadRef = useRef(false);
+
+  const executeWorkspaceLoad = useCallback(async (options?: { silent?: boolean }) => {
+    const isSilent = Boolean(options?.silent);
     if (!authReady || !profile || profile.status !== 'active') return;
-    setLoadingData(true);
+    if (isSilent && reloadInFlightRef.current) {
+      queuedSilentReloadRef.current = true;
+      return;
+    }
+    reloadInFlightRef.current = true;
+    if (!isSilent) {
+      setLoadingData(true);
+    }
     const currentActor: ActorContext = {
       uid: profile.uid,
       displayName: profile.displayName,
@@ -880,9 +892,56 @@ function ErpWorkspace() {
         });
       }
     } finally {
-      setLoadingData(false);
+      reloadInFlightRef.current = false;
+      if (!isSilent) {
+        setLoadingData(false);
+      }
+      if (queuedSilentReloadRef.current) {
+        queuedSilentReloadRef.current = false;
+        void executeWorkspaceLoad({ silent: true });
+      }
     }
   }, [authReady, authMode, isOfflineSession, firebaseUser, profile, applyDatasetState, recordSyncTimestamp]);
+
+  const loadWorkspaceData = useCallback(async () => {
+    await executeWorkspaceLoad({ silent: false });
+  }, [executeWorkspaceLoad]);
+
+  const executeWorkspaceLoadRef = useRef(executeWorkspaceLoad);
+  useEffect(() => {
+    executeWorkspaceLoadRef.current = executeWorkspaceLoad;
+  }, [executeWorkspaceLoad]);
+
+  // Real-time multi-device push sync (SSE on server + BroadcastChannel for same-PC tabs)
+  useEffect(() => {
+    if (
+      !authReady ||
+      !profile ||
+      profile.status !== 'active' ||
+      authMode === 'offline_admin' ||
+      (authMode === 'staff' && isOfflineSession)
+    ) {
+      return;
+    }
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSilentRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void executeWorkspaceLoadRef.current({ silent: true });
+      }, 120);
+    };
+
+    const unsubscribe = startLiveSyncSubscription({
+      onRemoteChange: scheduleSilentRefresh,
+      onReconnect: scheduleSilentRefresh,
+    });
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsubscribe();
+    };
+  }, [authReady, profile?.uid, profile?.status, authMode, isOfflineSession]);
 
   // Hydrate offline dataset cache immediately on startup for zero-delay offline UX
   useEffect(() => {

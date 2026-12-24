@@ -479,6 +479,124 @@ async function createServer() {
     next();
   });
 
+  // ---------------------------------------------------------------------------
+  // Real-Time Multi-Device Live Sync Hub (SSE) — same LAN IP & hosted clients
+  // ---------------------------------------------------------------------------
+  interface LiveSseClient {
+    id: string;
+    uid: string;
+    res: Response;
+  }
+  const MAX_LIVE_SSE_CLIENTS = 250;
+  const liveClients = new Set<LiveSseClient>();
+  let liveServerSeq = 0;
+
+  const broadcastLiveEvent = (params: {
+    id?: string;
+    module: string;
+    action: string;
+    targetId?: string;
+    actorUid?: string;
+    actorName?: string;
+    sourceClientId?: string;
+  }): number => {
+    liveServerSeq += 1;
+    const payload = {
+      id:
+        typeof params.id === 'string' && params.id.trim()
+          ? params.id.trim().slice(0, 80)
+          : `srv_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      serverSeq: liveServerSeq,
+      module: String(params.module || 'erp').slice(0, 40),
+      action: String(params.action || 'change').slice(0, 80),
+      targetId: typeof params.targetId === 'string' ? params.targetId.slice(0, 120) : undefined,
+      actorUid: typeof params.actorUid === 'string' ? params.actorUid.slice(0, 120) : undefined,
+      actorName: typeof params.actorName === 'string' ? params.actorName.slice(0, 80) : undefined,
+      sourceClientId:
+        typeof params.sourceClientId === 'string' ? params.sourceClientId.slice(0, 40) : undefined,
+      ts: new Date().toISOString(),
+    };
+    const frame = `event: erp_change\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of Array.from(liveClients)) {
+      try {
+        client.res.write(frame);
+      } catch {
+        liveClients.delete(client);
+      }
+    }
+    return liveServerSeq;
+  };
+
+  app.get('/api/erp/live-events', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required for live sync stream.' });
+      return;
+    }
+    if (liveClients.size >= MAX_LIVE_SSE_CLIENTS) {
+      res.status(503).json({ error: 'Live sync stream capacity reached. Retry shortly.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const client: LiveSseClient = {
+      id: crypto.randomBytes(6).toString('hex'),
+      uid: caller.uid,
+      res,
+    };
+    liveClients.add(client);
+
+    res.write(
+      `event: connected\ndata: ${JSON.stringify({ serverSeq: liveServerSeq, ts: new Date().toISOString() })}\n\n`
+    );
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        liveClients.delete(client);
+      }
+    }, 20000);
+
+    const cleanup = () => {
+      clearInterval(keepAlive);
+      liveClients.delete(client);
+    };
+    req.on('close', cleanup);
+    res.on('error', cleanup);
+  });
+
+  app.post('/api/erp/live-emit', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const moduleName = typeof body.module === 'string' && body.module.trim() ? body.module.trim() : 'erp';
+    const action = typeof body.action === 'string' && body.action.trim() ? body.action.trim() : 'change';
+    const targetId = typeof body.targetId === 'string' ? body.targetId.trim() : undefined;
+    const sourceClientId = typeof body.sourceClientId === 'string' ? body.sourceClientId.trim() : undefined;
+    const eventId = typeof body.id === 'string' ? body.id.trim() : undefined;
+
+    const seq = broadcastLiveEvent({
+      id: eventId,
+      module: moduleName,
+      action,
+      targetId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+      sourceClientId,
+    });
+    res.json({ ok: true, serverSeq: seq, clients: liveClients.size });
+  });
+
   // Public app build/version check for automatic client updates without manual reinstall
   app.get('/api/app-version', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -797,6 +915,12 @@ async function createServer() {
       syncedBy: caller.uid,
     };
     saveState(state);
+    broadcastLiveEvent({
+      module: 'workspace',
+      action: 'workspace.sync',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
     res.json({ synced: true, pendingCount: state.pendingMutations.length });
   });
 
@@ -1080,6 +1204,13 @@ async function createServer() {
     };
     state.pendingMutations.push(mutation);
     saveState(state);
+    broadcastLiveEvent({
+      module: collection,
+      action: `${collection}.${op}`,
+      targetId: docId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
 
     res.json({ ok: true, mutationId: mutation.id });
   });
@@ -1543,6 +1674,12 @@ async function createServer() {
           });
         }
         saveState(state);
+        broadcastLiveEvent({
+          module: 'ccv',
+          action: 'ccv.action',
+          actorUid: caller.uid,
+          actorName: caller.displayName,
+        });
         res.json({ ccv: updated });
         return;
       }
@@ -1607,6 +1744,12 @@ async function createServer() {
       updatedBy: caller.uid,
     };
     saveState(state);
+    broadcastLiveEvent({
+      module: 'extensions',
+      action: 'extensions.save',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
     res.json({ saved: true, updatedAt: state.extensions.updatedAt });
   });
 
