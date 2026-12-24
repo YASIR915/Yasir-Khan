@@ -2626,6 +2626,7 @@ function ErpWorkspace() {
                 partyLedgerNotes={partyLedgerNotes}
                 bookerOrders={bookerOrders}
                 salarySlips={salarySlips}
+                expenses={expenses}
                 onRefresh={loadWorkspaceData}
                 notify={(msg, tone) =>
                   setActionBanner({

@@ -29,6 +29,8 @@ import {
   Wifi,
   Download,
   TrendingUp,
+  Users,
+  X,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -92,6 +94,9 @@ import { enqueueOfflineAction, isLikelyOfflineError } from '../../lib/offlineQue
 import { useOnlineStatus } from '../../lib/usePWAInstall';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { useUnsavedWorkGuard } from '../../lib/updateManager';
+import { useMenuPresence } from '../../hooks/useMenuPresence';
+import { getOrCreateDeviceCode } from '../../lib/multiUserSafetyEngine';
+import { calcDiscountAmountFromPct } from '../../lib/opsEnhancementsEngine';
 import {
   buildItemGroupLookup,
   decodeGroupKey,
@@ -229,6 +234,20 @@ export function MobileBookerView({
   const canOverrideSettlement = rbac.canChangeInvoiceSettlementAccount(role);
   const isTargetOnlyMode = role === 'employee';
   const isOnline = useOnlineStatus();
+  const menuPeers = useMenuPresence('booker', actor.displayName);
+  const [convertModalOrder, setConvertModalOrder] = useState<BookerOrder | null>(null);
+  const [convertSalesman, setConvertSalesman] = useState('');
+  const [convertLines, setConvertLines] = useState<
+    Array<{
+      prodCode: string;
+      prodName: string;
+      qty: number;
+      tpRate: number;
+      batchExp: string;
+      bonus: number;
+      discPct: number;
+    }>
+  >([]);
   const todayStr = getLocalDateKey();
   const todayWeekdayKey = getWeekdayKeyForDate(todayStr);
   const defaultMonth = todayStr.slice(0, 7);
@@ -313,7 +332,7 @@ export function MobileBookerView({
   }, [activeDashboardRep, groupLookup.allGroupKeys]);
 
   useEffect(() => {
-    if (isTargetOnlyMode && activeTab !== 'dashboard') {
+    if (isTargetOnlyMode && activeTab === 'queue') {
       setActiveTab('dashboard');
     }
   }, [isTargetOnlyMode, activeTab]);
@@ -1349,7 +1368,7 @@ export function MobileBookerView({
         if (i !== idx) return line;
         const next = { ...line, ...patch };
         next.qty = Math.max(1, Number(next.qty) || 1);
-        next.bonus = Math.max(0, Number(next.bonus) || 0);
+        next.bonus = isTargetOnlyMode ? 0 : Math.max(0, Number(next.bonus) || 0);
         next.tpRate = Math.max(0, Number(next.tpRate) || 0);
         next.mrp = Math.max(0, Number(next.mrp) || 0);
         next.lineTotalTp = Number((next.qty * next.tpRate).toFixed(2));
@@ -1407,7 +1426,7 @@ export function MobileBookerView({
       partyAddress: partyAddress || undefined,
       companies: selectedCompanies.length > 0 ? selectedCompanies : ['LISKO'],
       orderDate,
-      items: lines,
+      items: isTargetOnlyMode ? lines.map((l) => ({ ...l, bonus: 0 })) : lines,
       notes: notes.trim() || undefined,
       accountOn: dualSelection.accountOn,
       settlementPartyId: dualSelection.isFake ? dualSelection.settlementPartyId : undefined,
@@ -1429,7 +1448,7 @@ export function MobileBookerView({
         setOrderSettlementPartyId('');
         setFeedback({
           kind: 'success',
-          text: `Offline Mode: Order for ${custName} (${totals.totalPacks} packs, ${formatMoney(totals.totalTpValue, 'PKR')}) saved offline and will auto-sync online.`,
+          text: `Offline Mode (Terminal ${getOrCreateDeviceCode()}): Order for ${custName} (${totals.totalPacks} packs, ${formatMoney(totals.totalTpValue, 'PKR')}) saved offline and will auto-sync online.`,
         });
         return;
       }
@@ -1444,9 +1463,13 @@ export function MobileBookerView({
         setOrderSettlementPartyId('');
         setFeedback({
           kind: 'success',
-          text: `Order submitted for ${custName} (${totals.totalPacks}+${totals.totalBonus} packs, TP ${formatMoney(totals.totalTpValue, 'PKR')}).`,
+          text: isTargetOnlyMode
+            ? `Order submitted for ${custName} (${totals.totalPacks} packs, TP ${formatMoney(totals.totalTpValue, 'PKR')}). Computer Operator will assign Batch, Bonus & Disc %.`
+            : `Order submitted for ${custName} (${totals.totalPacks}+${totals.totalBonus} packs, TP ${formatMoney(totals.totalTpValue, 'PKR')}).`,
         });
-        setActiveTab('queue');
+        if (!isTargetOnlyMode) {
+          setActiveTab('queue');
+        }
         await onReload();
       } catch (err) {
         if (isLikelyOfflineError(err)) {
@@ -1478,14 +1501,71 @@ export function MobileBookerView({
     }
   };
 
-  const handleConvertOrder = async (order: BookerOrder) => {
+  const handleConvertOrder = (order: BookerOrder) => {
+    const matchedRep = order.repId ? salesReps.find((r) => r.id === order.repId) : undefined;
+    setConvertSalesman(matchedRep?.repName || order.bookerName || '');
+    setConvertLines(
+      order.items.map((line) => {
+        const matchedProd = products.find(
+          (p) =>
+            p.sku.toUpperCase() === line.prodCode.toUpperCase() ||
+            p.name.toLowerCase() === line.prodName.toLowerCase()
+        );
+        const defaultBatchExp = [matchedProd?.batchNo, matchedProd?.expiryDate]
+          .filter(Boolean)
+          .join(' / ');
+        return {
+          prodCode: line.prodCode,
+          prodName: line.prodName,
+          qty: line.qty,
+          tpRate: line.tpRate,
+          batchExp: defaultBatchExp,
+          bonus: line.bonus || 0,
+          discPct: 0,
+        };
+      })
+    );
+    setConvertModalOrder(order);
+  };
+
+  const handleConfirmConvertOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertModalOrder) return;
+    if (!convertSalesman.trim()) {
+      setFeedback({
+        kind: 'error',
+        text: 'Select a Salesman / MR before converting this order to an invoice.',
+      });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
-      await convertBookerOrderToInvoice(actor, order, customers, products, settings.invoicePrefix, salesReps);
+      const lineOverrides = convertLines.map((line) => ({
+        prodCode: line.prodCode,
+        batchExp: line.batchExp.trim() || undefined,
+        bonus: Math.max(0, Math.round(Number(line.bonus) || 0)),
+        discountAmount: calcDiscountAmountFromPct(
+          Math.max(0, Number(line.discPct) || 0),
+          line.qty * line.tpRate
+        ),
+      }));
+      await convertBookerOrderToInvoice(
+        actor,
+        convertModalOrder,
+        customers,
+        products,
+        settings.invoicePrefix,
+        salesReps,
+        convertSalesman.trim(),
+        lineOverrides
+      );
+      const orderNo = convertModalOrder.orderNumber;
+      setConvertModalOrder(null);
+      setConvertLines([]);
       setFeedback({
         kind: 'success',
-        text: `Order ${order.orderNumber} converted into an issued Distribution Invoice.`,
+        text: `Order ${orderNo} converted into an issued Distribution Invoice with operator Batch, Bonus & Disc %.`,
       });
       await onReload();
     } catch (err) {
@@ -1594,13 +1674,13 @@ export function MobileBookerView({
             <Smartphone className="w-4 h-4 text-blue-700 shrink-0" />
             <h2 className="text-base font-semibold text-slate-900 truncate">
               {isTargetOnlyMode
-                ? 'My Monthly Targets & 9:00 AM Attendance'
+                ? 'My Targets, Hazri & QTY-Only Order Booking'
                 : 'Mobile App · Targets, 9 AM Hazri & Field Orders'}
             </h2>
           </div>
           <p className="text-xs text-slate-500 mt-1">
             {isTargetOnlyMode
-              ? `${actor.displayName} · Value % & Unit % Targets · 9:00 AM Fingerprint Hazri · Live Field GPS`
+              ? `${actor.displayName} · Value % & Unit % Targets · QTY-Only Orders (Batch/Bonus/Disc by Operator)`
               : `${actor.displayName} · Value & Unit Target Progress · TP (-15%) Field Orders · 5:00 PM Report`}
           </p>
         </div>
@@ -1694,29 +1774,29 @@ export function MobileBookerView({
         </div>
       </section>
 
-      {/* Desktop / Tablet Segmented Tab Bar (Hidden for Field Boys -> Target-Only View) */}
-      {!isTargetOnlyMode && (
-        <div className="hidden md:flex items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl w-fit">
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'dashboard' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <BarChart2 className="w-4 h-4" />
-            <span>Mobile Dashboard (Target %)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('order')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'order' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ShoppingBag className="w-4 h-4" />
-            <span>Book New Order (TP)</span>
-          </button>
+      {/* Desktop / Tablet Segmented Tab Bar (Bookers see Targets + QTY-Only Order Entry; Queue is Operator/Admin only) */}
+      <div className="hidden md:flex items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveTab('dashboard')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'dashboard' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <BarChart2 className="w-4 h-4" />
+          <span>Mobile Dashboard (Target %)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('order')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'order' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4" />
+          <span>{isTargetOnlyMode ? 'Book Order (QTY Only)' : 'Book New Order (TP)'}</span>
+        </button>
+        {!isTargetOnlyMode && (
           <button
             type="button"
             onClick={() => setActiveTab('queue')}
@@ -1727,8 +1807,8 @@ export function MobileBookerView({
             <ClipboardList className="w-4 h-4" />
             <span>Orders Queue ({pendingOrdersCount})</span>
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {feedback && (
         <div
@@ -1820,7 +1900,13 @@ export function MobileBookerView({
                 {!isOnline && (
                   <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
                     <WifiOff className="w-3 h-3" />
-                    <span>Offline Mode Ready</span>
+                    <span>Offline Mode Ready · Terminal: {getOrCreateDeviceCode()}</span>
+                  </span>
+                )}
+                {menuPeers.length > 0 && (
+                  <span className="inline-flex items-center gap-1 text-teal-700 font-medium">
+                    <Users className="w-3 h-3" />
+                    <span>{menuPeers.length + 1} tabs active in this menu</span>
                   </span>
                 )}
               </div>
@@ -2687,16 +2773,23 @@ export function MobileBookerView({
         </div>
       )}
 
-      {/* TAB 2: MOBILE ORDER BOOKING (Manager/Admin only; hidden from Field Boys) */}
-      {!isTargetOnlyMode && activeTab === 'order' && (
+      {/* TAB 2: MOBILE ORDER BOOKING (Bookers enter QTY-only; Operator sets Batch/Bonus/Disc% at invoice conversion) */}
+      {activeTab === 'order' && (
         <section className="bg-white border border-slate-200 rounded-2xl p-5 max-w-3xl mx-auto w-full space-y-5">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200">
             <div className="flex items-center gap-2">
               <ShoppingBag className="w-4 h-4 text-slate-700" />
-              <h3 className="text-sm font-semibold text-slate-900">New Field Order (Trade Price -15%)</h3>
+              <h3 className="text-sm font-semibold text-slate-900">
+                {isTargetOnlyMode ? 'New Booking Order (QTY Only)' : 'New Field Order (Trade Price -15%)'}
+              </h3>
             </div>
             <span className="text-xs font-mono text-slate-500">{actor.displayName}</span>
           </div>
+          {isTargetOnlyMode && (
+            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              Select Party, Item, and QTY only. Batch, Bonus &amp; Disc % will be assigned by Computer Operator when generating the official invoice.
+            </p>
+          )}
 
           <form onSubmit={handleSubmitOrder} className="space-y-4">
             {/* Party Selection */}
@@ -2960,19 +3053,20 @@ export function MobileBookerView({
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className={`grid grid-cols-2 ${isTargetOnlyMode ? 'sm:grid-cols-3' : 'sm:grid-cols-4'} gap-2.5`}>
                       <div>
                         <label className="block text-[11px] text-slate-500 mb-1">MRP</label>
                         <input
                           type="number"
                           step="0.01"
                           min="0"
+                          disabled={isTargetOnlyMode}
                           value={line.mrp}
                           onChange={(e) => {
                             const mrp = Number(e.target.value) || 0;
                             updateLine(idx, { mrp, tpRate: calcTpFromMrp(mrp) });
                           }}
-                          className="w-full min-h-[44px] px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                          className="w-full min-h-[44px] px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-600"
                         />
                       </div>
                       <div>
@@ -2981,12 +3075,13 @@ export function MobileBookerView({
                           type="number"
                           step="0.01"
                           min="0"
+                          disabled={isTargetOnlyMode}
                           value={line.tpRate}
                           onChange={(e) => {
                             const tpRate = Number(e.target.value) || 0;
                             updateLine(idx, { tpRate, mrp: calcMrpFromTp(tpRate) });
                           }}
-                          className="w-full min-h-[44px] px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                          className="w-full min-h-[44px] px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-600"
                         />
                       </div>
                       <div>
@@ -3017,38 +3112,48 @@ export function MobileBookerView({
                           </button>
                         </div>
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-500 mb-1">Bonus</label>
-                        <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => updateLine(idx, { bonus: Math.max(0, line.bonus - 1) })}
-                            className="min-h-[44px] min-w-[38px] flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-slate-700"
-                            aria-label="Decrease bonus"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            min="0"
-                            value={line.bonus}
-                            onChange={(e) => updateLine(idx, { bonus: Number(e.target.value) || 0 })}
-                            className="w-full min-h-[44px] px-1 py-2 text-center text-xs font-mono border-x border-slate-200"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateLine(idx, { bonus: line.bonus + 1 })}
-                            className="min-h-[44px] min-w-[38px] flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-slate-700"
-                            aria-label="Increase bonus"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
+                      {!isTargetOnlyMode && (
+                        <div>
+                          <label className="block text-[11px] text-slate-500 mb-1">Bonus</label>
+                          <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => updateLine(idx, { bonus: Math.max(0, line.bonus - 1) })}
+                              className="min-h-[44px] min-w-[38px] flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-slate-700"
+                              aria-label="Decrease bonus"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              value={line.bonus}
+                              onChange={(e) => updateLine(idx, { bonus: Number(e.target.value) || 0 })}
+                              className="w-full min-h-[44px] px-1 py-2 text-center text-xs font-mono border-x border-slate-200"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => updateLine(idx, { bonus: line.bonus + 1 })}
+                              className="min-h-[44px] min-w-[38px] flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-slate-700"
+                              aria-label="Increase bonus"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
 
+                    {isTargetOnlyMode && (
+                      <p className="text-[11px] text-slate-500">
+                        Batch, Bonus &amp; Disc % will be assigned by Computer Operator during invoice creation.
+                      </p>
+                    )}
+
                     <div className="flex justify-between items-center text-xs pt-2 border-t border-slate-100">
-                      <span className="text-slate-500">Total Packs: {line.qty + line.bonus}</span>
+                      <span className="text-slate-500">
+                        {isTargetOnlyMode ? `Qty: ${line.qty} Packs` : `Total Packs: ${line.qty + line.bonus}`}
+                      </span>
                       <span className="font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(line.lineTotalTp, 'PKR')}
                       </span>
@@ -3063,14 +3168,19 @@ export function MobileBookerView({
               <input
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Delivery instructions or bonus scheme..."
+                placeholder={isTargetOnlyMode ? 'Delivery instructions...' : 'Delivery instructions or bonus scheme...'}
                 className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-xl"
               />
             </div>
 
             <div className="p-4 bg-slate-900 text-white rounded-xl flex items-center justify-between">
               <div className="text-xs">
-                <div>Packs: <strong className="font-mono">{totals.totalPacks} + {totals.totalBonus} Bon</strong></div>
+                <div>
+                  Packs:{' '}
+                  <strong className="font-mono">
+                    {isTargetOnlyMode ? totals.totalPacks : `${totals.totalPacks} + ${totals.totalBonus} Bon`}
+                  </strong>
+                </div>
                 <div className="text-slate-300">{lines.length} items selected</div>
               </div>
               <div className="text-right">
@@ -3310,32 +3420,34 @@ export function MobileBookerView({
         </section>
       )}
 
-      {/* Mobile Sticky Bottom Thumb Bar (Hidden in Target-Only Mode so boys have a clean distraction-free screen) */}
-      {!isTargetOnlyMode && (
-        <nav
-          aria-label="Mobile Booker navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3 h-16"
+      {/* Mobile Sticky Bottom Thumb Bar */}
+      <nav
+        aria-label="Mobile Booker navigation"
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid ${
+          isTargetOnlyMode ? 'grid-cols-2' : 'grid-cols-3'
+        } h-16`}
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab('dashboard')}
+          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+            activeTab === 'dashboard' ? 'text-blue-700 font-semibold' : 'text-slate-500'
+          }`}
         >
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              activeTab === 'dashboard' ? 'text-blue-700 font-semibold' : 'text-slate-500'
-            }`}
-          >
-            <BarChart2 className="w-5 h-5" />
-            <span>Target %</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('order')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              activeTab === 'order' ? 'text-blue-700 font-semibold' : 'text-slate-500'
-            }`}
-          >
-            <ShoppingBag className="w-5 h-5" />
-            <span>Book Order</span>
-          </button>
+          <BarChart2 className="w-5 h-5" />
+          <span>Target %</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('order')}
+          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+            activeTab === 'order' ? 'text-blue-700 font-semibold' : 'text-slate-500'
+          }`}
+        >
+          <ShoppingBag className="w-5 h-5" />
+          <span>Book Order</span>
+        </button>
+        {!isTargetOnlyMode && (
           <button
             type="button"
             onClick={() => setActiveTab('queue')}
@@ -3346,7 +3458,191 @@ export function MobileBookerView({
             <ClipboardList className="w-5 h-5" />
             <span>Orders ({pendingOrdersCount})</span>
           </button>
-        </nav>
+        )}
+      </nav>
+
+      {/* Operator Convert-to-Invoice Modal (Assign Batch & Exp, Bonus, Disc %, Salesman) */}
+      {convertModalOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmConvertOrder}
+            className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Convert Order {convertModalOrder.orderNumber} to Official Invoice
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Party: <strong className="text-slate-800">{convertModalOrder.custName}</strong> · Booker:{' '}
+                  {convertModalOrder.bookerName} · Assign Batch, Bonus, Disc % &amp; Salesman
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConvertModalOrder(null)}
+                className="p-2 text-slate-400 hover:text-slate-700 rounded-lg"
+                aria-label="Close convert modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="max-w-sm">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Salesman / MR (Required)
+                </label>
+                {salesReps.length > 0 ? (
+                  <select
+                    value={convertSalesman}
+                    onChange={(e) => setConvertSalesman(e.target.value)}
+                    required
+                    className="w-full min-h-[40px] px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">Select Salesman / MR...</option>
+                    {salesReps.map((rep) => (
+                      <option key={rep.id} value={rep.repName}>
+                        {rep.repName} ({rep.repCode})
+                      </option>
+                    ))}
+                    {convertSalesman && !salesReps.some((r) => r.repName === convertSalesman) && (
+                      <option value={convertSalesman}>{convertSalesman}</option>
+                    )}
+                  </select>
+                ) : (
+                  <input
+                    value={convertSalesman}
+                    onChange={(e) => setConvertSalesman(e.target.value)}
+                    required
+                    placeholder="Enter Salesman / MR name"
+                    className="w-full min-h-[40px] px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                )}
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-900 text-white">
+                    <tr>
+                      <th className="text-left px-3 py-2.5 font-medium">Product</th>
+                      <th className="text-right px-3 py-2.5 font-medium">Qty</th>
+                      <th className="text-right px-3 py-2.5 font-medium">TP Rate</th>
+                      <th className="text-left px-3 py-2.5 font-medium min-w-[160px]">Batch &amp; Exp</th>
+                      <th className="text-right px-3 py-2.5 font-medium w-24">Bonus</th>
+                      <th className="text-right px-3 py-2.5 font-medium w-24">Disc %</th>
+                      <th className="text-right px-3 py-2.5 font-medium">Net Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {convertLines.map((line, idx) => {
+                      const gross = line.qty * line.tpRate;
+                      const discVal = calcDiscountAmountFromPct(line.discPct, gross);
+                      const net = Math.max(0, gross - discVal);
+                      return (
+                        <tr key={`${line.prodCode}-${idx}`} className="bg-white">
+                          <td className="px-3 py-2.5">
+                            <div className="font-medium text-slate-900">{line.prodName}</div>
+                            <div className="text-[11px] font-mono text-slate-500">{line.prodCode}</div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums">{line.qty}</td>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                            {line.tpRate.toFixed(2)}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="text"
+                              value={line.batchExp}
+                              onChange={(e) =>
+                                setConvertLines((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, batchExp: e.target.value } : row
+                                  )
+                                )
+                              }
+                              placeholder="e.g. B-104 / 12-2027"
+                              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={line.bonus}
+                              onChange={(e) =>
+                                setConvertLines((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, bonus: Math.max(0, Number(e.target.value) || 0) } : row
+                                  )
+                                )
+                              }
+                              className="w-full px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="0.1"
+                              value={line.discPct}
+                              onChange={(e) =>
+                                setConvertLines((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? { ...row, discPct: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }
+                                      : row
+                                  )
+                                )
+                              }
+                              className="w-full px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                            {formatMoney(net, 'PKR')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-600">
+                Estimated Invoice Net:{' '}
+                <strong className="font-mono text-slate-900 tabular-nums">
+                  {formatMoney(
+                    convertLines.reduce((sum, l) => {
+                      const gross = l.qty * l.tpRate;
+                      return sum + Math.max(0, gross - calcDiscountAmountFromPct(l.discPct, gross));
+                    }, 0),
+                    'PKR'
+                  )}
+                </strong>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConvertModalOrder(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50"
+                >
+                  <FileCheck2 className="w-4 h-4" />
+                  <span>{busy ? 'Issuing Invoice...' : 'Confirm & Issue Invoice'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

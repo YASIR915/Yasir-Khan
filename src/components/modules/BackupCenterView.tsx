@@ -31,9 +31,11 @@ import {
   OFFLINE_QUEUE_EVENT,
   OfflineOutboxAction,
   SyncHealthInfo,
+  clearSyncConflicts,
   getOfflineQueue,
   getSyncHealth,
 } from '../../lib/offlineQueue';
+import { getOrCreateDeviceCode } from '../../lib/multiUserSafetyEngine';
 import {
   ServerBackupInfo,
   deleteServerBackupFile,
@@ -316,51 +318,99 @@ export function BackupCenterView({
       </div>
 
       {/* Synchronization & Conflict Safety Status */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span>Offline Sync Queue &amp; Conflict Protection</span>
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>Offline Sync Queue &amp; Conflict Protection</span>
+            </div>
+            <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                Terminal ID: <strong className="font-mono text-slate-900">{getOrCreateDeviceCode()}</strong>
+              </span>
+              <span className="text-slate-300">·</span>
+              <span>
+                Pending Local Records: <strong className="font-mono text-slate-900">{outboxItems.length}</strong>
+              </span>
+              <span className="text-slate-300">·</span>
+              <span>
+                Last Cloud Sync:{' '}
+                <strong className="font-mono text-slate-900">
+                  {formatDateTime(syncHealth.lastSyncedAt || lastSyncedAt || undefined)}
+                </strong>
+              </span>
+              <span className="text-slate-300">·</span>
+              <span>
+                Duplicates Prevented: <strong className="font-mono text-slate-900">{syncHealth.duplicatesPrevented}</strong>
+              </span>
+              <span className="text-slate-300">·</span>
+              <span>
+                Conflict Merges: <strong className="font-mono text-slate-900">{syncHealth.conflicts.length}</strong>
+              </span>
+            </div>
           </div>
-          <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              Pending Local Records: <strong className="font-mono text-slate-900">{outboxItems.length}</strong>
-            </span>
-            <span className="text-slate-300">|</span>
-            <span>
-              Last Cloud Sync:{' '}
-              <strong className="font-mono text-slate-900">
-                {formatDateTime(syncHealth.lastSyncedAt || lastSyncedAt || undefined)}
-              </strong>
-            </span>
-            <span className="text-slate-300">|</span>
-            <span>
-              Duplicates Prevented: <strong className="font-mono text-slate-900">{syncHealth.duplicatesPrevented}</strong>
-            </span>
-            <span className="text-slate-300">|</span>
-            <span>
-              Conflict Resolutions: <strong className="font-mono text-slate-900">{syncHealth.conflicts.length}</strong>
-            </span>
-          </div>
+          {onSyncNow && (
+            <button
+              type="button"
+              disabled={syncing || outboxItems.length === 0}
+              onClick={async () => {
+                setSyncing(true);
+                try {
+                  await onSyncNow();
+                  await refreshAllBackups();
+                } finally {
+                  setSyncing(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-40 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'Syncing...' : `Sync Queued Records (${outboxItems.length})`}</span>
+            </button>
+          )}
         </div>
-        {onSyncNow && (
-          <button
-            type="button"
-            disabled={syncing || outboxItems.length === 0}
-            onClick={async () => {
-              setSyncing(true);
-              try {
-                await onSyncNow();
-                await refreshAllBackups();
-              } finally {
-                setSyncing(false);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-40 shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>{syncing ? 'Syncing...' : `Sync Queued Records (${outboxItems.length})`}</span>
-          </button>
+
+        {syncHealth.conflicts.length > 0 && (
+          <div className="border-t border-slate-200 bg-slate-50/70">
+            <div className="px-4 py-2.5 flex items-center justify-between gap-3 border-b border-slate-200/80">
+              <div className="text-xs font-semibold text-slate-800">
+                Recent Offline Renumbering &amp; Conflict Merge Log ({syncHealth.conflicts.length})
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = clearSyncConflicts();
+                  setSyncHealth(next);
+                }}
+                className="text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+              >
+                Clear Log
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-200/70">
+                    <th className="py-2 px-4 font-medium">Event</th>
+                    <th className="py-2 px-4 font-medium">Safe Resolution</th>
+                    <th className="py-2 px-4 font-medium text-right">Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60">
+                  {syncHealth.conflicts.map((c) => (
+                    <tr key={c.id}>
+                      <td className="py-2 px-4 font-medium text-slate-900 whitespace-nowrap">{c.label}</td>
+                      <td className="py-2 px-4 text-slate-700 font-mono text-[11px]">{c.resolution}</td>
+                      <td className="py-2 px-4 text-slate-500 text-right font-mono whitespace-nowrap">
+                        {formatDateTime(c.detectedAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         )}
       </section>
 

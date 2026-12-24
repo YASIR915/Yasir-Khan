@@ -100,6 +100,13 @@ import {
   sanitizeInvoicePrefix,
 } from './invoiceNumberEngine';
 import {
+  computeSafeStockDeltaMerge,
+  formatOfflineProvisionalInvoiceNumber,
+  getOrCreateDeviceCode,
+  isOfflineProvisionalNumber,
+  reserveNextDeviceOfflineSequence,
+} from './multiUserSafetyEngine';
+import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
 } from './taxEngine';
@@ -1055,10 +1062,16 @@ export async function saveProduct(
 export async function adjustProductStock(
   actor: ActorContext,
   product: Product,
-  newQty: number
+  newQty: number,
+  options?: { deltaQty?: number; isOfflineReplay?: boolean }
 ): Promise<void> {
   const path = `products/${product.id}`;
   const clamped = Math.max(0, Math.round(Number(newQty) || 0));
+  const prevBase = Math.max(0, Math.round(Number(product.stockQty) || 0));
+  const computedDelta =
+    typeof options?.deltaQty === 'number' && Number.isFinite(options.deltaQty)
+      ? Math.round(options.deltaQty)
+      : clamped - prevBase;
 
   const enqueueStockOffline = async () => {
     await enqueueOfflineAction({
@@ -1068,8 +1081,9 @@ export async function adjustProductStock(
         productId: product.id,
         sku: product.sku,
         unit: product.unit,
-        prevStockQty: product.stockQty,
+        prevStockQty: prevBase,
         newQty: clamped,
+        deltaQty: computedDelta,
       },
     });
   };
@@ -1080,6 +1094,46 @@ export async function adjustProductStock(
   }
 
   try {
+    if (options?.isOfflineReplay) {
+      // Atomic delta merge so concurrent offline stock edits never overwrite each other
+      const mergeOutcome = await runTransaction(db, async (tx) => {
+        const ref = doc(db, 'products', product.id);
+        const snap = await tx.get(ref);
+        const serverStock = snap.exists()
+          ? Math.max(0, Math.round(Number((snap.data() as { stockQty?: number }).stockQty) || 0))
+          : prevBase;
+        const merge = computeSafeStockDeltaMerge({
+          serverStock,
+          prevLocalStock: prevBase,
+          nextLocalStock: clamped,
+          explicitDelta: computedDelta,
+        });
+        tx.update(ref, {
+          stockQty: merge.mergedStock,
+          updatedAt: serverTimestamp(),
+        });
+        return merge;
+      });
+      if (mergeOutcome.hadConflict) {
+        updateSyncHealth({
+          addConflict: {
+            collection: 'products',
+            docId: product.id,
+            label: `${product.sku} Stock Merge`,
+            resolution: mergeOutcome.note,
+          },
+        });
+      }
+      await logAudit(
+        actor,
+        'ADJUST_STOCK',
+        'Inventory',
+        product.id,
+        `${product.sku}: ${mergeOutcome.note} ${product.unit}`
+      );
+      return;
+    }
+
     await updateDoc(doc(db, 'products', product.id), {
       stockQty: clamped,
       updatedAt: serverTimestamp(),
@@ -1353,7 +1407,13 @@ export async function createInvoiceWithItems(
   const cleanSalesman = clampText(input.salesmanName, 100);
 
   const enqueueInvoiceOffline = async () => {
-    const validatedNum = assertInvoiceNumberMandatory(cleanInvoiceNumber);
+    const devCode = getOrCreateDeviceCode();
+    const localSeq = reserveNextDeviceOfflineSequence(invoiceYear);
+    const provisionalNo = isOfflineProvisionalNumber(cleanInvoiceNumber)
+      ? cleanInvoiceNumber
+      : formatOfflineProvisionalInvoiceNumber(devCode, invoiceYear, localSeq);
+    const validatedNum = assertInvoiceNumberMandatory(provisionalNo);
+    input.onAssignedInvoiceNumber?.(validatedNum, invoiceYear, localSeq);
     await enqueueOfflineAction({
       kind: 'create_invoice',
       dedupeKey: invoiceId,
@@ -1361,7 +1421,7 @@ export async function createInvoiceWithItems(
         clientDocId: invoiceId,
         invoiceNumber: validatedNum,
         invoiceYear,
-        invoiceSequence: Math.max(1, Number(input.invoiceSequence) || 1),
+        invoiceSequence: localSeq,
         ccv: input.ccv?.trim() ? clampText(input.ccv, 40) : undefined,
         customerId: input.customer.id,
         customerName: cleanCustomerName,
@@ -5612,7 +5672,13 @@ export async function convertBookerOrderToInvoice(
   products: Product[],
   invoicePrefix: string,
   salesReps: SalesRep[] = [],
-  overrideSalesmanName?: string
+  overrideSalesmanName?: string,
+  lineOverrides?: Array<{
+    prodCode: string;
+    batchExp?: string;
+    bonus?: number;
+    discountAmount?: number;
+  }>
 ): Promise<string> {
   const matchedRep = order.repId ? salesReps.find((r) => r.id === order.repId) : undefined;
   const resolvedSalesman = (overrideSalesmanName || matchedRep?.repName || order.bookerName || '').trim();
@@ -5656,6 +5722,7 @@ export async function convertBookerOrderToInvoice(
 
   const invoiceItems: Array<{
     product: Product;
+    batchExp?: string;
     quantity: number;
     bonus: number;
     cartons: number;
@@ -5665,7 +5732,9 @@ export async function convertBookerOrderToInvoice(
     discountAmount: number;
   }> = [];
 
-  for (const line of order.items) {
+  for (let i = 0; i < order.items.length; i++) {
+    const line = order.items[i];
+    const override = lineOverrides?.[i] || lineOverrides?.find((o) => o.prodCode === line.prodCode);
     let prod = products.find(
       (p) => p.sku.toUpperCase() === line.prodCode.toUpperCase() || p.name.toLowerCase() === line.prodName.toLowerCase()
     );
@@ -5699,15 +5768,20 @@ export async function convertBookerOrderToInvoice(
       };
     }
 
+    const finalBonus = Math.max(0, Math.round(Number(override?.bonus ?? line.bonus) || 0));
+    const finalDiscount = Math.max(0, Number(override?.discountAmount ?? 0) || 0);
+    const finalBatchExp = (override?.batchExp || '').trim() || undefined;
+
     invoiceItems.push({
       product: prod,
+      batchExp: finalBatchExp,
       quantity: line.qty,
-      bonus: line.bonus,
+      bonus: finalBonus,
       cartons: 0,
-      packets: line.qty + line.bonus,
+      packets: line.qty + finalBonus,
       mrp: line.mrp,
       unitPrice: line.tpRate,
-      discountAmount: 0,
+      discountAmount: finalDiscount,
     });
   }
 
@@ -7133,6 +7207,18 @@ export async function flushOfflineOutbox(
             settlementForm9No: p.settlementForm9No,
             settlementForm9Expiry: p.settlementForm9Expiry,
           },
+          onAssignedInvoiceNumber: (assignedNo) => {
+            if (p.invoiceNumber && assignedNo && p.invoiceNumber !== assignedNo) {
+              updateSyncHealth({
+                addConflict: {
+                  collection: 'invoices',
+                  docId: p.clientDocId,
+                  label: `Offline Invoice Synced`,
+                  resolution: `Provisional ${p.invoiceNumber} assigned unique official number ${assignedNo}`,
+                },
+              });
+            }
+          },
           items: p.items.map((it) => ({
             product: {
               id: it.productId,
@@ -7433,7 +7519,8 @@ export async function flushOfflineOutbox(
             status: 'active',
             createdBy: actor.uid,
           },
-          p.newQty
+          p.newQty,
+          { deltaQty: p.deltaQty, isOfflineReplay: true }
         );
       } else if (item.kind === 'save_vendor') {
         const p = item.payload;

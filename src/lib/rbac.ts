@@ -219,7 +219,7 @@ export const rbac = {
   canManageDualAccounts: (role: UserRole) => role === 'admin' || role === 'manager',
   canChangeInvoiceSettlementAccount: (role: UserRole) => role === 'admin' || role === 'manager',
   canManageProducts: (role: UserRole) => role === 'admin' || role === 'manager',
-  canAdjustStock: (_role: UserRole) => true,
+  canAdjustStock: (role: UserRole) => role === 'admin' || role === 'manager',
   canIssueOrPayInvoice: (role: UserRole) => role === 'admin' || role === 'manager',
   canConvertBookerOrder: (role: UserRole) => role === 'admin' || role === 'manager',
   canApprovePO: (role: UserRole) => role === 'admin' || role === 'manager',

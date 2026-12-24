@@ -16,6 +16,11 @@ import {
   Lock,
   Copy,
   Tag,
+  CalendarOff,
+  ClipboardList,
+  Keyboard,
+  WifiOff,
+  Users,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -87,6 +92,15 @@ import {
   type InvoicePrintFormat,
   type PartyRateContract,
 } from '../../lib/opsEnhancementsEngine';
+import {
+  buildCombinedPickingSheet,
+  computeShiftedDueDateFromIssue,
+  loadHolidayCalendar,
+  saveHolidayCalendar,
+  shiftDueDateToWorkingDay,
+  type CombinedPickingSheet,
+  type HolidayCalendarConfig,
+} from '../../lib/dispatchRoiEngine';
 import { SalesmanSelect } from '../SalesmanSelect';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, numberToWordsPKR, rbac } from '../../lib/rbac';
 import { getAvailableProductBatches, resolveLockedBatchForProduct } from '../../lib/batchLock';
@@ -118,10 +132,18 @@ import {
   saveCustomer,
   updateInvoiceStatus,
 } from '../../lib/erpService';
-import { createDistributionInvoicePdfFile, exportDistributionInvoicePdf } from '../../lib/importExport';
+import {
+  createDistributionInvoicePdfFile,
+  exportBulkDistributionInvoicesPdf,
+  exportCombinedPickingSheetPdf,
+  exportDistributionInvoicePdf,
+} from '../../lib/importExport';
 import { getOfflineQueue, OFFLINE_QUEUE_EVENT } from '../../lib/offlineQueue';
 import { useUnsavedWorkGuard } from '../../lib/updateManager';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
+import { useMenuPresence } from '../../hooks/useMenuPresence';
+import { useOnlineStatus } from '../../lib/usePWAInstall';
+import { getOrCreateDeviceCode } from '../../lib/multiUserSafetyEngine';
 import {
   formatOfferRuleSummary,
   resolveInvoiceLinesWithOffers,
@@ -207,6 +229,8 @@ export function SalesView({
   onReload,
 }: SalesViewProps) {
   const { openWhatsAppPdf, findCustomerPhone } = useWhatsAppShare();
+  const isOnline = useOnlineStatus();
+  const menuPeers = useMenuPresence('sales', actor.displayName);
   const [tab, setTab] = useState<'invoices' | 'customers'>('invoices');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
@@ -288,6 +312,21 @@ export function SalesView({
     contractDiscountPct: 0,
     notes: '',
   });
+
+  // Bulk Invoice Print & Combined Picking Sheet (#1)
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [pickingSheetModal, setPickingSheetModal] = useState<CombinedPickingSheet | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Holiday / Sunday Auto Due-Date Shift (#29)
+  const [holidayConfig, setHolidayConfig] = useState<HolidayCalendarConfig>(() => loadHolidayCalendar());
+  const [showHolidayModal, setShowHolidayModal] = useState(false);
+  const [newHolidayDate, setNewHolidayDate] = useState('');
+  const [newHolidayLabel, setNewHolidayLabel] = useState('');
+  const [dueShiftNotice, setDueShiftNotice] = useState<string>('');
+
+  // Quick Keyboard Billing Mode (#38)
+  const [posFocusLineIdx, setPosFocusLineIdx] = useState<number | null>(null);
 
   // Customer Modal
   const [showCustomerModal, setShowCustomerModal] = useState(false);
@@ -705,6 +744,9 @@ export function SalesView({
     if (modalDate !== issueDate) {
       setIssueDate(modalDate);
     }
+    const shiftedDue = computeShiftedDueDateFromIssue(modalDate, 14, holidayConfig);
+    setDueDate(shiftedDue.shiftedDate);
+    setDueShiftNotice(shiftedDue.wasShifted ? shiftedDue.reason : '');
     const initialLines: DraftInvoiceLine[] = firstProd
       ? (() => {
           const locked = resolveFefoLockedBatch(firstProd, issueDate);
@@ -796,7 +838,9 @@ export function SalesView({
       );
       setSelectedSalesmanObj(smObj || null);
       setIssueDate(todayIso);
-      setDueDate(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
+      const repeatDue = computeShiftedDueDateFromIssue(todayIso, 14, holidayConfig);
+      setDueDate(repeatDue.shiftedDate);
+      setDueShiftNotice(repeatDue.wasShifted ? repeatDue.reason : '');
       setInvoiceStatus(
         rbac.canIssueOrPayInvoice(role)
           ? cust?.cashOnly
@@ -873,6 +917,195 @@ export function SalesView({
     setPartyContracts(next);
     savePartyRateContracts(next);
   };
+
+  // #1 Bulk Invoice Print & Combined Picking Sheet helpers
+  const buildInvoicePdfPayload = (inv: Invoice) => {
+    const resolved = resolveInvoiceParties(inv, unifiedParties);
+    const ccvMeta = resolveInvoiceClosedCcv(inv, ccvs, ccvInvoiceLocks);
+    return {
+      companyName: settings.companyName || 'AL-HARRAM ENTERPRISES',
+      ccv: ccvMeta.label,
+      invoiceNumber: inv.invoiceNumber,
+      issueDate: inv.issueDate,
+      dueDate: inv.dueDate,
+      status: inv.status,
+      notes: inv.notes,
+      taxAmount: inv.taxAmount,
+      bookerName: inv.bookerName,
+      salesmanName: inv.salesmanName,
+      licenseNo: inv.licenseNo,
+      licenseExpiry: inv.licenseExpiry,
+      partyCode: resolved.originalCode,
+      customerName: resolved.originalName,
+      partyAddress: resolved.printedAddress,
+      partyNtn: resolved.printedNtn,
+      partyType: resolved.printedType,
+      form9No: resolved.printedForm9No,
+      form9Expiry: resolved.printedForm9Expiry,
+      subtotal: inv.subtotal,
+      whtRate: inv.whtRate,
+      whtAmount: inv.whtAmount,
+      discountTotal: inv.discountTotal,
+      totalUnits: inv.totalUnits,
+      totalBonus: inv.totalBonus,
+      totalCartons: inv.totalCartons,
+      totalPackets: inv.totalPackets,
+      totalAmount: inv.totalAmount,
+      amountInWords: inv.amountInWords || numberToWordsPKR(inv.totalAmount),
+      accountOn: resolved.accountOn,
+      settlementPartyId: inv.settlementPartyId,
+      settlementPartyCode: resolved.settlementCode,
+      settlementPartyName: resolved.settlementName,
+      settlementPartyAddress: resolved.printedAddress,
+      settlementPartyNtn: resolved.printedNtn,
+      settlementPartyType: resolved.printedType,
+      settlementLicenseNo: resolved.printedLicenseNo,
+      settlementLicenseExpiry: resolved.printedLicenseExpiry,
+      settlementForm9No: resolved.printedForm9No,
+      settlementForm9Expiry: resolved.printedForm9Expiry,
+    };
+  };
+
+  const handleBulkExportPdf = async (format: 'a4' | 'a5' = 'a4') => {
+    const chosen = filteredInvoices.filter((i) => selectedInvoiceIds.includes(i.id));
+    if (chosen.length === 0) return;
+    setBulkBusy(true);
+    setErrorMsg(null);
+    try {
+      const bundles = await Promise.all(
+        chosen.map(async (inv) => ({
+          inv: buildInvoicePdfPayload(inv),
+          items: await fetchInvoiceItems(inv.id),
+        }))
+      );
+      exportBulkDistributionInvoicesPdf(bundles, format);
+      setStatusNotice({
+        tone: 'success',
+        text: `Bulk PDF exported with ${bundles.length} invoice(s) in ${format.toUpperCase()} format.`,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate bulk invoice PDF.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBuildPickingSheet = async () => {
+    const chosen = filteredInvoices.filter((i) => selectedInvoiceIds.includes(i.id));
+    if (chosen.length === 0) return;
+    setBulkBusy(true);
+    setErrorMsg(null);
+    try {
+      const bundles = await Promise.all(
+        chosen.map(async (inv) => ({
+          invoice: inv,
+          items: await fetchInvoiceItems(inv.id),
+        }))
+      );
+      const sheet = buildCombinedPickingSheet(bundles);
+      setPickingSheetModal(sheet);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to build combined picking sheet.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  // #29 Holiday Calendar handlers
+  const handleAddHoliday = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newHolidayDate) return;
+    const label = newHolidayLabel.trim() || 'Holiday';
+    const nextHolidays = [
+      ...holidayConfig.holidays.filter((h) => h.date !== newHolidayDate),
+      { date: newHolidayDate, label },
+    ].sort((a, b) => a.date.localeCompare(b.date));
+    const nextCfg = { ...holidayConfig, holidays: nextHolidays };
+    setHolidayConfig(nextCfg);
+    saveHolidayCalendar(nextCfg);
+    setNewHolidayDate('');
+    setNewHolidayLabel('');
+  };
+
+  const handleToggleSkipSundays = (checked: boolean) => {
+    const nextCfg = { ...holidayConfig, skipSundays: checked };
+    setHolidayConfig(nextCfg);
+    saveHolidayCalendar(nextCfg);
+  };
+
+  const handleRemoveHoliday = (date: string) => {
+    const nextCfg = {
+      ...holidayConfig,
+      holidays: holidayConfig.holidays.filter((h) => h.date !== date),
+    };
+    setHolidayConfig(nextCfg);
+    saveHolidayCalendar(nextCfg);
+  };
+
+  // #38 Quick Keyboard POS add-line helper
+  const addNewDraftLine = (focusNew = false) => {
+    const p = lockedProducts.find((x) => x.status === 'active') || lockedProducts[0];
+    if (!p) return;
+    const locked = resolveFefoLockedBatch(p, issueDate);
+    const nextIdx = lineItems.length;
+    const nextLines: DraftInvoiceLine[] = [
+      ...lineItems,
+      {
+        productId: p.id,
+        batchNo: locked.batchNo,
+        expiryDate: locked.expiryDate,
+        batchExp: locked.batchExp,
+        batchLocked: locked.isLocked,
+        priceLocked: locked.isPriceLocked,
+        mrp: locked.mrp,
+        unitPrice: locked.tp,
+        quantity: 1,
+        bonus: 0,
+        cartons: 0,
+        discountAmount: 0,
+      },
+    ];
+    setLineItems(
+      applyOffersToDraftLines(
+        applyContractsToDraftLines(nextLines, selectedCustomerId),
+        selectedCustomerId,
+        issueDate
+      )
+    );
+    if (focusNew) setPosFocusLineIdx(nextIdx);
+  };
+
+  useEffect(() => {
+    if (posFocusLineIdx === null) return;
+    const t = setTimeout(() => {
+      const el = document.querySelector<HTMLSelectElement>(
+        `[data-pos-field="prod-${posFocusLineIdx}"]`
+      );
+      if (el) el.focus();
+      setPosFocusLineIdx(null);
+    }, 30);
+    return () => clearTimeout(t);
+  }, [posFocusLineIdx, lineItems.length]);
+
+  useEffect(() => {
+    if (!showInvoiceModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        addNewDraftLine(true);
+      } else if (e.key === 'F9' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        const form = document.getElementById('new-invoice-pos-form') as HTMLFormElement | null;
+        form?.requestSubmit();
+      } else if (e.key === 'Escape') {
+        if (activeHistoryLineIdx !== null) {
+          setActiveHistoryLineIdx(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   useEffect(() => {
     if (newInvoiceTrigger > 0 && role === 'admin') {
@@ -1563,6 +1796,14 @@ export function SalesView({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onClick={() => setShowHolidayModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 text-amber-900 border border-amber-200 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <CalendarOff className="w-3.5 h-3.5" />
+                <span>Holidays ({holidayConfig.holidays.length})</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setContractForm((prev) => ({
                     ...prev,
@@ -1599,6 +1840,25 @@ export function SalesView({
           )}
         </div>
       </div>
+
+      {(!isOnline || menuPeers.length > 0) && (
+        <div className="flex flex-wrap items-center gap-4 px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl">
+          {!isOnline && (
+            <span className="inline-flex items-center gap-1.5 text-amber-800 font-medium">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Offline Mode · Terminal {getOrCreateDeviceCode()} (provisional OFF# auto-assigned until synced)
+              </span>
+            </span>
+          )}
+          {menuPeers.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-teal-800 font-medium">
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>{menuPeers.length + 1} tabs active in Sales menu</span>
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Dual Account Filter Strip (Original Party / Settlement Party / Mode) */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
@@ -1706,11 +1966,73 @@ export function SalesView({
             ))}
           </div>
 
+          {selectedInvoiceIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-2.5 text-xs">
+              <div className="font-semibold text-indigo-950">
+                {selectedInvoiceIds.length} invoice(s) selected for Bulk Print / Dispatch Load Sheet
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={handleBuildPickingSheet}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white font-semibold rounded-lg"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>{bulkBusy ? 'Loading...' : 'Picking / Load Sheet'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => handleBulkExportPdf('a4')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold rounded-lg"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Bulk PDF (A4)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => handleBulkExportPdf('a5')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold rounded-lg"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Bulk PDF (A5)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedInvoiceIds([])}
+                  className="px-2 py-1 text-slate-600 hover:text-slate-900 font-medium"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-3 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible invoices"
+                        checked={
+                          filteredInvoices.length > 0 &&
+                          filteredInvoices.every((i) => selectedInvoiceIds.includes(i.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedInvoiceIds(filteredInvoices.map((i) => i.id));
+                          } else {
+                            setSelectedInvoiceIds([]);
+                          }
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                    </th>
                     <th className="py-3 px-4">INV#</th>
                     <th className="py-3 px-4">CCV</th>
                     <th className="py-3 px-4">Original Party (Sales &amp; Approval)</th>
@@ -1729,8 +2051,24 @@ export function SalesView({
                     const ccvMeta = resolveInvoiceClosedCcv(inv, ccvs, ccvInvoiceLocks);
                     const canPay = rbac.canIssueOrPayInvoice(role) && (inv.status === 'issued' || inv.status === 'overdue');
                     const canIssue = rbac.canIssueOrPayInvoice(role) && inv.status === 'draft';
+                    const isChecked = selectedInvoiceIds.includes(inv.id);
                     return (
-                      <tr key={inv.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr key={inv.id} className={`transition-colors ${isChecked ? 'bg-indigo-50/40' : 'hover:bg-slate-50/80'}`}>
+                        <td className="py-2.5 px-3">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select invoice ${inv.invoiceNumber}`}
+                            checked={isChecked}
+                            onChange={(e) => {
+                              setSelectedInvoiceIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, inv.id]
+                                  : prev.filter((id) => id !== inv.id)
+                              );
+                            }}
+                            className="rounded border-slate-300"
+                          />
+                        </td>
                         <td className="py-2.5 px-4 font-mono text-xs font-semibold text-slate-900">
                           <div>{inv.invoiceNumber}</div>
                           {pendingOfflineInvIds.has(inv.id) && (
@@ -2085,7 +2423,19 @@ export function SalesView({
               </button>
             </div>
 
-            <form onSubmit={handleCreateInvoice} className="mt-5 space-y-4">
+            <form id="new-invoice-pos-form" onSubmit={handleCreateInvoice} className="mt-5 space-y-4">
+              {/* POS Keyboard Billing Hint Bar (#38) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-900 text-slate-100 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <Keyboard className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>POS Speed Keys Active:</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[10px]">
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-700 text-white">F2</kbd> +Item</span>
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-700 text-white">Enter</kbd> Next Field / New Line</span>
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-700 text-white">F9</kbd> / <kbd className="px-1.5 py-0.5 rounded bg-slate-700 text-white">Ctrl+Enter</kbd> Save Bill</span>
+                </div>
+              </div>
               <InvoiceLocksBar
                 compact
                 locks={invoiceLocks}
@@ -2465,6 +2815,9 @@ export function SalesView({
                     onChange={(e) => {
                       const nextDate = e.target.value;
                       setIssueDate(nextDate);
+                      const shifted = computeShiftedDueDateFromIssue(nextDate, 14, holidayConfig);
+                      setDueDate(shifted.shiftedDate);
+                      setDueShiftNotice(shifted.wasShifted ? shifted.reason : '');
                       setLineItems((prev) =>
                         applyOffersToDraftLines(prev, selectedCustomerId, nextDate)
                       );
@@ -2491,7 +2844,22 @@ export function SalesView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Due Date</label>
-                  <input type="date" required value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                  <input
+                    type="date"
+                    required
+                    value={dueDate}
+                    onChange={(e) => {
+                      const shifted = shiftDueDateToWorkingDay(e.target.value, holidayConfig);
+                      setDueDate(shifted.shiftedDate);
+                      setDueShiftNotice(shifted.wasShifted ? shifted.reason : '');
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  {dueShiftNotice && (
+                    <p className="text-[10px] font-semibold text-amber-800 mt-0.5 leading-tight">
+                      {dueShiftNotice}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1">
@@ -2586,6 +2954,7 @@ export function SalesView({
                     <div key={idx} className="space-y-1 min-w-[740px]">
                     <div className="grid grid-cols-12 gap-1.5 items-center">
                       <select
+                        data-pos-field={`prod-${idx}`}
                         value={li.productId}
                         onChange={(e) => {
                           const prod = products.find((p) => p.id === e.target.value);
@@ -2770,10 +3139,17 @@ export function SalesView({
                       <input
                         type="number"
                         min={1}
+                        data-pos-field={`qty-${idx}`}
                         value={li.quantity}
-                        title="Click to open Sales History for this item"
+                        title="Click to open Sales History for this item · Enter moves to BON"
                         onFocus={() => setActiveHistoryLineIdx(idx)}
                         onClick={() => setActiveHistoryLineIdx(idx)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            document.querySelector<HTMLInputElement>(`[data-pos-field="bon-${idx}"]`)?.focus();
+                          }
+                        }}
                         onChange={(e) => {
                           const copy = [...lineItems];
                           copy[idx] = {
@@ -2798,7 +3174,14 @@ export function SalesView({
                       <input
                         type="number"
                         min={0}
+                        data-pos-field={`bon-${idx}`}
                         value={li.bonus}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            document.querySelector<HTMLInputElement>(`[data-pos-field="disc-${idx}"]`)?.focus();
+                          }
+                        }}
                         onChange={(e) => {
                           const copy = [...lineItems];
                           copy[idx] = {
@@ -2825,9 +3208,23 @@ export function SalesView({
                               min={0}
                               max={100}
                               step="0.1"
-                              title="Discount %"
+                              data-pos-field={`disc-${idx}`}
+                              title="Discount % · Enter jumps to next line or adds new item"
                               placeholder="0"
                               value={lineDiscPct > 0 ? lineDiscPct : ''}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const nextProd = document.querySelector<HTMLSelectElement>(
+                                    `[data-pos-field="prod-${idx + 1}"]`
+                                  );
+                                  if (nextProd) {
+                                    nextProd.focus();
+                                  } else {
+                                    addNewDraftLine(true);
+                                  }
+                                }
+                              }}
                               onChange={(e) => {
                                 const pctVal = Math.max(0, Math.min(100, Number(e.target.value) || 0));
                                 const copy = [...lineItems];
@@ -3195,8 +3592,43 @@ export function SalesView({
       {inspectInvoice && (() => {
         const resolvedInspect = resolveInvoiceParties(inspectInvoice, unifiedParties);
         const inspectCcvMeta = resolveInvoiceClosedCcv(inspectInvoice, ccvs, ccvInvoiceLocks);
-        const exportPayload: Invoice = {
+        const brandName = (settings.companyName || 'AL-HARRAM ENTERPRISES').trim().toUpperCase();
+        const brandInitials = brandName
+          .replace(/[^a-zA-Z0-9\s]/g, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((w) => w[0]?.toUpperCase() || '')
+          .join('') || 'AH';
+        const resolvedWhtRate =
+          inspectInvoice.whtRate ??
+          resolveWhtRateForParty(
+            resolveInvoiceEffectiveNtn({
+              accountOn: inspectInvoice.accountOn,
+              customerNtn: inspectInvoice.partyNtn,
+              settlementPartyName: inspectInvoice.settlementPartyName,
+              settlementPartyNtn: inspectInvoice.settlementPartyNtn,
+            })
+          ).whtRate;
+        const resolvedWhtAmount =
+          inspectInvoice.whtAmount ??
+          Number(((inspectInvoice.subtotal * resolvedWhtRate) / 100).toFixed(2));
+        const sumGrossAll = inspectItems.reduce(
+          (s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice),
+          0
+        );
+        const sumDiscAll =
+          inspectInvoice.discountTotal ??
+          inspectItems.reduce((s, i) => s + (i.discountAmount || 0), 0);
+        const sumDiscFmtAll = formatDiscountPctAndValue(sumDiscAll, sumGrossAll);
+        const sumQtyAll =
+          inspectInvoice.totalUnits ?? inspectItems.reduce((s, i) => s + i.quantity, 0);
+        const sumBonAll =
+          inspectInvoice.totalBonus ?? inspectItems.reduce((s, i) => s + (i.bonus || 0), 0);
+        const exportPayload = {
           ...inspectInvoice,
+          companyName: brandName,
           ccv: inspectCcvMeta.isAssigned ? inspectCcvMeta.ccvNumber : 'Unposted',
           accountOn: resolvedInspect.accountOn,
           settlementPartyId: resolvedInspect.settlementId,
@@ -3211,9 +3643,9 @@ export function SalesView({
           settlementForm9Expiry: resolvedInspect.printedForm9Expiry,
         };
         return (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3 sm:p-5">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5 print:static print:bg-white print:p-0 print:block">
           <div
-            className={`bg-white border border-slate-200 rounded-xl w-full max-h-[94vh] overflow-y-auto p-5 sm:p-7 space-y-4 ${
+            className={`bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-h-[94vh] overflow-y-auto p-5 sm:p-7 space-y-5 print:border-0 print:shadow-none print:rounded-none print:max-h-none print:overflow-visible print:max-w-none print:p-0 ${
               printFormat === 'thermal'
                 ? 'max-w-md'
                 : printFormat === 'a5'
@@ -3379,304 +3811,408 @@ export function SalesView({
               </div>
             )}
 
-            {/* Exact Distribution Invoice Sheet / Thermal Preview */}
+            {/* Executive Distribution Invoice Sheet / Thermal Preview */}
             {printFormat === 'thermal' ? (
-              <div className="mx-auto w-full max-w-[300px] border border-dashed border-slate-400 p-3 font-mono text-[11px] text-slate-900 space-y-2 bg-white">
-                <div className="text-center border-b border-dashed border-slate-400 pb-2">
-                  <div className="font-bold text-xs uppercase">{settings.companyName || 'AL-HARRAM ENTERPRISES'}</div>
-                  <div className="text-[10px]">INV# {inspectInvoice.invoiceNumber} · {inspectInvoice.issueDate}</div>
-                  {inspectCcvMeta.isAssigned && (
-                    <div className="text-[10px]">CCV: {inspectCcvMeta.label}</div>
-                  )}
+              <div className="mx-auto w-full max-w-[310px] bg-white border border-slate-200 shadow-sm rounded-lg overflow-hidden font-mono text-[11px] text-slate-900 print:border-0 print:shadow-none print:rounded-none">
+                {/* Top slate + teal accent bar */}
+                <div className="h-1.5 w-full bg-slate-900 flex">
+                  <div className="w-16 h-full bg-teal-700" />
                 </div>
-                <div className="border-b border-dashed border-slate-400 pb-1.5 text-[10px] space-y-0.5">
-                  <div className="font-bold">{resolvedInspect.printedName}</div>
-                  {inspectInvoice.salesmanName && <div>SM: {inspectInvoice.salesmanName}</div>}
-                  {inspectInvoice.bookerName && <div>BK: {inspectInvoice.bookerName}</div>}
-                </div>
-                <div className="space-y-1 border-b border-dashed border-slate-400 pb-2">
-                  <div className="flex justify-between font-bold text-[10px]">
-                    <span>ITEM</span>
-                    <span>AMT</span>
+                <div className="p-4 space-y-2.5">
+                  <div className="text-center border-b border-slate-900 pb-2.5 space-y-0.5">
+                    <div className="font-display font-bold text-sm tracking-tight text-slate-900">
+                      {brandName}
+                    </div>
+                    <div className="text-[9px] font-sans tracking-wider uppercase text-slate-500">
+                      Pharmaceutical Distribution · Sales Invoice
+                    </div>
                   </div>
-                  {inspectItems.map((it) => {
-                    const tGross = it.grossAmount ?? it.quantity * it.unitPrice;
-                    const tDisc = it.discountAmount || 0;
-                    const tDiscFmt = formatDiscountPctAndValue(tDisc, tGross);
-                    return (
-                      <div key={it.id} className="text-[10px]">
-                        <div className="truncate font-semibold">{it.productName}</div>
-                        <div className="flex justify-between text-slate-700">
-                          <span>
-                            {it.quantity}{it.bonus ? `+${it.bonus}B` : ''} × {it.unitPrice.toFixed(2)}
-                          </span>
-                          <span>{Math.round(it.lineTotal).toLocaleString('en-PK')}</span>
-                        </div>
-                        {tDisc > 0 && (
-                          <div className="text-right text-[9px] text-slate-600">
-                            Disc: {tDiscFmt.pctLabel} ({tDiscFmt.valueLabel})
+
+                  <div className="text-[10px] space-y-1 border-b border-dashed border-slate-300 pb-2">
+                    <div className="flex justify-between items-baseline">
+                      <span className="font-bold text-[11px] text-slate-900">INV# {inspectInvoice.invoiceNumber}</span>
+                      <span className="tabular-nums text-slate-700">{inspectInvoice.issueDate}</span>
+                    </div>
+                    <div className="flex justify-between text-[9.5px] text-slate-600">
+                      <span>
+                        CCV:{' '}
+                        <strong className={inspectCcvMeta.isAssigned ? 'text-slate-900' : 'text-amber-700'}>
+                          {inspectCcvMeta.label}
+                        </strong>
+                      </span>
+                      {inspectInvoice.dueDate && <span className="tabular-nums">Due: {inspectInvoice.dueDate}</span>}
+                    </div>
+                    <div className="font-sans font-bold text-[10.5px] text-slate-900 pt-0.5">
+                      {resolvedInspect.printedCode ? `${resolvedInspect.printedCode} · ` : ''}
+                      {resolvedInspect.printedName}
+                    </div>
+                    <div className="flex justify-between text-[9.5px] text-slate-600 font-sans">
+                      <span>{inspectInvoice.salesmanName ? `SM: ${inspectInvoice.salesmanName}` : ''}</span>
+                      <span>{inspectInvoice.bookerName ? `BK: ${inspectInvoice.bookerName}` : ''}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 border-b border-dashed border-slate-300 pb-2">
+                    <div className="grid grid-cols-12 font-bold text-[9.5px] text-slate-900 border-b border-slate-900 pb-1">
+                      <span className="col-span-6">ITEM</span>
+                      <span className="col-span-3 text-right">QTY×TP</span>
+                      <span className="col-span-3 text-right">NET</span>
+                    </div>
+                    {inspectItems.map((it) => {
+                      const tGross = it.grossAmount ?? it.quantity * it.unitPrice;
+                      const tDisc = it.discountAmount || 0;
+                      const tDiscFmt = formatDiscountPctAndValue(tDisc, tGross);
+                      return (
+                        <div key={it.id} className="text-[10px] pb-1 border-b border-slate-100 last:border-b-0">
+                          <div className="truncate font-sans font-semibold text-slate-900">{it.productName}</div>
+                          <div className="grid grid-cols-12 tabular-nums text-slate-700 text-[9.5px]">
+                            <span className="col-span-5 truncate text-slate-500">{it.batchExp || '—'}</span>
+                            <span className="col-span-4 text-right">
+                              {it.quantity}{it.bonus ? `+${it.bonus}B` : ''}×{it.unitPrice.toFixed(0)}
+                            </span>
+                            <span className="col-span-3 text-right font-semibold text-slate-900">
+                              {Math.round(it.lineTotal).toLocaleString('en-US')}
+                            </span>
                           </div>
-                        )}
+                          {tDisc > 0 && (
+                            <div className="text-right text-[9px] text-teal-700 tabular-nums">
+                              Disc: {tDiscFmt.pctLabel} ({tDiscFmt.valueLabel})
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-1 text-[10px] tabular-nums">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Gross Amount</span>
+                      <span>{sumGrossAll.toFixed(2)}</span>
+                    </div>
+                    {sumDiscAll > 0 && (
+                      <div className="flex justify-between text-teal-700 font-medium">
+                        <span>Discount ({sumDiscFmtAll.pctLabel})</span>
+                        <span>-{sumDiscFmtAll.valueLabel}</span>
                       </div>
-                    );
-                  })}
-                </div>
-                <div className="space-y-0.5 text-[10px]">
-                  {(() => {
-                    const tGrossSum = inspectItems.reduce((s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice), 0);
-                    const tDiscSum = inspectInvoice.discountTotal ?? inspectItems.reduce((s, i) => s + (i.discountAmount || 0), 0);
-                    if (tDiscSum <= 0) return null;
-                    const tDiscSumFmt = formatDiscountPctAndValue(tDiscSum, tGrossSum);
-                    return (
+                    )}
+                    <div className="flex justify-between text-slate-700">
+                      <span>Net Subtotal</span>
+                      <span>{inspectInvoice.subtotal.toFixed(2)}</span>
+                    </div>
+                    {(inspectInvoice.taxAmount || 0) > 0 && (
                       <div className="flex justify-between text-slate-700">
-                        <span>Discount ({tDiscSumFmt.pctLabel})</span>
-                        <span>-{tDiscSumFmt.valueLabel}</span>
+                        <span>Sales Tax</span>
+                        <span>{formatMoney(inspectInvoice.taxAmount, currency)}</span>
                       </div>
-                    );
-                  })()}
-                  <div className="flex justify-between">
-                    <span>Subtotal</span>
-                    <span>{formatMoney(inspectInvoice.subtotal, currency)}</span>
-                  </div>
-                  {(inspectInvoice.taxAmount || 0) > 0 && (
-                    <div className="flex justify-between">
-                      <span>Sales Tax</span>
-                      <span>{formatMoney(inspectInvoice.taxAmount, currency)}</span>
+                    )}
+                    <div className="flex justify-between text-slate-700">
+                      <span>WHT 236H ({resolvedWhtRate.toFixed(2)}%)</span>
+                      <span>{resolvedWhtAmount.toFixed(2)}</span>
                     </div>
-                  )}
-                  {(inspectInvoice.whtAmount || 0) > 0 && (
-                    <div className="flex justify-between">
-                      <span>WHT ({inspectInvoice.whtRate || 0}%)</span>
-                      <span>{formatMoney(inspectInvoice.whtAmount || 0, currency)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between font-bold text-xs border-t border-slate-800 pt-1">
-                    <span>NET TOTAL</span>
-                    <span>{formatMoney(inspectInvoice.totalAmount, currency)}</span>
                   </div>
-                </div>
-                <div className="text-center text-[9px] text-slate-500 pt-1 border-t border-dashed border-slate-400">
-                  Thank you for your business
+
+                  <div className="bg-slate-900 text-white rounded-md px-3 py-2 flex items-center justify-between tabular-nums">
+                    <span className="text-[10px] font-sans font-semibold tracking-wider text-slate-300">NET TOTAL</span>
+                    <span className="text-sm font-bold">{formatMoney(inspectInvoice.totalAmount, currency)}</span>
+                  </div>
+
+                  <div className="text-center text-[9px] font-sans text-slate-500 pt-1.5 space-y-0.5">
+                    <div className="font-semibold text-slate-700">Warranty: FORM 2A (See Rules 19 &amp; 30)</div>
+                    <div>Thank you for your business</div>
+                  </div>
                 </div>
               </div>
             ) : (
-            <div className="text-slate-900 space-y-2 text-xs">
-              <div className="flex items-baseline justify-between">
-                <span
-                  className={`font-mono font-bold text-sm ${
-                    inspectCcvMeta.isAssigned ? 'text-slate-900' : 'text-amber-700'
-                  }`}
-                >
-                  CCV: {inspectCcvMeta.label}
-                </span>
-                <h2 className="font-display text-2xl font-bold tracking-wide text-center flex-1">INVOICE</h2>
-                <span className="w-24" />
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm text-slate-900 print:border-0 print:shadow-none print:rounded-none">
+              {/* Top Executive Accent Bar */}
+              <div className="h-1.5 w-full bg-slate-900 flex">
+                <div className="w-36 sm:w-44 h-full bg-teal-700" />
               </div>
 
-              {/* Boxed Party & Compliance Header (Uses Settlement Party when Fake) */}
-              <div className="border border-slate-800 p-3 space-y-1">
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-baseline">
-                  <div className="sm:col-span-3 font-bold text-base font-mono">INV# {inspectInvoice.invoiceNumber}</div>
-                  <div className="sm:col-span-3 font-semibold">Date: <span className="font-mono">{inspectInvoice.issueDate}</span></div>
-                  <div className="sm:col-span-3">Booker: {inspectInvoice.bookerName || ''}</div>
-                  <div className="sm:col-span-3 sm:text-right">License# <span className="font-mono">{resolvedInspect.printedLicenseNo}</span></div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-baseline">
-                  <div className="sm:col-span-6 font-semibold">
-                    Party: {resolvedInspect.printedCode ? `${resolvedInspect.printedCode}-` : ''}
-                    {resolvedInspect.printedName}
+              <div className={`${printFormat === 'a5' ? 'p-4 sm:p-5 space-y-3' : 'p-5 sm:p-7 space-y-4'}`}>
+                {/* Masthead */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-lg bg-slate-900 text-white flex flex-col items-center justify-center shrink-0">
+                      <span className="font-display font-bold text-base tracking-tight leading-none">
+                        {brandInitials}
+                      </span>
+                      <span className="w-5 h-0.5 bg-teal-500 mt-1 rounded-full" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className={`font-display font-bold tracking-tight text-slate-900 truncate ${printFormat === 'a5' ? 'text-base' : 'text-xl'}`}>
+                        {brandName}
+                      </h2>
+                      <p className="text-[11px] text-slate-500">
+                        Pharmaceutical Distribution · Tax / Sales Invoice
+                      </p>
+                    </div>
                   </div>
-                  <div className="sm:col-span-3">Saleman: <strong>{inspectInvoice.salesmanName || '—'}</strong></div>
-                  <div className="sm:col-span-3 sm:text-right">License Expiry: <span className="font-mono">{resolvedInspect.printedLicenseExpiry}</span></div>
-                </div>
-                <div>Address: <strong>{resolvedInspect.printedAddress}</strong></div>
-                <div>NTN: <span className="font-mono">{resolvedInspect.printedNtn}</span></div>
-                <div>Type: {resolvedInspect.printedType}</div>
-                <div>
-                  Form 9: <span className="font-mono">{resolvedInspect.printedForm9No}</span>
-                  {resolvedInspect.printedForm9Expiry ? ` (Exp: ${resolvedInspect.printedForm9Expiry})` : ''}
-                </div>
-              </div>
 
-              {/* Exact Line Items Grid */}
-              {loadingItems ? (
-                <p className="text-sm text-slate-500 py-6 text-center">Loading invoice line items...</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border border-slate-800 border-collapse text-[11px]">
-                    <thead>
-                      <tr className="bg-slate-50">
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-left">S#</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-left">ITEM</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-left">BATCH &amp; EXP</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">TP / RATE</th>
-                        <th colSpan={3} className="border border-slate-700 px-2 py-1 text-center">QUANTITY</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">GROSS AMT</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">
-                          DISC
-                          <div className="text-[9px] font-normal text-slate-500">% / Val</div>
-                        </th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">TAX</th>
-                        <th rowSpan={2} className="border border-slate-700 px-2 py-1.5 text-right">NET</th>
-                      </tr>
-                      <tr className="bg-slate-50">
-                        <th className="border border-slate-700 px-1.5 py-1 text-right">QTY</th>
-                        <th className="border border-slate-700 px-1.5 py-1 text-right">BON</th>
-                        <th className="border border-slate-700 px-1.5 py-1 text-right">TTL</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {inspectItems.map((it, idx) => {
-                        const qty = it.quantity || 0;
-                        const bon = it.bonus || 0;
-                        const ttl = qty + bon;
-                        const gross = it.grossAmount ?? qty * it.unitPrice;
-                        const disc = it.discountAmount || 0;
-                        const lineWht =
-                          it.whtAmount ??
-                          Number(
-                            (
-                              (it.lineTotal *
-                                (inspectInvoice.whtRate ??
-                                  resolveWhtRateForParty(
-                                    resolveInvoiceEffectiveNtn({
-                                      accountOn: inspectInvoice.accountOn,
-                                      customerNtn: inspectInvoice.partyNtn,
-                                      settlementPartyName: inspectInvoice.settlementPartyName,
-                                      settlementPartyNtn: inspectInvoice.settlementPartyNtn,
-                                    })
-                                  ).whtRate)) /
-                              100
-                            ).toFixed(2)
+                  <div className="sm:text-right shrink-0">
+                    <div className="text-[10px] font-semibold tracking-[0.14em] uppercase text-teal-700">
+                      Tax / Sales Invoice
+                    </div>
+                    <div className={`font-mono font-bold text-slate-900 tabular-nums leading-tight ${printFormat === 'a5' ? 'text-lg' : 'text-2xl'}`}>
+                      #{inspectInvoice.invoiceNumber}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      <span>CCV: </span>
+                      <span className={`font-mono font-semibold ${inspectCcvMeta.isAssigned ? 'text-slate-800' : 'text-amber-700'}`}>
+                        {inspectCcvMeta.label}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Two-Column Party & Dispatch Panel */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
+                  {/* Left: Bill To & Compliance */}
+                  <div className="sm:col-span-8 bg-slate-50/80 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                    <div className="text-[10px] font-semibold tracking-[0.12em] uppercase text-teal-700">
+                      Bill To &amp; License Compliance
+                    </div>
+                    <div>
+                      <div className="font-display font-bold text-sm text-slate-900">
+                        {resolvedInspect.printedCode ? `${resolvedInspect.printedCode} - ` : ''}
+                        {resolvedInspect.printedName}
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-0.5">
+                        {resolvedInspect.printedAddress || '—'}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 pt-2 border-t border-slate-200/80 text-[11px]">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-slate-500 shrink-0">Type:</span>
+                        <span className="font-medium text-slate-900">{resolvedInspect.printedType || 'Pharmacy'}</span>
+                      </div>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-slate-500 shrink-0">NTN:</span>
+                        <span className="font-mono text-slate-900">{resolvedInspect.printedNtn || '—'}</span>
+                      </div>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-slate-500 shrink-0">Lic#:</span>
+                        <span className="font-mono text-slate-900 truncate">
+                          {resolvedInspect.printedLicenseNo || '—'}
+                          {resolvedInspect.printedLicenseExpiry ? ` (Exp ${resolvedInspect.printedLicenseExpiry})` : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-slate-500 shrink-0">Form 9:</span>
+                        <span className="font-mono text-slate-900 truncate">
+                          {resolvedInspect.printedForm9No || '—'}
+                          {resolvedInspect.printedForm9Expiry ? ` (${resolvedInspect.printedForm9Expiry})` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Dispatch Details */}
+                  <div className="sm:col-span-4 bg-white border border-slate-200 rounded-lg p-3.5 space-y-2">
+                    <div className="text-[10px] font-semibold tracking-[0.12em] uppercase text-teal-700">
+                      Dispatch Details
+                    </div>
+                    <div className="space-y-1.5 text-[11px]">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Issue Date</span>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums">{inspectInvoice.issueDate}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Due Date</span>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums">{inspectInvoice.dueDate || '—'}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Salesman</span>
+                        <span className="font-semibold text-slate-900 text-right truncate">{inspectInvoice.salesmanName || '—'}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Booker</span>
+                        <span className="font-medium text-slate-900 text-right truncate">{inspectInvoice.bookerName || '—'}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* High-Density Line Items Grid */}
+                {loadingItems ? (
+                  <p className="text-sm text-slate-500 py-8 text-center">Loading invoice line items...</p>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className={`w-full border-collapse tabular-nums ${printFormat === 'a5' ? 'text-[10px]' : 'text-[11px]'}`}>
+                      <thead>
+                        <tr className="bg-slate-900 text-white text-[10px] tracking-wider uppercase">
+                          <th rowSpan={2} className="px-2 py-2 text-center font-semibold border-r border-slate-700/70">#</th>
+                          <th rowSpan={2} className="px-2.5 py-2 text-left font-semibold border-r border-slate-700/70">Item Description</th>
+                          <th rowSpan={2} className="px-2 py-2 text-left font-semibold border-r border-slate-700/70">Batch &amp; Exp</th>
+                          <th rowSpan={2} className="px-2 py-2 text-right font-semibold border-r border-slate-700/70">TP / Rate</th>
+                          <th colSpan={3} className="px-2 py-1 text-center font-semibold border-b border-r border-slate-700/70">Quantity</th>
+                          <th rowSpan={2} className="px-2 py-2 text-right font-semibold border-r border-slate-700/70">Gross</th>
+                          <th rowSpan={2} className="px-2 py-2 text-right font-semibold border-r border-slate-700/70">
+                            Disc
+                            <div className="text-[8.5px] font-normal text-slate-300 tracking-normal">% / Val</div>
+                          </th>
+                          <th rowSpan={2} className="px-2 py-2 text-right font-semibold border-r border-slate-700/70">WHT</th>
+                          <th rowSpan={2} className="px-2.5 py-2 text-right font-semibold">Net Amt</th>
+                        </tr>
+                        <tr className="bg-slate-800 text-slate-200 text-[9.5px] tracking-wider uppercase">
+                          <th className="px-1.5 py-1 text-right font-medium border-r border-slate-700/70">QTY</th>
+                          <th className="px-1.5 py-1 text-right font-medium border-r border-slate-700/70">BON</th>
+                          <th className="px-1.5 py-1 text-right font-medium border-r border-slate-700/70">TTL</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {inspectItems.map((it, idx) => {
+                          const qty = it.quantity || 0;
+                          const bon = it.bonus || 0;
+                          const ttl = qty + bon;
+                          const gross = it.grossAmount ?? qty * it.unitPrice;
+                          const disc = it.discountAmount || 0;
+                          const lineWht =
+                            it.whtAmount ??
+                            Number(((it.lineTotal * resolvedWhtRate) / 100).toFixed(2));
+                          return (
+                            <tr key={it.id} className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
+                              <td className="px-2 py-2 text-center font-mono text-slate-500 border-r border-slate-100">{idx + 1}</td>
+                              <td className="px-2.5 py-2 font-sans font-semibold text-slate-900 border-r border-slate-100">{it.productName}</td>
+                              <td className="px-2 py-2 font-mono text-slate-600 border-r border-slate-100 whitespace-nowrap">{it.batchExp || '—'}</td>
+                              <td className="px-2 py-2 text-right font-mono border-r border-slate-100">
+                                <div className="text-slate-900">{it.unitPrice.toFixed(2)}</div>
+                                {it.mrp && it.mrp > 0 ? (
+                                  <div className="text-[9px] text-slate-500">MRP {it.mrp.toFixed(2)}</div>
+                                ) : null}
+                              </td>
+                              <td className="px-1.5 py-2 text-right font-mono text-slate-900 border-r border-slate-100">{qty}</td>
+                              <td className="px-1.5 py-2 text-right font-mono text-slate-600 border-r border-slate-100">{bon}</td>
+                              <td className="px-1.5 py-2 text-right font-mono font-medium text-slate-900 border-r border-slate-100">{ttl}</td>
+                              <td className="px-2 py-2 text-right font-mono text-slate-700 border-r border-slate-100">{gross.toFixed(2)}</td>
+                              <td className="px-2 py-2 text-right font-mono border-r border-slate-100">
+                                {disc > 0 ? (() => {
+                                  const dFmt = formatDiscountPctAndValue(disc, gross);
+                                  return (
+                                    <div className="leading-tight">
+                                      <div className="text-[9px] font-semibold text-teal-700">{dFmt.pctLabel}</div>
+                                      <div className="text-slate-800">{dFmt.valueLabel}</div>
+                                    </div>
+                                  );
+                                })() : <span className="text-slate-300">—</span>}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono text-slate-600 border-r border-slate-100">{lineWht.toFixed(2)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900">{it.lineTotal.toFixed(2)}</td>
+                            </tr>
                           );
-                        return (
-                          <tr key={it.id} className="font-mono">
-                            <td className="border border-slate-400 px-2 py-1">{idx + 1}</td>
-                            <td className="border border-slate-400 px-2 py-1 font-sans font-medium">{it.productName}</td>
-                            <td className="border border-slate-400 px-2 py-1">{it.batchExp || '—'}</td>
-                            <td className="border border-slate-400 px-2 py-1 text-right">
-                              <div>{it.unitPrice.toFixed(2)}</div>
-                              {it.mrp && it.mrp > 0 ? (
-                                <div className="text-[9px] text-slate-500">MRP {it.mrp.toFixed(2)}</div>
-                              ) : null}
-                            </td>
-                            <td className="border border-slate-400 px-1.5 py-1 text-right">{qty}</td>
-                            <td className="border border-slate-400 px-1.5 py-1 text-right">{bon}</td>
-                            <td className="border border-slate-400 px-1.5 py-1 text-right">{ttl}</td>
-                            <td className="border border-slate-400 px-2 py-1 text-right">{gross.toFixed(2)}</td>
-                            <td className="border border-slate-400 px-2 py-1 text-right">
-                              {disc > 0 ? (() => {
-                                const dFmt = formatDiscountPctAndValue(disc, gross);
-                                return (
-                                  <div className="leading-tight">
-                                    <div className="text-[9px] font-semibold text-blue-800">{dFmt.pctLabel}</div>
-                                    <div>{dFmt.valueLabel}</div>
-                                  </div>
-                                );
-                              })() : ''}
-                            </td>
-                            <td className="border border-slate-400 px-2 py-1 text-right">WHT: {lineWht.toFixed(2)}</td>
-                            <td className="border border-slate-400 px-2 py-1 text-right font-semibold">{it.lineTotal.toFixed(2)}</td>
-                          </tr>
-                        );
-                      })}
-                      {/* Gray Summary Row */}
-                      <tr className="bg-slate-200 font-bold font-mono">
-                        <td colSpan={2} className="border border-slate-700 px-2 py-1.5 font-sans">
-                          Items: {inspectItems.length}
-                        </td>
-                        <td colSpan={2} className="border border-slate-700 px-2 py-1.5 text-center">
-                          &lt;&lt;INV# {inspectInvoice.invoiceNumber}&gt;&gt;
-                        </td>
-                        <td className="border border-slate-700 px-1.5 py-1.5 text-right">
-                          {inspectInvoice.totalUnits ?? inspectItems.reduce((s, i) => s + i.quantity, 0)}
-                        </td>
-                        <td className="border border-slate-700 px-1.5 py-1.5 text-right">
-                          {inspectInvoice.totalBonus ?? inspectItems.reduce((s, i) => s + (i.bonus || 0), 0)}
-                        </td>
-                        <td className="border border-slate-700 px-1.5 py-1.5 text-right">
-                          {(inspectInvoice.totalUnits ?? inspectItems.reduce((s, i) => s + i.quantity, 0)) +
-                            (inspectInvoice.totalBonus ?? inspectItems.reduce((s, i) => s + (i.bonus || 0), 0))}
-                        </td>
-                        <td className="border border-slate-700 px-2 py-1.5 text-right">
-                          {inspectInvoice.subtotal.toFixed(2)}
-                        </td>
-                        <td className="border border-slate-700 px-2 py-1.5 text-right">
-                          {(() => {
-                            const sumGross = inspectItems.reduce((s, i) => s + (i.grossAmount ?? i.quantity * i.unitPrice), 0);
-                            const sumDisc = inspectInvoice.discountTotal ?? inspectItems.reduce((s, i) => s + (i.discountAmount || 0), 0);
-                            if (sumDisc <= 0) return '0';
-                            const sFmt = formatDiscountPctAndValue(sumDisc, sumGross);
-                            return (
+                        })}
+                        {/* Clean Summary Row */}
+                        <tr className="bg-slate-100 font-bold border-t-2 border-slate-300">
+                          <td colSpan={2} className="px-2.5 py-2 font-sans text-slate-900 border-r border-slate-200">
+                            Total Items: {inspectItems.length}
+                          </td>
+                          <td colSpan={2} className="px-2 py-2 text-center font-mono text-slate-600 text-[10px] border-r border-slate-200">
+                            INV# {inspectInvoice.invoiceNumber}
+                          </td>
+                          <td className="px-1.5 py-2 text-right font-mono text-slate-900 border-r border-slate-200">{sumQtyAll}</td>
+                          <td className="px-1.5 py-2 text-right font-mono text-slate-700 border-r border-slate-200">{sumBonAll}</td>
+                          <td className="px-1.5 py-2 text-right font-mono text-slate-900 border-r border-slate-200">{sumQtyAll + sumBonAll}</td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-900 border-r border-slate-200">{sumGrossAll.toFixed(2)}</td>
+                          <td className="px-2 py-2 text-right font-mono border-r border-slate-200">
+                            {sumDiscAll > 0 ? (
                               <div className="leading-tight">
-                                <div className="text-[9px] text-blue-900">{sFmt.pctLabel}</div>
-                                <div>{sFmt.valueLabel}</div>
+                                <div className="text-[9px] font-semibold text-teal-800">{sumDiscFmtAll.pctLabel}</div>
+                                <div className="text-slate-900">{sumDiscFmtAll.valueLabel}</div>
                               </div>
-                            );
-                          })()}
-                        </td>
-                        <td className="border border-slate-700 px-2 py-1.5 text-right">0</td>
-                        <td className="border border-slate-700 px-2 py-1.5 text-right">
-                          {Math.round(inspectInvoice.subtotal).toLocaleString('en-US')}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Withholding Tax 236H + Total in Words + INV Total */}
-              <div className="pt-2 space-y-2">
-                <div className="flex justify-end items-center gap-6 font-mono text-xs">
-                  <span>
-                    Withholding / Advance Tax u/s 236H On Net Total @{' '}
-                    {(
-                      inspectInvoice.whtRate ??
-                      resolveWhtRateForParty(
-                        resolveInvoiceEffectiveNtn({
-                          accountOn: inspectInvoice.accountOn,
-                          customerNtn: inspectInvoice.partyNtn,
-                          settlementPartyName: inspectInvoice.settlementPartyName,
-                          settlementPartyNtn: inspectInvoice.settlementPartyNtn,
-                        })
-                      ).whtRate
-                    ).toFixed(2)}
-                    % on {Math.round(inspectInvoice.subtotal)}
-                  </span>
-                  <span className="font-semibold">
-                    {(
-                      inspectInvoice.whtAmount ??
-                      Number(
-                        (
-                          (inspectInvoice.subtotal *
-                            (inspectInvoice.whtRate ??
-                              resolveWhtRateForParty(
-                                resolveInvoiceEffectiveNtn({
-                                  accountOn: inspectInvoice.accountOn,
-                                  customerNtn: inspectInvoice.partyNtn,
-                                  settlementPartyName: inspectInvoice.settlementPartyName,
-                                  settlementPartyNtn: inspectInvoice.settlementPartyNtn,
-                                })
-                              ).whtRate)) /
-                          100
-                        ).toFixed(2)
-                      )
-                    ).toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 pt-1">
-                  <div>
-                    Inv Total In Words:{' '}
-                    <strong>{inspectInvoice.amountInWords || numberToWordsPKR(inspectInvoice.totalAmount)}</strong>
+                            ) : '0'}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-700 border-r border-slate-200">{resolvedWhtAmount.toFixed(2)}</td>
+                          <td className="px-2.5 py-2 text-right font-mono text-slate-900">
+                            {Math.round(inspectInvoice.subtotal).toLocaleString('en-US')}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
-                  <div className="font-mono text-lg font-bold text-slate-900">
-                    INV Total: {Math.round(inspectInvoice.totalAmount).toLocaleString('en-US')}
+                )}
+
+                {/* Lower Settlement Section: Words & Warranty | Totals Card */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 pt-1 items-start">
+                  <div className="sm:col-span-7 space-y-3">
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                      <div className="text-[9.5px] font-semibold tracking-[0.12em] uppercase text-teal-700 mb-0.5">
+                        Amount in Words
+                      </div>
+                      <div className="text-xs font-semibold text-slate-900 leading-snug">
+                        {inspectInvoice.amountInWords || numberToWordsPKR(inspectInvoice.totalAmount)}
+                      </div>
+                    </div>
+
+                    {inspectInvoice.notes?.trim() && (
+                      <div className="text-[11px] text-slate-600 px-1">
+                        <span className="font-semibold text-slate-800 uppercase tracking-wide text-[10px]">Remarks: </span>
+                        {inspectInvoice.notes.trim()}
+                      </div>
+                    )}
+
+                    <div className="px-1 space-y-0.5">
+                      <div className="text-[11px] font-bold text-slate-900">
+                        Warranty: FORM 2A (See Rules 19 and 30)
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Goods sold under standard warranty; please verify batch &amp; expiry upon delivery.
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Financial Summary Card */}
+                  <div className="sm:col-span-5 border border-slate-200 rounded-lg overflow-hidden bg-white">
+                    <div className="p-3 space-y-1.5 text-[11px] tabular-nums">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Gross Amount</span>
+                        <span className="font-mono font-semibold text-slate-900">{sumGrossAll.toFixed(2)}</span>
+                      </div>
+                      {sumDiscAll > 0 && (
+                        <div className="flex justify-between text-teal-700 font-medium">
+                          <span>Discount ({sumDiscFmtAll.pctLabel})</span>
+                          <span className="font-mono font-semibold">-{sumDiscFmtAll.valueLabel}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-700 pt-1 border-t border-slate-100">
+                        <span>Net Subtotal (TP)</span>
+                        <span className="font-mono font-semibold text-slate-900">{inspectInvoice.subtotal.toFixed(2)}</span>
+                      </div>
+                      {(inspectInvoice.taxAmount || 0) > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Sales Tax</span>
+                          <span className="font-mono font-semibold text-slate-900">{(inspectInvoice.taxAmount || 0).toFixed(2)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-600">
+                        <span>Advance Tax 236H ({resolvedWhtRate.toFixed(2)}%)</span>
+                        <span className="font-mono font-semibold text-slate-900">{resolvedWhtAmount.toFixed(2)}</span>
+                      </div>
+                    </div>
+                    <div className="bg-slate-900 text-white px-3.5 py-2.5 flex items-baseline justify-between gap-2 tabular-nums">
+                      <span className="text-[10px] font-semibold tracking-[0.12em] uppercase text-slate-300">
+                        Net Payable
+                      </span>
+                      <span className="font-mono text-base font-bold">
+                        {formatMoney(inspectInvoice.totalAmount, currency)}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-300 flex items-center justify-between text-[11px] font-semibold">
-                  <span>Warranty: FORM 2A (See Rules 19 and 30)</span>
+                {/* Signature Strip */}
+                <div className="grid grid-cols-3 gap-6 sm:gap-10 pt-8 pb-2">
+                  {['Prepared By', 'Salesman / Delivery', 'Receiver Stamp & Sign'].map((label) => (
+                    <div key={label} className="text-center">
+                      <div className="border-t border-slate-400 pt-1.5 text-[10px] font-medium text-slate-600">
+                        {label}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Quiet Footer */}
+                <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-[10px] text-slate-400">
+                  <span>{brandName} · Computer Generated Invoice</span>
                   <span className="font-mono">INV# {inspectInvoice.invoiceNumber}</span>
                 </div>
               </div>
@@ -4080,6 +4616,175 @@ export function SalesView({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Combined Picking / Dispatch Load Sheet Modal (#1) */}
+      {pickingSheetModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-indigo-700" />
+                  <span>Combined Picking / Van Load Sheet</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {pickingSheetModal.invoiceCount} Invoices: {pickingSheetModal.invoiceNumbers.join(', ')}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportCombinedPickingSheetPdf(settings.companyName || 'AL-HARRAM ENTERPRISES', pickingSheetModal)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Picking PDF</span>
+                </button>
+                <button type="button" onClick={() => setPickingSheetModal(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="text-slate-500">Invoices</div>
+                <div className="font-mono font-bold text-lg text-slate-900">{pickingSheetModal.invoiceCount}</div>
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="text-slate-500">Unique Items</div>
+                <div className="font-mono font-bold text-lg text-slate-900">{pickingSheetModal.totalItems}</div>
+              </div>
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg">
+                <div className="text-indigo-700">Paid + Bonus</div>
+                <div className="font-mono font-bold text-lg text-indigo-900">
+                  {pickingSheetModal.totalPaidQty} + {pickingSheetModal.totalBonusQty}
+                </div>
+              </div>
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
+                <div className="text-emerald-700">Total Units to Load</div>
+                <div className="font-mono font-bold text-lg text-emerald-900">{pickingSheetModal.totalUnits}</div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="py-2 px-3">S#</th>
+                    <th className="py-2 px-3">Product Name</th>
+                    <th className="py-2 px-3">Batch &amp; Exp</th>
+                    <th className="py-2 px-3 text-right">QTY</th>
+                    <th className="py-2 px-3 text-right">BON</th>
+                    <th className="py-2 px-3 text-right">TOTAL</th>
+                    <th className="py-2 px-3">INV #s</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pickingSheetModal.rows.map((r, i) => (
+                    <tr key={r.key} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-mono">{i + 1}</td>
+                      <td className="py-2 px-3 font-medium text-slate-900">{r.productName}</td>
+                      <td className="py-2 px-3 font-mono text-slate-600">{r.batchExp}</td>
+                      <td className="py-2 px-3 text-right font-mono">{r.totalQty}</td>
+                      <td className="py-2 px-3 text-right font-mono text-indigo-700">{r.totalBonus}</td>
+                      <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">{r.totalUnits}</td>
+                      <td className="py-2 px-3 font-mono text-[11px] text-slate-600">{r.invoiceNumbers.join(', ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Holiday / Sunday / Ramzan Due-Date Calendar Modal (#29) */}
+      {showHolidayModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <CalendarOff className="w-4 h-4 text-amber-700" />
+                  <span>Holiday &amp; Sunday Due-Date Shift</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Automatically shifts invoice credit due dates to the next working day.
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowHolidayModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="flex items-center gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={holidayConfig.skipSundays}
+                onChange={(e) => handleToggleSkipSundays(e.target.checked)}
+                className="rounded border-amber-400"
+              />
+              <span>Auto-shift due dates falling on Sunday to Monday</span>
+            </label>
+
+            <form onSubmit={handleAddHoliday} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-5">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Date</label>
+                <input
+                  type="date"
+                  required
+                  value={newHolidayDate}
+                  onChange={(e) => setNewHolidayDate(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Label (Eid / Ramzan)</label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  required
+                  value={newHolidayLabel}
+                  onChange={(e) => setNewHolidayLabel(e.target.value)}
+                  placeholder="e.g. Eid-ul-Fitr"
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  className="w-full px-3 py-1.5 text-xs font-semibold bg-amber-700 hover:bg-amber-800 text-white rounded-lg"
+                >
+                  Add
+                </button>
+              </div>
+            </form>
+
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+              {holidayConfig.holidays.map((h) => (
+                <div key={h.date} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-slate-50">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-semibold text-slate-900">{h.date}</span>
+                    <span className="text-slate-700">{h.label}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveHoliday(h.date)}
+                    className="p-1 text-slate-400 hover:text-red-700"
+                    aria-label={`Remove holiday ${h.label}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+              {holidayConfig.holidays.length === 0 && (
+                <div className="py-6 text-center text-xs text-slate-500">No custom holidays added.</div>
+              )}
             </div>
           </div>
         </div>

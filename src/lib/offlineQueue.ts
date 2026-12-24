@@ -561,6 +561,7 @@ export type OfflineOutboxAction =
         unit: string;
         prevStockQty: number;
         newQty: number;
+        deltaQty?: number;
       };
     }
   | {
@@ -770,6 +771,23 @@ export function updateSyncHealth(partial: {
     lastSyncedAt: partial.lastSyncedAt ?? prev.lastSyncedAt,
     duplicatesPrevented: prev.duplicatesPrevented + (partial.addDuplicatesPrevented || 0),
     conflicts: nextConflicts,
+  };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(SYNC_HEALTH_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  }
+  notifyQueueChange();
+  return next;
+}
+
+export function clearSyncConflicts(): SyncHealthInfo {
+  const prev = getSyncHealth();
+  const next: SyncHealthInfo = {
+    ...prev,
+    conflicts: [],
   };
   if (typeof localStorage !== 'undefined') {
     try {

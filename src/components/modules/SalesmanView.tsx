@@ -11,6 +11,7 @@ import {
   Lock,
   Plus,
   Search,
+  TrendingUp,
   UserCheck,
   UserMinus,
   Users,
@@ -19,6 +20,7 @@ import {
   BookerOrder,
   CCVDocument,
   DistributionSale,
+  Expense,
   Invoice,
   MRSalarySlip,
   PartyLedgerNote,
@@ -40,6 +42,11 @@ import {
   updateSalesman,
 } from '../../lib/salesmanService';
 import { ActorContext } from '../../lib/erpService';
+import {
+  computeSalesmanRoiReport,
+  loadSalesmanExpenseOverrides,
+  saveSalesmanExpenseOverrides,
+} from '../../lib/dispatchRoiEngine';
 
 export type SalesmanTabMode = 'new' | 'list' | 'reports';
 
@@ -56,6 +63,7 @@ interface SalesmanViewProps {
   partyLedgerNotes: PartyLedgerNote[];
   bookerOrders: BookerOrder[];
   salarySlips: MRSalarySlip[];
+  expenses?: Expense[];
   onRefresh: () => Promise<void>;
   notify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -97,9 +105,13 @@ export const SalesmanView: React.FC<SalesmanViewProps> = ({
   partyLedgerNotes,
   bookerOrders,
   salarySlips,
+  expenses = [],
   onRefresh,
   notify,
 }) => {
+  const [roiExpOverrides, setRoiExpOverrides] = useState<Record<string, number>>(() =>
+    loadSalesmanExpenseOverrides()
+  );
   const actor: ActorContext = useMemo(
     () => ({
       uid: profile.uid,
@@ -184,6 +196,27 @@ export const SalesmanView: React.FC<SalesmanViewProps> = ({
     };
     return { total: salesmen.length, active, inactive, byType };
   }, [salesmen]);
+
+  const roiRows = useMemo(
+    () =>
+      computeSalesmanRoiReport({
+        salesmen,
+        invoices,
+        recoveryVouchers,
+        salarySlips,
+        expenses,
+        expenseOverrides: roiExpOverrides,
+      }),
+    [salesmen, invoices, recoveryVouchers, salarySlips, expenses, roiExpOverrides]
+  );
+
+  const handleRoiOverrideChange = (salesmanId: string, val: number) => {
+    const clean = Math.max(0, Math.round(Number(val) || 0));
+    const next = { ...roiExpOverrides, [salesmanId]: clean };
+    if (clean === 0) delete next[salesmanId];
+    setRoiExpOverrides(next);
+    saveSalesmanExpenseOverrides(next);
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -782,6 +815,132 @@ export const SalesmanView: React.FC<SalesmanViewProps> = ({
               <div className="text-2xl font-bold text-amber-800 mt-0.5">
                 {migration.unmatched.length}
               </div>
+            </div>
+          </div>
+
+          {/* #19 Salesman Expense vs Recovery ROI Score */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-700" />
+                  <span>Salesman Expense vs Recovery ROI Scorecard</span>
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Ranks salesmen by Cash Collection % and Recovery ÷ Total Cost (Salary + Linked Expenses + Extra Fuel/TA-DA).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+                  doc.setFontSize(13);
+                  doc.text('Salesman Expense vs Recovery ROI Scorecard', 32, 34);
+                  autoTable(doc, {
+                    startY: 48,
+                    head: [['Rank', 'Code', 'Salesman', 'Sales', 'Recovery', 'Coll %', 'Salary', 'Exp', 'Extra', 'Total Cost', 'Net Return', 'ROI', 'Score']],
+                    body: roiRows.map((r, i) => [
+                      `#${i + 1}`,
+                      r.salesmanCode,
+                      r.name,
+                      r.totalSales.toLocaleString('en-PK'),
+                      r.totalRecovery.toLocaleString('en-PK'),
+                      `${r.collectionPct}%`,
+                      r.salaryCost.toLocaleString('en-PK'),
+                      r.linkedExpenses.toLocaleString('en-PK'),
+                      r.manualExpenseOverride.toLocaleString('en-PK'),
+                      r.totalCost.toLocaleString('en-PK'),
+                      r.netReturn.toLocaleString('en-PK'),
+                      r.totalCost > 0 ? `${r.roiRatio}x` : '—',
+                      `${r.roiScore} (${r.grade})`,
+                    ]),
+                    styles: { fontSize: 7.5 },
+                  });
+                  doc.save(`salesman_roi_scorecard_${new Date().toISOString().slice(0, 10)}.pdf`);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export ROI PDF</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2">Rank</th>
+                    <th className="px-3 py-2">Salesman</th>
+                    <th className="px-3 py-2 text-right">Sales</th>
+                    <th className="px-3 py-2 text-right">Recovery</th>
+                    <th className="px-3 py-2 text-right">Coll %</th>
+                    <th className="px-3 py-2 text-right">Salary+Exp</th>
+                    <th className="px-3 py-2 text-right">Fuel / TA-DA</th>
+                    <th className="px-3 py-2 text-right">Net Return</th>
+                    <th className="px-3 py-2 text-right">ROI</th>
+                    <th className="px-3 py-2 text-center">Score / Grade</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {roiRows.map((r, idx) => {
+                    const gradeStyle =
+                      r.grade === 'A+'
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                        : r.grade === 'A'
+                        ? 'bg-sky-100 text-sky-800 border-sky-300'
+                        : r.grade === 'B'
+                        ? 'bg-amber-100 text-amber-800 border-amber-300'
+                        : 'bg-rose-100 text-rose-800 border-rose-300';
+                    return (
+                      <tr key={r.salesmanId} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono font-bold text-slate-700">#{idx + 1}</td>
+                        <td className="px-3 py-2">
+                          <div className="font-semibold text-slate-900">{r.name}</div>
+                          <div className="font-mono text-[10px] text-slate-500">{r.salesmanCode} · {r.areaRoute}</div>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono">{r.totalSales.toLocaleString('en-PK')}</td>
+                        <td className="px-3 py-2 text-right font-mono font-semibold text-emerald-700">
+                          {r.totalRecovery.toLocaleString('en-PK')}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-semibold">{r.collectionPct}%</td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-700">
+                          {(r.salaryCost + r.linkedExpenses).toLocaleString('en-PK')}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            step="500"
+                            value={roiExpOverrides[r.salesmanId] ?? ''}
+                            placeholder="0"
+                            title="Add extra monthly Fuel / TA-DA expense for ROI calculation"
+                            onChange={(e) => handleRoiOverrideChange(r.salesmanId, Number(e.target.value))}
+                            className="w-20 px-1.5 py-1 text-[11px] font-mono text-right border border-slate-300 rounded bg-white"
+                          />
+                        </td>
+                        <td className={`px-3 py-2 text-right font-mono font-semibold ${r.netReturn >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
+                          {r.netReturn.toLocaleString('en-PK')}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-semibold text-indigo-800">
+                          {r.totalCost > 0 ? `${r.roiRatio}x` : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${gradeStyle}`}>
+                            {r.roiScore} · {r.grade}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {roiRows.length === 0 && (
+                    <tr>
+                      <td colSpan={10} className="py-6 text-center text-slate-500">
+                        Add salesmen in Salesman Master to view ROI scorecards.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
 
