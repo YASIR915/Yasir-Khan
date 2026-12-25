@@ -130,27 +130,27 @@ service cloud.firestore {
       return data.keys().hasAll(['orgId', 'name', 'company', 'email', 'creditLimit', 'balance', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['orgId', 'custCode', 'name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
-        && (!('custCode' in data) || (data.custCode is string && data.custCode.size() <= 40))
+        && isOptStr(data, 'custCode', 40)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
-        && (!('ntn' in data) || (data.ntn is string && data.ntn.size() <= 40))
-        && (!('custType' in data) || (data.custType is string && data.custType.size() <= 40))
-        && (!('licenseNo' in data) || (data.licenseNo is string && data.licenseNo.size() <= 60))
-        && (!('licenseExpiry' in data) || (data.licenseExpiry is string && data.licenseExpiry.size() <= 20))
-        && (!('form9No' in data) || (data.form9No is string && data.form9No.size() <= 60))
-        && (!('form9Expiry' in data) || (data.form9Expiry is string && data.form9Expiry.size() <= 20))
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'address', 240)
+        && isOptStr(data, 'ntn', 40)
+        && isOptStr(data, 'custType', 40)
+        && isOptStr(data, 'licenseNo', 60)
+        && isOptStr(data, 'licenseExpiry', 20)
+        && isOptStr(data, 'form9No', 60)
+        && isOptStr(data, 'form9Expiry', 20)
         && data.creditLimit is number && data.creditLimit >= 0
         && data.balance is number && data.balance >= 0
         && data.status in ['active', 'inactive']
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
+        && isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
         && (!('cashOnly' in data) || data.cashOnly is bool)
-        && (!('cashOnlyReason' in data) || (data.cashOnlyReason is string && data.cashOnlyReason.size() <= 200))
+        && isOptStr(data, 'cashOnlyReason', 200)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -1016,6 +1016,12 @@ service cloud.firestore {
       );
     }
 
+    function isValidProofDataUrl(val, maxLen) {
+      return val is string
+        && val.size() >= 24
+        && val.size() <= maxLen;
+    }
+
     function isValidCCVHandover(handover) {
       return handover is map
         && handover.keys().hasAll(['receiverName', 'receiverType', 'handoverAt', 'handedOverByUid', 'handedOverByName'])
@@ -1023,8 +1029,8 @@ service cloud.firestore {
         && handover.receiverName is string && handover.receiverName.size() >= 1 && handover.receiverName.size() <= 120
         && handover.receiverType in ['salesman', 'staff', 'custom']
         && (!('receiverMobile' in handover) || (handover.receiverMobile is string && handover.receiverMobile.size() <= 40))
-        && (!('signatureDataUrl' in handover) || (handover.signatureDataUrl is string && handover.signatureDataUrl.size() <= 90000 && handover.signatureDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
-        && (!('receivingPhotoDataUrl' in handover) || (handover.receivingPhotoDataUrl is string && handover.receivingPhotoDataUrl.size() <= 160000 && handover.receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('signatureDataUrl' in handover) || isValidProofDataUrl(handover.signatureDataUrl, 90000))
+        && (!('receivingPhotoDataUrl' in handover) || isValidProofDataUrl(handover.receivingPhotoDataUrl, 160000))
         && (!('receivingProofType' in handover) || handover.receivingProofType in ['signature', 'photo', 'both', 'otp', 'none'])
         && (!('otpCode' in handover) || (handover.otpCode is string && handover.otpCode.size() <= 16))
         && handover.handoverAt is string && handover.handoverAt.size() <= 40
@@ -1042,10 +1048,10 @@ service cloud.firestore {
         && data.sequence is number && data.sequence >= 1
         && data.ccvDate is string && data.ccvDate.size() >= 4 && data.ccvDate.size() <= 20
         && data.area is string && data.area.size() <= 120
-        && (!('salesmanId' in data) || (data.salesmanId is string && data.salesmanId.size() <= 128))
-        && (!('salesmanCode' in data) || (data.salesmanCode is string && data.salesmanCode.size() <= 40))
+        && isOptStr(data, 'salesmanId', 128)
+        && isOptStr(data, 'salesmanCode', 40)
         && data.salesmanName is string && data.salesmanName.size() <= 100
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
+        && isOptStr(data, 'remarks', 500)
         && data.status in ['Draft', 'Generated', 'Sent to Warehouse', 'Received', 'Picking', 'Ready', 'Handed Over', 'Cancelled']
         && data.isLocked is bool
         && data.invoices is list && data.invoices.size() >= 1 && data.invoices.size() <= 250
@@ -1054,18 +1060,18 @@ service cloud.firestore {
         && data.totalUnits is number
         && data.totalBonus is number
         && (!('handover' in data) || isValidCCVHandover(data.handover))
-        && (!('sentToWarehouseAt' in data) || (data.sentToWarehouseAt is string && data.sentToWarehouseAt.size() <= 40))
-        && (!('deliveredToWarehouseAt' in data) || (data.deliveredToWarehouseAt is string && data.deliveredToWarehouseAt.size() <= 40))
-        && (!('seenByWarehouseAt' in data) || (data.seenByWarehouseAt is string && data.seenByWarehouseAt.size() <= 40))
-        && (!('receivedAt' in data) || (data.receivedAt is string && data.receivedAt.size() <= 40))
-        && (!('pickingStartedAt' in data) || (data.pickingStartedAt is string && data.pickingStartedAt.size() <= 40))
-        && (!('readyAt' in data) || (data.readyAt is string && data.readyAt.size() <= 40))
-        && (!('cancelledAt' in data) || (data.cancelledAt is string && data.cancelledAt.size() <= 40))
+        && isOptStr(data, 'sentToWarehouseAt', 40)
+        && isOptStr(data, 'deliveredToWarehouseAt', 40)
+        && isOptStr(data, 'seenByWarehouseAt', 40)
+        && isOptStr(data, 'receivedAt', 40)
+        && isOptStr(data, 'pickingStartedAt', 40)
+        && isOptStr(data, 'readyAt', 40)
+        && isOptStr(data, 'cancelledAt', 40)
         && (!('cancelledBy' in data) || isValidId(data.cancelledBy))
-        && (!('cancellationReason' in data) || (data.cancellationReason is string && data.cancellationReason.size() <= 500))
-        && (!('reopenedAt' in data) || (data.reopenedAt is string && data.reopenedAt.size() <= 40))
+        && isOptStr(data, 'cancellationReason', 500)
+        && isOptStr(data, 'reopenedAt', 40)
         && (!('reopenedBy' in data) || isValidId(data.reopenedBy))
-        && (!('reopenReason' in data) || (data.reopenReason is string && data.reopenReason.size() <= 500))
+        && isOptStr(data, 'reopenReason', 500)
         && data.auditTrail is list && data.auditTrail.size() <= 200
         && isValidId(data.createdBy)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
@@ -1079,7 +1085,7 @@ service cloud.firestore {
         && isOrgData(data)
         && data.invoiceKey is string && data.invoiceKey.size() >= 1 && data.invoiceKey.size() <= 160
         && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 40
-        && data.source in ['manual_invoice', 'distribution']
+        && data.source in ['manual_invoice', 'distribution', 'availability']
         && (!('invoiceId' in data) || (data.invoiceId is string && data.invoiceId.size() <= 128))
         && isValidId(data.ccvId)
         && data.ccvNumber is string && data.ccvNumber.size() >= 6 && data.ccvNumber.size() <= 32
@@ -1207,7 +1213,8 @@ service cloud.firestore {
         || (counterId.matches('^grn_[0-9]{4}$') && isActiveStaff())
         || (counterId.matches('^claim_[0-9]{4}$') && isManagerOrAdmin())
         || (counterId.matches('^stl_[0-9]{4}$') && isManagerOrAdmin())
-        || (counterId.matches('^offer_[0-9]{4}$') && isActiveStaff());
+        || (counterId.matches('^offer_[0-9]{4}$') && isActiveStaff())
+        || (counterId == 'avail' && isAdmin());
     }
 
     function isValidPharmaReturn(data) {
@@ -1309,8 +1316,8 @@ service cloud.firestore {
         && isOptStr(data, 'transferDate', 20)
         && isOptStr(data, 'receiverName', 120)
         && isOptStr(data, 'receiverMobile', 40)
-        && (!('signatureDataUrl' in data) || (data.signatureDataUrl is string && data.signatureDataUrl.size() <= 90000 && data.signatureDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
-        && (!('receivingPhotoDataUrl' in data) || (data.receivingPhotoDataUrl is string && data.receivingPhotoDataUrl.size() <= 160000 && data.receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('signatureDataUrl' in data) || isValidProofDataUrl(data.signatureDataUrl, 90000))
+        && (!('receivingPhotoDataUrl' in data) || isValidProofDataUrl(data.receivingPhotoDataUrl, 160000))
         && isOptStr(data, 'remarks', 400)
         && isValidId(data.createdBy)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
@@ -2269,7 +2276,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isManagerOrAdmin()
         && isValidId(ccvId)
-        && isValidCCVDocument(incoming())
+        && isOrgData(existing())
+        && isOrgData(incoming())
         && incoming().orgId == existing().orgId
         && incoming().ccvNumber == existing().ccvNumber
         && incoming().year == existing().year
@@ -2280,47 +2288,63 @@ service cloud.firestore {
         && existing().status != 'Cancelled'
         && (
           (
-            (existing().status == 'Handed Over' || existing().isLocked == true)
-            && hasCcvPerm('ccv_reopen')
-            && incoming().isLocked == false
-            && incoming().status in ['Ready', 'Generated']
-            && 'reopenReason' in incoming()
-            && incoming().reopenReason is string
-            && incoming().reopenReason.size() >= 3
-          ) ||
-          (
             existing().status != 'Handed Over'
             && existing().isLocked == false
+            && hasCcvPerm('ccv_handover')
+            && incoming().status == 'Handed Over'
+            && incoming().isLocked == true
+            && 'handover' in incoming()
+            && isValidCCVHandover(incoming().handover)
+            && incoming().auditTrail is list && incoming().auditTrail.size() <= 200
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isLocked', 'handover', 'auditTrail', 'updatedAt'])
+          ) ||
+          (
+            isValidCCVDocument(incoming())
             && (
               (
-                incoming().status == 'Cancelled'
-                && hasCcvPerm('ccv_cancel')
+                (existing().status == 'Handed Over' || existing().isLocked == true)
+                && hasCcvPerm('ccv_reopen')
                 && incoming().isLocked == false
-                && 'cancellationReason' in incoming()
-                && incoming().cancellationReason is string
-                && incoming().cancellationReason.size() >= 3
+                && incoming().status in ['Ready', 'Generated']
+                && 'reopenReason' in incoming()
+                && incoming().reopenReason is string
+                && incoming().reopenReason.size() >= 3
               ) ||
               (
-                incoming().status == 'Handed Over'
-                && hasCcvPerm('ccv_handover')
-                && incoming().isLocked == true
-                && 'handover' in incoming()
-              ) ||
-              (
-                incoming().status == existing().status
-                && incoming().isLocked == false
-                && (hasCcvPerm('ccv_warehouse') || hasCcvPerm('ccv_edit') || hasCcvPerm('ccv_create'))
-                && incoming().diff(existing()).affectedKeys().hasOnly(['seenByWarehouseAt', 'deliveredToWarehouseAt', 'updatedAt'])
-              ) ||
-              (
-                incoming().status in ['Sent to Warehouse', 'Received', 'Picking', 'Ready']
-                && (hasCcvPerm('ccv_warehouse') || hasCcvPerm('ccv_edit') || hasCcvPerm('ccv_create'))
-                && incoming().isLocked == false
-              ) ||
-              (
-                incoming().status in ['Draft', 'Generated']
-                && hasCcvPerm('ccv_edit')
-                && incoming().isLocked == false
+                existing().status != 'Handed Over'
+                && existing().isLocked == false
+                && (
+                  (
+                    incoming().status == 'Cancelled'
+                    && hasCcvPerm('ccv_cancel')
+                    && incoming().isLocked == false
+                    && 'cancellationReason' in incoming()
+                    && incoming().cancellationReason is string
+                    && incoming().cancellationReason.size() >= 3
+                  ) ||
+                  (
+                    incoming().status == 'Handed Over'
+                    && hasCcvPerm('ccv_handover')
+                    && incoming().isLocked == true
+                    && 'handover' in incoming()
+                  ) ||
+                  (
+                    incoming().status == existing().status
+                    && incoming().isLocked == false
+                    && (hasCcvPerm('ccv_warehouse') || hasCcvPerm('ccv_edit') || hasCcvPerm('ccv_create'))
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['seenByWarehouseAt', 'deliveredToWarehouseAt', 'updatedAt'])
+                  ) ||
+                  (
+                    incoming().status in ['Sent to Warehouse', 'Received', 'Picking', 'Ready']
+                    && (hasCcvPerm('ccv_warehouse') || hasCcvPerm('ccv_edit') || hasCcvPerm('ccv_create'))
+                    && incoming().isLocked == false
+                  ) ||
+                  (
+                    incoming().status in ['Draft', 'Generated']
+                    && hasCcvPerm('ccv_edit')
+                    && incoming().isLocked == false
+                  )
+                )
               )
             )
           )
@@ -2388,6 +2412,28 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Availability / Handcarry Documents (Credit Stock Pending Conversion to Sale)
+    match /availabilities/{availId} {
+      allow get: if isManagerOrAdmin() && isValidId(availId);
+      allow list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create: if isAdmin() && isValidId(availId) && isOrgData(incoming())
+        && incoming().availNumber is string && incoming().availNumber.size() >= 6 && incoming().availNumber.size() <= 32
+        && incoming().status == 'pending'
+        && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(availId)
+        && incoming().orgId == existing().orgId
+        && incoming().availNumber == existing().availNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && ((isManagerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['ccv', 'updatedAt']) && isOptStr(incoming(), 'ccv', 40))
+          || (isAdmin() && existing().status in ['pending', 'partial']
+            && incoming().status in ['pending', 'partial', 'converted', 'cancelled']));
       allow delete: if false;
     }
 
@@ -2660,8 +2706,8 @@ service cloud.firestore {
         && isOptStr(incoming(), 'transferDate', 20)
         && isOptStr(incoming(), 'receiverName', 120)
         && isOptStr(incoming(), 'receiverMobile', 40)
-        && (!('signatureDataUrl' in incoming()) || (incoming().signatureDataUrl is string && incoming().signatureDataUrl.size() <= 90000 && incoming().signatureDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
-        && (!('receivingPhotoDataUrl' in incoming()) || (incoming().receivingPhotoDataUrl is string && incoming().receivingPhotoDataUrl.size() <= 160000 && incoming().receivingPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))
+        && (!('signatureDataUrl' in incoming()) || isValidProofDataUrl(incoming().signatureDataUrl, 90000))
+        && (!('receivingPhotoDataUrl' in incoming()) || isValidProofDataUrl(incoming().receivingPhotoDataUrl, 160000))
         && isOptStr(incoming(), 'remarks', 400);
       allow delete: if isAdmin() && isValidId(damageId);
     }

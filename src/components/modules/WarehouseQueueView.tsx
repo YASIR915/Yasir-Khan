@@ -26,8 +26,8 @@ import {
   UserRole,
 } from '../../types/erp';
 import { ActorContext } from '../../lib/erpService';
-import { buildConsolidatedStockSummary, CCV_PENDING_HANDOVER_STATUSES } from '../../lib/ccvEngine';
-import { markCCVNotificationSeen, updateCCVWarehouseStatus } from '../../lib/ccvService';
+import { buildConsolidatedStockSummary, CCV_PENDING_HANDOVER_STATUSES, getCcvPrintStats } from '../../lib/ccvEngine';
+import { getLocalCcvPrintMeta, markCCVNotificationSeen, updateCCVWarehouseStatus } from '../../lib/ccvService';
 import { formatMoney, hasCcvPermission } from '../../lib/rbac';
 import { CCVPrintPreviewModal } from './ccv/CCVPrintPreviewModal';
 import { CCVHandoverModal } from './ccv/CCVHandoverModal';
@@ -344,16 +344,20 @@ export function WarehouseQueueView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {canPrint && (
-                    <button
-                      type="button"
-                      onClick={() => setPreviewCcv(selectedCcv)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-lg"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>Print / PDF</span>
-                    </button>
-                  )}
+                  {canPrint && (() => {
+                    const ps = getCcvPrintStats(selectedCcv.auditTrail, getLocalCcvPrintMeta(selectedCcv.id));
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewCcv(selectedCcv)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-lg"
+                        title={ps.printCount > 0 ? `Printed ${ps.printCount} time(s)` : 'First print (ORIGINAL)'}
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{ps.printCount > 0 ? `Print / PDF (${ps.printCount})` : 'Print / PDF'}</span>
+                      </button>
+                    );
+                  })()}
 
                   {canWarehouse && !selectedCcv.isLocked && selectedCcv.status !== 'Cancelled' && (
                     <>
@@ -537,7 +541,12 @@ export function WarehouseQueueView({
         companyOrder={companies}
         products={products}
         stockBatches={stockBatches}
+        actor={actor}
         canPrint={canPrint}
+        onCcvUpdated={(updated) => {
+          setPreviewCcv(updated);
+          void onReload();
+        }}
         onClose={() => setPreviewCcv(null)}
       />
 

@@ -6,14 +6,21 @@ import {
   buildCcvInvoicePool,
   buildConsolidatedStockSummary,
   filterEligibleCcvInvoices,
+  formatCcvCopyBadge,
   formatCcvNumber,
   formatCcvTimestamp,
+  getCcvPrintStats,
+  makeCcvItemCheckKey,
   makeCcvLockDocId,
+  parseCcvChecklistFromAudit,
   resolveInvoiceClosedCcv,
+  serializeCcvChecklistState,
   splitBatchAndExpiry,
+  summarizeCcvChecklist,
   validateCcvTransition,
 } from './ccvEngine';
 import {
+  CCVAuditEntry,
   CCVDocument,
   CCVInvoiceLock,
   CCVInvoiceRef,
@@ -572,4 +579,137 @@ test('CCV splits batch & expiry, separates distinct batches, and pulls live rema
   assert.ok(formatCcvTimestamp('2026-12-24T06:55:00Z').includes('24-Dec-26'));
   assert.equal(formatCcvTimestamp(null), '—');
 });
+
+test('Reprint watermark stats track ORIGINAL vs COPY #N and merge local fallback counts', () => {
+  assert.equal(formatCcvCopyBadge(1), 'ORIGINAL');
+  assert.equal(formatCcvCopyBadge(2), 'COPY #2');
+  assert.equal(formatCcvCopyBadge(4), 'COPY #4');
+
+  const initial = getCcvPrintStats([]);
+  assert.equal(initial.printCount, 0);
+  assert.equal(initial.nextCopyNumber, 1);
+  assert.equal(initial.isReprint, false);
+
+  const audit: CCVAuditEntry[] = [
+    {
+      id: 'a1',
+      action: 'create',
+      actorUid: 'u1',
+      actorName: 'Admin',
+      actorRole: 'admin',
+      at: '2026-12-24T08:00:00Z',
+      details: 'Created',
+    },
+    {
+      id: 'a2',
+      action: 'print',
+      actorUid: 'u1',
+      actorName: 'Admin',
+      actorRole: 'admin',
+      at: '2026-12-24T08:10:00Z',
+      details: 'ORIGINAL (Sheet Print)',
+    },
+  ];
+  const afterFirst = getCcvPrintStats(audit);
+  assert.equal(afterFirst.printCount, 1);
+  assert.equal(afterFirst.nextCopyNumber, 2);
+  assert.equal(afterFirst.isReprint, true);
+  assert.equal(afterFirst.lastPrintedBy, 'Admin');
+
+  const withLocal = getCcvPrintStats(audit, {
+    count: 3,
+    lastPrintedAt: '2026-12-24T09:00:00Z',
+    lastPrintedBy: 'Store Keeper',
+  });
+  assert.equal(withLocal.printCount, 3);
+  assert.equal(withLocal.nextCopyNumber, 4);
+  assert.equal(withLocal.lastPrintedBy, 'Store Keeper');
+});
+
+test('Pick/Pack checklist serializes, replays from auditTrail, and computes verification progress', () => {
+  const k1 = makeCcvItemCheckKey('LISKO', 'P-1', 'Amoxil 250', 'B-101');
+  const k2 = makeCcvItemCheckKey('LISKO', 'P-2', 'Calpol', 'B-202');
+
+  const firstDetails = serializeCcvChecklistState({
+    checkedKeys: [k1],
+    stages: {
+      picked: { done: true, byName: 'Usman', at: '2026-12-24T08:15:00Z' },
+    },
+  });
+  const secondDetails = serializeCcvChecklistState({
+    checkedKeys: [k1, k2],
+    stages: {
+      picked: { done: true, byName: 'Usman', at: '2026-12-24T08:15:00Z' },
+      checked: { done: true, byName: 'Bilal', at: '2026-12-24T08:25:00Z' },
+    },
+  });
+
+  const audit: CCVAuditEntry[] = [
+    {
+      id: 'c1',
+      action: 'checklist',
+      actorUid: 'u2',
+      actorName: 'Usman',
+      actorRole: 'manager',
+      at: '2026-12-24T08:15:00Z',
+      details: firstDetails,
+    },
+    {
+      id: 'c2',
+      action: 'checklist',
+      actorUid: 'u3',
+      actorName: 'Bilal',
+      actorRole: 'manager',
+      at: '2026-12-24T08:25:00Z',
+      details: secondDetails,
+    },
+  ];
+
+  const replayed = parseCcvChecklistFromAudit(audit);
+  assert.deepEqual(replayed.checkedKeys, [k1, k2]);
+  assert.equal(replayed.stages.picked?.byName, 'Usman');
+  assert.equal(replayed.stages.checked?.byName, 'Bilal');
+  assert.equal(replayed.stages.packed, undefined);
+
+  const invoices: CCVInvoiceRef[] = [
+    {
+      invoiceKey: 'inv:1',
+      lockId: 'l1',
+      source: 'manual_invoice',
+      invoiceNo: 'INV-1',
+      invoiceDate: '2026-12-24',
+      custCode: 'C1',
+      custName: 'City Pharmacy',
+      area: 'Kohat',
+      salesmanName: 'Ali',
+      amount: 1000,
+      items: [
+        { prodCode: 'P-1', prodName: 'Amoxil 250', company: 'LISKO', qty: 5, bonus: 0, amount: 500, batch: 'B-101 / 08-2027' },
+        { prodCode: 'P-2', prodName: 'Calpol', company: 'LISKO', qty: 5, bonus: 0, amount: 500, batch: 'B-202 / 09-2027' },
+      ],
+    },
+  ];
+  const summary = buildConsolidatedStockSummary(invoices, ['LISKO']);
+  const partialProgress = summarizeCcvChecklist(summary, { checkedKeys: [k1], stages: replayed.stages });
+  assert.equal(partialProgress.totalItems, 2);
+  assert.equal(partialProgress.checkedItems, 1);
+  assert.equal(partialProgress.remainingItems, 1);
+  assert.equal(partialProgress.percent, 50);
+  assert.equal(partialProgress.isFullyVerified, false);
+  assert.equal(partialProgress.stagesDoneCount, 2);
+
+  const fullProgress = summarizeCcvChecklist(summary, replayed);
+  assert.equal(fullProgress.isFullyVerified, true);
+  assert.equal(fullProgress.percent, 100);
+
+  // Newer local fallback overrides older audit entry (for locked/offline CCVs)
+  const localNewer = parseCcvChecklistFromAudit(audit, {
+    checkedKeys: [k1],
+    stages: { packed: { done: true, byName: 'Offline Store', at: '2026-12-24T09:30:00Z' } },
+    updatedAt: '2026-12-24T09:30:00Z',
+    updatedByName: 'Offline Store',
+  });
+  assert.equal(localNewer.stages.packed?.byName, 'Offline Store');
+});
+
 

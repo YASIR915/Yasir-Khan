@@ -1061,7 +1061,9 @@ export interface CCVInvoiceItemLine {
 export interface CCVInvoiceRef {
   invoiceKey: string;
   lockId: string;
-  source: 'manual_invoice' | 'distribution';
+  source: 'manual_invoice' | 'distribution' | 'availability';
+  docLabel?: string;
+  isPending?: boolean;
   invoiceId?: string;
   invoiceNo: string;
   invoiceDate: string;
@@ -1083,7 +1085,32 @@ export type CCVAuditAction =
   | 'warehouse_ready'
   | 'handover'
   | 'cancel'
-  | 'reopen';
+  | 'reopen'
+  | 'print'
+  | 'checklist';
+
+export type CCVPickCheckStage = 'picked' | 'checked' | 'packed' | 'loaded';
+
+export interface CCVPickStageRecord {
+  done: boolean;
+  byName?: string;
+  at?: string;
+}
+
+export interface CCVPickChecklistState {
+  checkedKeys: string[];
+  stages: Partial<Record<CCVPickCheckStage, CCVPickStageRecord>>;
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export interface CCVPrintStats {
+  printCount: number;
+  lastPrintedAt?: string;
+  lastPrintedBy?: string;
+  nextCopyNumber: number;
+  isReprint: boolean;
+}
 
 export interface CCVAuditEntry {
   id: string;
@@ -1154,7 +1181,7 @@ export interface CCVInvoiceLock {
   orgId: typeof ORG_ID;
   invoiceKey: string;
   invoiceNo: string;
-  source: 'manual_invoice' | 'distribution';
+  source: 'manual_invoice' | 'distribution' | 'availability';
   invoiceId?: string;
   ccvId: string;
   ccvNumber: string;
@@ -1547,6 +1574,75 @@ export interface DamagedStockEntry {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type AvailabilityStatus = 'pending' | 'partial' | 'converted' | 'cancelled';
+
+export interface AvailabilityLineItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  batchNo?: string;
+  expiryDate?: string;
+  batchExp?: string;
+  mrp?: number;
+  unitPrice: number;
+  quantity: number;
+  bonus: number;
+  cartons: number;
+  discountAmount: number;
+  convertedQty: number;
+  lineTotal: number;
+}
+
+export interface AvailabilityDocument {
+  id: string;
+  orgId: typeof ORG_ID;
+  availNumber: string;
+  year: number;
+  sequence: number;
+  ccv?: string;
+  customerId: string;
+  partyCode?: string;
+  customerName: string;
+  partyAddress?: string;
+  partyNtn?: string;
+  partyType?: string;
+  licenseNo?: string;
+  licenseExpiry?: string;
+  form9No?: string;
+  form9Expiry?: string;
+  bookerId?: string;
+  bookerCode?: string;
+  bookerName?: string;
+  salesmanId?: string;
+  salesmanCode?: string;
+  salesmanName: string;
+  status: AvailabilityStatus;
+  issueDate: string;
+  subtotal: number;
+  taxRate: number;
+  taxAmount: number;
+  discountTotal: number;
+  totalUnits: number;
+  totalBonus: number;
+  totalCartons: number;
+  totalAmount: number;
+  convertedUnits: number;
+  convertedAmount: number;
+  convertedInvoiceIds: string[];
+  convertedInvoiceNumbers: string[];
+  items: AvailabilityLineItem[];
+  notes?: string;
+  accountOn?: AccountOnMode;
+  settlementPartyId?: string;
+  settlementPartyCode?: string;
+  settlementPartyName?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 
 
 

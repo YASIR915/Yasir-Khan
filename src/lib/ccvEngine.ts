@@ -1,10 +1,15 @@
 import { PRINCIPAL_COMPANIES } from '../types/erp.ts';
 import type {
+  AvailabilityDocument,
+  CCVAuditEntry,
   CCVDocument,
   CCVInvoiceItemLine,
   CCVInvoiceLock,
   CCVInvoiceRef,
   CCVPermissionKey,
+  CCVPickCheckStage,
+  CCVPickChecklistState,
+  CCVPrintStats,
   CCVStatus,
   Customer,
   DistributionSale,
@@ -16,6 +21,7 @@ import type {
   UserRole,
 } from '../types/erp.ts';
 import { hasCcvPermission } from './rbac.ts';
+import { getRemainingAvailabilityItems, isAvailabilityCcvEligible } from './availabilityEngine.ts';
 
 export const CCV_STATUS_ORDER: CCVStatus[] = [
   'Draft',
@@ -107,6 +113,7 @@ function extractAreaFromCustomer(cust?: Customer, fallbackAdd1?: string, fallbac
 export interface BuildEligibleInvoicesParams {
   distributionSales: DistributionSale[];
   invoices?: Invoice[];
+  availabilities?: AvailabilityDocument[];
   invoiceItemsById?: Record<string, InvoiceItem[]>;
   itemRates?: ItemNetRate[];
   products?: Product[];
@@ -126,6 +133,7 @@ export function buildCcvInvoicePool(params: BuildEligibleInvoicesParams): BuildE
   const {
     distributionSales,
     invoices = [],
+    availabilities = [],
     invoiceItemsById = {},
     itemRates = [],
     products = [],
@@ -219,6 +227,58 @@ export function buildCcvInvoicePool(params: BuildEligibleInvoicesParams): BuildE
 
     seenKeys.add(invoiceKey);
     if (ref.invoiceNo) manualInvoiceNos.add(ref.invoiceNo.toUpperCase());
+    allInvoices.push(ref);
+  }
+
+  // 1b. Pending / Partial Availability (Handcarry) documents — labeled Availability (Pending)
+  for (const avail of availabilities) {
+    if (!isAvailabilityCcvEligible(avail)) continue;
+    const invoiceKey = `avail:${avail.id}`;
+    const lockId = makeCcvLockDocId(invoiceKey);
+    const cust =
+      customerById.get(avail.customerId) ||
+      (avail.partyCode ? customerByCode.get(avail.partyCode.trim().toUpperCase()) : undefined);
+    const remLines = getRemainingAvailabilityItems(avail).filter((l) => l.remainingQty > 0);
+    const lines: CCVInvoiceItemLine[] = remLines.map((line) => ({
+      prodCode: (line.sku || '').trim() || line.productId,
+      prodName: (line.productName || line.sku || 'Item').trim(),
+      company: resolveItemCompany(line.sku || '', line.productName || '', itemRates, products),
+      qty: Number(line.remainingQty) || 0,
+      bonus: Number(line.bonus) || 0,
+      amount: Number(line.remainingAmount) || 0,
+      batch: line.batchExp,
+    }));
+
+    if (avail.ccv && avail.ccv.trim() && !assignedByInvoiceKey[invoiceKey]) {
+      const matchingCcv = ccvs.find((c) => c.ccvNumber === avail.ccv?.trim());
+      if (matchingCcv && matchingCcv.status !== 'Cancelled' && matchingCcv.id !== editingCcvId) {
+        assignedByInvoiceKey[invoiceKey] = {
+          ccvId: matchingCcv.id,
+          ccvNumber: matchingCcv.ccvNumber,
+          ccvStatus: matchingCcv.status,
+        };
+      }
+    }
+
+    const pendingAmount = lines.reduce((sum, l) => sum + l.amount, 0);
+    const ref: CCVInvoiceRef = {
+      invoiceKey,
+      lockId,
+      source: 'availability',
+      docLabel: 'Availability',
+      isPending: true,
+      invoiceId: avail.id,
+      invoiceNo: avail.availNumber.trim(),
+      invoiceDate: (avail.issueDate || '').slice(0, 10),
+      custCode: (avail.partyCode || cust?.custCode || avail.customerId).trim(),
+      custName: (avail.settlementPartyName || avail.customerName || 'Party').trim(),
+      area: extractAreaFromCustomer(cust, avail.partyAddress),
+      salesmanName: (avail.salesmanName || avail.bookerName || 'Unassigned').trim(),
+      amount: Number((pendingAmount > 0 ? pendingAmount : avail.totalAmount || 0).toFixed(2)),
+      items: lines,
+    };
+
+    seenKeys.add(invoiceKey);
     allInvoices.push(ref);
   }
 
@@ -495,6 +555,7 @@ export interface CCVConsolidatedSummary {
     area: string;
     salesmanName: string;
     amount: number;
+    source?: CCVInvoiceRef['source'];
   }>;
   grandTotalQty: number;
   grandTotalBonus: number;
@@ -816,6 +877,7 @@ export function buildConsolidatedStockSummary(
       area: inv.area,
       salesmanName: inv.salesmanName,
       amount: Number((Number(inv.amount) || 0).toFixed(2)),
+      source: inv.source,
     }));
 
   const grandTotalAmount = Number(invoiceList.reduce((s, inv) => s + inv.amount, 0).toFixed(2));
@@ -1120,3 +1182,174 @@ export function resolveInvoiceClosedCcv(
 
   return { isClosed: false, isAssigned: false, ccvNumber: '', label: 'Unposted' };
 }
+
+export const CCV_CHECKLIST_PREFIX = 'CHECKLIST_V1:';
+
+export const CCV_CHECKLIST_STAGES: Array<{ key: CCVPickCheckStage; label: string }> = [
+  { key: 'picked', label: 'Picked' },
+  { key: 'checked', label: 'Checked' },
+  { key: 'packed', label: 'Packed' },
+  { key: 'loaded', label: 'Loaded' },
+];
+
+export function formatCcvCopyBadge(copyNumber: number): string {
+  const safe = Math.max(1, Math.floor(Number(copyNumber) || 1));
+  return safe <= 1 ? 'ORIGINAL' : `COPY #${safe}`;
+}
+
+export function getCcvPrintStats(
+  auditTrail: CCVAuditEntry[] = [],
+  localFallback?: { count?: number; lastPrintedAt?: string; lastPrintedBy?: string }
+): CCVPrintStats {
+  const printEntries = (auditTrail || []).filter((e) => e && e.action === 'print');
+  const auditCount = printEntries.length;
+  const localCount = Math.max(0, Math.floor(Number(localFallback?.count) || 0));
+  const printCount = Math.max(auditCount, localCount);
+
+  const lastAudit = printEntries.length > 0 ? printEntries[printEntries.length - 1] : undefined;
+  let lastPrintedAt = lastAudit?.at;
+  let lastPrintedBy = lastAudit?.actorName;
+
+  if (localFallback?.lastPrintedAt) {
+    if (!lastPrintedAt || localFallback.lastPrintedAt > lastPrintedAt) {
+      lastPrintedAt = localFallback.lastPrintedAt;
+      lastPrintedBy = localFallback.lastPrintedBy || lastPrintedBy;
+    }
+  }
+
+  return {
+    printCount,
+    lastPrintedAt,
+    lastPrintedBy,
+    nextCopyNumber: printCount + 1,
+    isReprint: printCount >= 1,
+  };
+}
+
+export function makeCcvItemCheckKey(
+  company: string,
+  prodCode: string,
+  prodName: string,
+  batch: string
+): string {
+  return [
+    (company || 'GENERAL').trim().toUpperCase(),
+    (prodCode || '').trim().toUpperCase(),
+    (prodName || '').trim().toUpperCase(),
+    (batch || '').trim().toUpperCase(),
+  ].join('::');
+}
+
+export function serializeCcvChecklistState(state: CCVPickChecklistState): string {
+  const uniqueKeys = Array.from(new Set((state.checkedKeys || []).filter(Boolean))).slice(0, 250);
+  const compactStages: CCVPickChecklistState['stages'] = {};
+  for (const s of CCV_CHECKLIST_STAGES) {
+    const rec = state.stages?.[s.key];
+    if (rec && rec.done) {
+      compactStages[s.key] = {
+        done: true,
+        byName: rec.byName ? String(rec.byName).slice(0, 48) : undefined,
+        at: rec.at ? String(rec.at).slice(0, 32) : undefined,
+      };
+    }
+  }
+  return `${CCV_CHECKLIST_PREFIX}${JSON.stringify({
+    k: uniqueKeys,
+    s: compactStages,
+  })}`;
+}
+
+export function parseCcvChecklistFromAudit(
+  auditTrail: CCVAuditEntry[] = [],
+  localFallback?: CCVPickChecklistState | null
+): CCVPickChecklistState {
+  let state: CCVPickChecklistState = { checkedKeys: [], stages: {} };
+  const entries = (auditTrail || []).filter(
+    (e) => e && e.action === 'checklist' && typeof e.details === 'string' && e.details.startsWith(CCV_CHECKLIST_PREFIX)
+  );
+
+  for (const entry of entries) {
+    try {
+      const parsed = JSON.parse(entry.details.slice(CCV_CHECKLIST_PREFIX.length)) as {
+        k?: string[];
+        s?: Partial<Record<CCVPickCheckStage, { done?: boolean; byName?: string; at?: string }>>;
+      };
+      const nextStages: CCVPickChecklistState['stages'] = {};
+      if (parsed.s && typeof parsed.s === 'object') {
+        for (const stage of CCV_CHECKLIST_STAGES) {
+          const rec = parsed.s[stage.key];
+          if (rec && rec.done) {
+            nextStages[stage.key] = {
+              done: true,
+              byName: rec.byName || entry.actorName,
+              at: rec.at || entry.at,
+            };
+          }
+        }
+      }
+      state = {
+        checkedKeys: Array.isArray(parsed.k) ? Array.from(new Set(parsed.k.filter((x) => typeof x === 'string'))) : [],
+        stages: nextStages,
+        updatedAt: entry.at,
+        updatedByName: entry.actorName,
+      };
+    } catch {
+      // Ignore malformed historical entries
+    }
+  }
+
+  if (localFallback) {
+    const auditTs = state.updatedAt || '';
+    const localTs = localFallback.updatedAt || '';
+    if (localTs && localTs > auditTs) {
+      return {
+        checkedKeys: Array.isArray(localFallback.checkedKeys)
+          ? Array.from(new Set(localFallback.checkedKeys.filter(Boolean)))
+          : [],
+        stages: localFallback.stages || {},
+        updatedAt: localFallback.updatedAt,
+        updatedByName: localFallback.updatedByName,
+      };
+    }
+  }
+
+  return state;
+}
+
+export function summarizeCcvChecklist(
+  summary: CCVConsolidatedSummary,
+  state: CCVPickChecklistState
+): {
+  totalItems: number;
+  checkedItems: number;
+  remainingItems: number;
+  percent: number;
+  isFullyVerified: boolean;
+  stagesDoneCount: number;
+} {
+  const checkedSet = new Set(state.checkedKeys || []);
+  let totalItems = 0;
+  let checkedItems = 0;
+
+  for (const section of summary.companies) {
+    for (const item of section.items) {
+      totalItems += 1;
+      const key = makeCcvItemCheckKey(section.company, item.prodCode, item.prodName, item.batch);
+      if (checkedSet.has(key)) checkedItems += 1;
+    }
+  }
+
+  const remainingItems = Math.max(0, totalItems - checkedItems);
+  const percent = totalItems === 0 ? 0 : Math.round((checkedItems / totalItems) * 100);
+  const stagesDoneCount = CCV_CHECKLIST_STAGES.filter((s) => Boolean(state.stages?.[s.key]?.done)).length;
+
+  return {
+    totalItems,
+    checkedItems,
+    remainingItems,
+    percent,
+    isFullyVerified: totalItems > 0 && remainingItems === 0,
+    stagesDoneCount,
+  };
+}
+

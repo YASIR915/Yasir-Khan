@@ -16,10 +16,13 @@ import {
 } from 'lucide-react';
 import {
   Customer,
+  CustomerClaim,
   CustomerTarget,
   DistributionSale,
+  Invoice,
   ItemNetRate,
   OrgSettings,
+  PharmaReturn,
   PRINCIPAL_COMPANIES,
   SalesRep,
   StockBatch,
@@ -34,6 +37,7 @@ import {
   resolveDistributionSaleParties,
 } from '../../lib/dualAccount';
 import { DualAccountConfigModal } from '../DualAccountConfigModal';
+import { SearchableSelect } from '../SearchableSelect';
 import {
   ActorContext,
   importDistributionSales,
@@ -55,15 +59,27 @@ import {
   doesSaleMatchGroupFilter,
   resolveItemGroup,
 } from '../../lib/itemGroups';
+import {
+  buildCustomerTotalQtyReport,
+  buildMarketRebateCreditReport,
+  buildMonthWiseDimensionReport,
+  buildPartiesListReport,
+  formatMonthLabel,
+  type MonthWiseDimension,
+  type RebateCreditFilter,
+} from '../../lib/multiReportsEngine';
 
 type ReportTab =
   | 'customer'
+  | 'customer_qty'
   | 'group'
   | 'item'
   | 'month'
   | 'date'
   | 'area'
   | 'booker'
+  | 'rebate_credit'
+  | 'parties'
   | 'stock_supplier'
   | 'drops';
 
@@ -81,18 +97,24 @@ interface DistributionReportsViewProps {
   stockBatches: StockBatch[];
   itemRates: ItemNetRate[];
   customerTargets: CustomerTarget[];
+  invoices?: Invoice[];
+  claims?: CustomerClaim[];
+  pharmaReturns?: PharmaReturn[];
   onReload: () => Promise<void>;
   onAddCompany?: (name: string) => Promise<void>;
 }
 
 const REPORT_TABS: Array<{ id: ReportTab; label: string }> = [
   { id: 'customer', label: 'Customer-Wise' },
+  { id: 'customer_qty', label: 'Customer Total Qty' },
   { id: 'group', label: 'Group-Wise' },
   { id: 'item', label: 'Item-Wise' },
-  { id: 'month', label: 'Month-Wise' },
+  { id: 'month', label: 'Month-Wise Record' },
   { id: 'date', label: 'Date-Wise' },
   { id: 'area', label: 'Area-Wise' },
   { id: 'booker', label: 'Booker-Wise' },
+  { id: 'rebate_credit', label: 'Market Rebate / Credit' },
+  { id: 'parties', label: 'Parties List' },
   { id: 'stock_supplier', label: 'Supplier / Batch Stock' },
   { id: 'drops', label: 'Drop Analysis' },
 ];
@@ -109,6 +131,9 @@ export function DistributionReportsView({
   stockBatches,
   itemRates,
   customerTargets,
+  invoices = [],
+  claims = [],
+  pharmaReturns = [],
   onReload,
   onAddCompany,
 }: DistributionReportsViewProps) {
@@ -142,6 +167,18 @@ export function DistributionReportsView({
   const [settlementPartyFilter, setSettlementPartyFilter] = useState('');
   const [dualConfigParty, setDualConfigParty] = useState<UnifiedParty | null>(null);
   const [drillCustomerCode, setDrillCustomerCode] = useState<string | null>(null);
+
+  // Month-Wise dimension state (Company / Item / Customer / Group)
+  const [monthDimension, setMonthDimension] = useState<MonthWiseDimension>('company');
+  const [monthEntityKey, setMonthEntityKey] = useState<string>('ALL');
+  const [monthYear, setMonthYear] = useState<string>('ALL');
+
+  // Market Rebate / Credit state
+  const [rebateTypeFilter, setRebateTypeFilter] = useState<RebateCreditFilter>('all');
+
+  // Parties List state
+  const [partyStatusFilter, setPartyStatusFilter] = useState<'all' | 'active' | 'inactive' | 'cash_only'>('all');
+  const [partyTypeFilter, setPartyTypeFilter] = useState<string>('ALL');
 
   const canImport = rbac.canImportData(role);
   const canViewProfit = rbac.canViewProfit(role);
@@ -578,24 +615,58 @@ export function DistributionReportsView({
     activeRepScope,
   ]);
 
-  // 3. Month-wise
-  const monthRows = useMemo(() => {
-    const map = new Map<string, { monthKey: string; invoices: Set<string>; customers: Set<string>; units: number; bonus: number; returnsValue: number; netValue: number }>();
-    filteredSales.forEach((s) => {
-      const key = s.monthKey || 'Unknown';
-      const prev = map.get(key) || { monthKey: key, invoices: new Set(), customers: new Set(), units: 0, bonus: 0, returnsValue: 0, netValue: 0 };
-      if (s.invoiceNo) prev.invoices.add(s.invoiceNo);
-      if (s.custCode) prev.customers.add(s.custCode);
-      prev.units += s.unit;
-      prev.bonus += s.bonus;
-      if (s.netValue < 0) prev.returnsValue += Math.abs(s.netValue);
-      prev.netValue += s.netValue;
-      map.set(key, prev);
-    });
-    return Array.from(map.values())
-      .map((m) => ({ ...m, invoiceCount: m.invoices.size, customerCount: m.customers.size }))
-      .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-  }, [filteredSales]);
+  // 3. Month-wise (dimension-aware: All / Company / Item / Customer / Group)
+  const monthWiseReport = useMemo(
+    () =>
+      buildMonthWiseDimensionReport({
+        sales: filteredSales,
+        groupLookup,
+        dimension: monthDimension,
+        selectedKey: monthEntityKey,
+        selectedYear: monthYear,
+      }),
+    [filteredSales, groupLookup, monthDimension, monthEntityKey, monthYear]
+  );
+  const monthRows = monthWiseReport.monthRows;
+
+  // 3b. Customer-wise Total Qty (NO month split — aggregated totals only)
+  const customerQtyReport = useMemo(
+    () => buildCustomerTotalQtyReport({ sales: filteredSales, unifiedParties }),
+    [filteredSales, unifiedParties]
+  );
+
+  // 3c. Market Rebate / Credit Report (Claims + Returns + Invoice/Dist Discounts)
+  const rebateCreditReport = useMemo(
+    () =>
+      buildMarketRebateCreditReport({
+        claims,
+        pharmaReturns,
+        invoices,
+        sales,
+        typeFilter: rebateTypeFilter,
+        companyFilter: selectedPrincipal,
+        search,
+        dateFrom,
+        dateTo,
+      }),
+    [claims, pharmaReturns, invoices, sales, rebateTypeFilter, selectedPrincipal, search, dateFrom, dateTo]
+  );
+
+  // 3d. Unified Parties List
+  const partiesListReport = useMemo(
+    () =>
+      buildPartiesListReport({
+        customers,
+        unifiedParties,
+        sales,
+        search,
+        areaFilter: selectedArea,
+        typeFilter: partyTypeFilter,
+        statusFilter: partyStatusFilter,
+        accountOnFilter: accountOnFilter === 'ALL' ? 'all' : accountOnFilter,
+      }),
+    [customers, unifiedParties, sales, search, selectedArea, partyTypeFilter, partyStatusFilter, accountOnFilter]
+  );
 
   // 4. Date-wise
   const dateRows = useMemo(() => {
@@ -983,12 +1054,148 @@ export function DistributionReportsView({
               : [r.prodCode, r.prodName, r.companyLabel, r.itemGroup, r.units, r.bonus, r.stockUnits, Math.round(r.netValue)]
           ),
         };
-      case 'month':
+      case 'customer_qty':
         return {
-          title: 'Month-Wise Sales Summary (PKR)',
+          title: 'Customer-Wise Total Qty Report (Totals Only — No Month Split)',
+          sheet: 'Customer Total Qty',
+          headers: ['Code', 'Customer Name', 'Area', 'Region', 'Companies', 'Invoices', 'Qty (Units)', 'Bonus', 'Total Qty+Bonus', 'Return Units', 'Return Value (PKR)', 'Discount (PKR)', 'Net Sales (PKR)'],
+          rows: [
+            ...customerQtyReport.rows.map((r) => [
+              r.custCode,
+              r.custName,
+              r.area,
+              r.region,
+              r.companyList,
+              r.invoiceCount,
+              r.totalUnits,
+              r.totalBonus,
+              r.totalQtyWithBonus,
+              r.returnUnits,
+              Math.round(r.returnValue),
+              Math.round(r.discountTotal),
+              Math.round(r.netValue),
+            ]),
+            [
+              'TOTAL',
+              `${customerQtyReport.totals.customerCount} Customers`,
+              '',
+              '',
+              '',
+              customerQtyReport.totals.invoiceCount,
+              customerQtyReport.totals.totalUnits,
+              customerQtyReport.totals.totalBonus,
+              customerQtyReport.totals.totalQtyWithBonus,
+              customerQtyReport.totals.returnUnits,
+              Math.round(customerQtyReport.totals.returnValue),
+              Math.round(customerQtyReport.totals.discountTotal),
+              Math.round(customerQtyReport.totals.netValue),
+            ],
+          ],
+        };
+      case 'month': {
+        const showMatrix = monthWiseReport.dimension !== 'all' && monthWiseReport.selectedKey === 'ALL' && monthWiseReport.entityMatrix.length > 0 && monthWiseReport.activeMonths.length > 0;
+        if (showMatrix) {
+          const monthHeaders = monthWiseReport.activeMonths.map((mk) => formatMonthLabel(mk));
+          return {
+            title: `Month-Wise ${monthWiseReport.dimension.toUpperCase()} Report (${monthWiseReport.selectedYear === 'ALL' ? 'All Years' : monthWiseReport.selectedYear})`,
+            sheet: 'Month Matrix',
+            headers: [monthWiseReport.dimension.toUpperCase(), 'Details', ...monthHeaders, 'Total Units', 'Total Bonus', 'Total Net Sales (PKR)'],
+            rows: monthWiseReport.entityMatrix.map((row) => [
+              row.label,
+              row.subLabel,
+              ...monthWiseReport.activeMonths.map((mk) => Math.round(row.months[mk] || 0)),
+              row.totalUnits,
+              row.totalBonus,
+              Math.round(row.totalNetValue),
+            ]),
+          };
+        }
+        return {
+          title: `Month-Wise Sales Summary — ${monthWiseReport.selectedLabel} (${monthWiseReport.selectedYear === 'ALL' ? 'All Years' : monthWiseReport.selectedYear})`,
           sheet: 'Monthly Report',
-          headers: ['Month', 'Customers', 'Invoices', 'Units', 'Bonus', 'Returns (PKR)', 'Net Sales (PKR)'],
-          rows: monthRows.map((r) => [r.monthKey, r.customerCount, r.invoiceCount, r.units, r.bonus, Math.round(r.returnsValue), Math.round(r.netValue)]),
+          headers: ['Month', 'Customers', 'Invoices', 'Units', 'Bonus', 'Returns (PKR)', 'Discount (PKR)', 'Net Sales (PKR)'],
+          rows: [
+            ...monthWiseReport.monthRows.map((r) => [
+              r.label,
+              r.customerCount,
+              r.invoiceCount,
+              r.units,
+              r.bonus,
+              Math.round(r.returnsValue),
+              Math.round(r.discountTotal),
+              Math.round(r.netValue),
+            ]),
+            [
+              'TOTAL',
+              monthWiseReport.totals.customerCount,
+              monthWiseReport.totals.invoiceCount,
+              monthWiseReport.totals.units,
+              monthWiseReport.totals.bonus,
+              Math.round(monthWiseReport.totals.returnsValue),
+              Math.round(monthWiseReport.totals.discountTotal),
+              Math.round(monthWiseReport.totals.netValue),
+            ],
+          ],
+        };
+      }
+      case 'rebate_credit':
+        return {
+          title: 'Market Rebate & Credit Report (PKR)',
+          sheet: 'Rebate Credit',
+          headers: ['Date', 'Type', 'Ref #', 'Party Code', 'Party Name', 'Company', 'Item / Lines', 'Qty', 'Amount (PKR)', 'Settled (PKR)', 'Remaining (PKR)', 'Status'],
+          rows: [
+            ...rebateCreditReport.rows.map((r) => [
+              r.date,
+              r.sourceLabel,
+              r.refNo,
+              r.partyCode,
+              r.partyName,
+              r.company,
+              r.itemLabel,
+              r.qty,
+              Math.round(r.amount),
+              Math.round(r.settledAmount),
+              Math.round(r.remainingAmount),
+              r.status,
+            ]),
+            [
+              'TOTAL',
+              `${rebateCreditReport.summary.entryCount} entries`,
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              Math.round(rebateCreditReport.summary.totalCombinedCredit),
+              '',
+              Math.round(rebateCreditReport.summary.totalPendingClaims),
+              '',
+            ],
+          ],
+        };
+      case 'parties':
+        return {
+          title: 'Parties Directory List',
+          sheet: 'Parties List',
+          headers: ['Code', 'Party Name', 'Type', 'Area', 'Region', 'Phone', 'NTN', 'License #', 'Credit Limit (PKR)', 'Balance (PKR)', 'Dist. Sales (PKR)', 'Invoices', 'Status', 'Cash Only', 'Account Mode'],
+          rows: partiesListReport.rows.map((r) => [
+            r.custCode,
+            r.name,
+            r.partyType,
+            r.area,
+            r.region,
+            r.phone,
+            r.ntn,
+            r.licenseNo,
+            Math.round(r.creditLimit),
+            Math.round(r.balance),
+            Math.round(r.totalSales),
+            r.invoiceCount,
+            r.status,
+            r.cashOnly ? 'Yes' : 'No',
+            r.accountOn === 'fake' ? `Fake -> ${r.settlementName}` : 'Normal',
+          ]),
         };
       case 'date':
         return {
@@ -1073,6 +1280,12 @@ export function DistributionReportsView({
   const topGraphCustomers = customerRows.slice(0, 10);
   const maxCustGraphVal = Math.max(...topGraphCustomers.map((c) => Math.max(c.netValue, c.targetAmount)), 1);
   const maxMonthVal = Math.max(...monthRows.map((m) => Math.max(m.netValue, 0)), 1);
+  const canExportCurrentTab =
+    activeTab === 'parties'
+      ? partiesListReport.rows.length > 0
+      : activeTab === 'rebate_credit'
+      ? rebateCreditReport.rows.length > 0
+      : sales.length > 0 || stockBatches.length > 0;
 
   return (
     <div className="space-y-6">
@@ -1184,7 +1397,7 @@ export function DistributionReportsView({
           <button
             type="button"
             onClick={handleExportExcel}
-            disabled={sales.length === 0 && stockBatches.length === 0}
+            disabled={!canExportCurrentTab}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
@@ -1194,7 +1407,7 @@ export function DistributionReportsView({
           <button
             type="button"
             onClick={handleExportPdf}
-            disabled={sales.length === 0 && stockBatches.length === 0}
+            disabled={!canExportCurrentTab}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <FileText className="w-3.5 h-3.5" />
@@ -1204,7 +1417,7 @@ export function DistributionReportsView({
           <button
             type="button"
             onClick={handleShareWhatsAppPdf}
-            disabled={sales.length === 0 && stockBatches.length === 0}
+            disabled={!canExportCurrentTab}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <MessageCircle className="w-3.5 h-3.5" />
@@ -1478,12 +1691,12 @@ export function DistributionReportsView({
         </div>
       </section>
 
-      {sales.length === 0 && stockBatches.length === 0 ? (
+      {sales.length === 0 && stockBatches.length === 0 && activeTab !== 'parties' && activeTab !== 'rebate_credit' ? (
         <section className="bg-white border border-slate-200 rounded-xl p-10 text-center">
           <BarChart3 className="w-8 h-8 text-slate-400 mx-auto mb-3" />
           <h3 className="text-base font-semibold text-slate-900">No distribution sales or stock data uploaded yet</h3>
           <p className="text-sm text-slate-600 max-w-lg mx-auto mt-1 mb-5">
-            Select LISKO, STERIES, or UNIHEB above and upload your Excel, CSV, or PDF Sales and Stock sheets.
+            Select LISKO, STERIES, or UNIHEB above and upload your Excel, CSV, or PDF Sales and Stock sheets. You can still view Parties List and Market Rebate / Credit tabs right now.
           </p>
         </section>
       ) : (
@@ -1763,28 +1976,236 @@ export function DistributionReportsView({
             </section>
           )}
 
-          {activeTab === 'month' && (
-            <div className="space-y-6">
-              <section className="bg-white border border-slate-200 rounded-xl p-6">
-                <h3 className="text-base font-semibold text-slate-900 pb-4 border-b border-slate-200">Monthly Sales Trend (PKR)</h3>
-                <div className="pt-5 space-y-3.5">
-                  {monthRows.map((m) => {
-                    const width = Math.max(2, Math.round((Math.max(0, m.netValue) / maxMonthVal) * 100));
-                    return (
-                      <div key={m.monthKey}>
-                        <div className="flex items-baseline justify-between gap-4 mb-1">
-                          <span className="font-mono text-xs font-medium text-slate-800">{m.monthKey}</span>
-                          <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">{formatMoney(m.netValue, 'PKR')} · {m.invoiceCount} invoices</span>
-                        </div>
-                        <div className="w-full h-2.5 bg-slate-100 rounded-sm overflow-hidden">
-                          <div className="h-full bg-slate-900 rounded-sm" style={{ width: `${width}%` }} />
-                        </div>
-                      </div>
-                    );
-                  })}
+          {activeTab === 'customer_qty' && (
+            <div className="space-y-4">
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Customers</div>
+                  <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums mt-1">
+                    {customerQtyReport.totals.customerCount.toLocaleString()}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Total Qty (Units)</div>
+                  <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums mt-1">
+                    {customerQtyReport.totals.totalUnits.toLocaleString()}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Total Bonus Units</div>
+                  <div className="text-xl font-semibold text-blue-700 font-mono tabular-nums mt-1">
+                    {customerQtyReport.totals.totalBonus.toLocaleString()}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Combined Net Sales</div>
+                  <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums mt-1">
+                    {formatMoney(customerQtyReport.totals.netValue, 'PKR')}
+                  </div>
                 </div>
               </section>
+
               <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">Customer-Wise Total Qty Report</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Total aggregated quantity across the selected period (no month-wise split)
+                    </p>
+                  </div>
+                  <div className="text-xs font-mono text-slate-600 tabular-nums">
+                    Grand Total Qty+Bonus: <span className="font-semibold text-slate-900">{customerQtyReport.totals.totalQtyWithBonus.toLocaleString()}</span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                      <tr>
+                        <th className="py-3 px-4 font-medium">Code</th>
+                        <th className="py-3 px-4 font-medium">Customer Name</th>
+                        <th className="py-3 px-4 font-medium">Area / Region</th>
+                        <th className="py-3 px-4 font-medium">Companies</th>
+                        <th className="py-3 px-4 font-medium text-right">Invoices</th>
+                        <th className="py-3 px-4 font-medium text-right">Qty (Units)</th>
+                        <th className="py-3 px-4 font-medium text-right">Bonus</th>
+                        <th className="py-3 px-4 font-medium text-right">Total Qty</th>
+                        <th className="py-3 px-4 font-medium text-right">Returns</th>
+                        <th className="py-3 px-4 font-medium text-right">Net Sales (PKR)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {customerQtyReport.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-10 text-center text-sm text-slate-500">
+                            No customer records match your current filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        customerQtyReport.rows.map((r) => (
+                          <tr key={r.custCode} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600">{r.custCode}</td>
+                            <td className="py-3 px-4 font-medium text-slate-900">{r.custName}</td>
+                            <td className="py-3 px-4 text-xs text-slate-600">
+                              {r.area}{r.region && r.region !== '—' ? ` · ${r.region}` : ''}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600">{r.companyList}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{r.invoiceCount}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs font-medium text-slate-900 tabular-nums">{r.totalUnits.toLocaleString()}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs text-blue-700 tabular-nums">{r.totalBonus.toLocaleString()}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">{r.totalQtyWithBonus.toLocaleString()}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs text-amber-700 tabular-nums">
+                              {r.returnUnits > 0 ? `-${r.returnUnits} (${formatMoney(r.returnValue, 'PKR')})` : '—'}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">{formatMoney(r.netValue, 'PKR')}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    {customerQtyReport.rows.length > 0 && (
+                      <tfoot className="bg-slate-50 border-t-2 border-slate-300 text-xs font-semibold text-slate-900">
+                        <tr>
+                          <td className="py-3 px-4 font-mono" colSpan={4}>
+                            Grand Total ({customerQtyReport.totals.customerCount} Customers)
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{customerQtyReport.totals.invoiceCount.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{customerQtyReport.totals.totalUnits.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono text-blue-700 tabular-nums">{customerQtyReport.totals.totalBonus.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{customerQtyReport.totals.totalQtyWithBonus.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono text-amber-700 tabular-nums">
+                            {customerQtyReport.totals.returnUnits > 0 ? `-${customerQtyReport.totals.returnUnits} (${formatMoney(customerQtyReport.totals.returnValue, 'PKR')})` : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{formatMoney(customerQtyReport.totals.netValue, 'PKR')}</td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'month' && (
+            <div className="space-y-5">
+              {/* Dimension & Entity Selector */}
+              <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">Month-Wise Record</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Pick Company, Item, Customer, or Group to inspect its month-by-month breakdown (or view the full matrix across all entities)
+                    </p>
+                  </div>
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+                    {(
+                      [
+                        { id: 'company', label: 'Company' },
+                        { id: 'item', label: 'Item' },
+                        { id: 'customer', label: 'Customer' },
+                        { id: 'group', label: 'Group' },
+                        { id: 'all', label: 'Overall' },
+                      ] as Array<{ id: MonthWiseDimension; label: string }>
+                    ).map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => {
+                          setMonthDimension(d.id);
+                          setMonthEntityKey('ALL');
+                        }}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          monthDimension === d.id
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {monthDimension !== 'all' && (
+                    <div className="md:col-span-2">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        Select {monthDimension === 'company' ? 'Company' : monthDimension === 'item' ? 'Item' : monthDimension === 'customer' ? 'Customer' : 'Group'}
+                      </label>
+                      <SearchableSelect
+                        value={monthEntityKey === 'ALL' ? '' : monthEntityKey}
+                        onChange={(val) => setMonthEntityKey(val || 'ALL')}
+                        placeholder={`All ${monthDimension === 'company' ? 'Companies' : monthDimension === 'item' ? 'Items' : monthDimension === 'customer' ? 'Customers' : 'Groups'} — search to pick one...`}
+                        emptyText="No matching records found"
+                        options={monthWiseReport.dimensionOptions.map((opt) => ({
+                          value: opt.key,
+                          label: opt.label,
+                          subLabel: opt.subLabel,
+                        }))}
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Year</label>
+                    <select
+                      value={monthYear}
+                      onChange={(e) => setMonthYear(e.target.value)}
+                      aria-label="Filter month-wise report by year"
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="ALL">All Available Years</option>
+                      {monthWiseReport.availableYears.map((yr) => (
+                        <option key={yr} value={yr}>
+                          {yr} (Jan – Dec)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </section>
+
+              {/* Summary Chart */}
+              <section className="bg-white border border-slate-200 rounded-xl p-6">
+                <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 pb-4 border-b border-slate-200">
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Monthly Sales Trend — {monthWiseReport.selectedLabel}
+                  </h3>
+                  <span className="font-mono text-xs text-slate-600 tabular-nums">
+                    Total: <span className="font-semibold text-slate-900">{formatMoney(monthWiseReport.totals.netValue, 'PKR')}</span> · {monthWiseReport.totals.units.toLocaleString()} units · {monthWiseReport.totals.bonus.toLocaleString()} bonus
+                  </span>
+                </div>
+                <div className="pt-5 space-y-3">
+                  {monthRows.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-slate-500">No monthly data found for this selection.</div>
+                  ) : (
+                    monthRows.map((m) => {
+                      const width = m.netValue > 0 ? Math.max(2, Math.round((m.netValue / maxMonthVal) * 100)) : 0;
+                      return (
+                        <div key={m.monthKey}>
+                          <div className="flex items-baseline justify-between gap-4 mb-1">
+                            <span className="font-mono text-xs font-medium text-slate-800">{m.label}</span>
+                            <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                              {formatMoney(m.netValue, 'PKR')} · {m.units.toLocaleString()} units · {m.invoiceCount} inv
+                            </span>
+                          </div>
+                          <div className="w-full h-2.5 bg-slate-100 rounded-sm overflow-hidden">
+                            <div className="h-full bg-slate-900 rounded-sm transition-all" style={{ width: `${width}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+
+              {/* Single-Entity / Overall Monthly Table */}
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Month-by-Month Totals ({monthWiseReport.selectedLabel})
+                  </h4>
+                  <span className="text-xs text-slate-500">
+                    {monthYear === 'ALL' ? 'Active months' : `Jan – Dec ${monthYear}`}
+                  </span>
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
                     <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
@@ -1795,24 +2216,397 @@ export function DistributionReportsView({
                         <th className="py-3 px-4 font-medium text-right">Units</th>
                         <th className="py-3 px-4 font-medium text-right">Bonus</th>
                         <th className="py-3 px-4 font-medium text-right">Returns (PKR)</th>
+                        <th className="py-3 px-4 font-medium text-right">Discount (PKR)</th>
                         <th className="py-3 px-4 font-medium text-right">Net Sales (PKR)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
                       {monthRows.map((m) => (
                         <tr key={m.monthKey} className="hover:bg-slate-50">
-                          <td className="py-3 px-4 font-mono font-medium text-slate-900">{m.monthKey}</td>
+                          <td className="py-3 px-4 font-mono text-xs font-medium text-slate-900">{m.label}</td>
                           <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{m.customerCount}</td>
                           <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{m.invoiceCount}</td>
-                          <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{m.units}</td>
-                          <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{m.bonus}</td>
+                          <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{m.units.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono text-xs text-blue-700 tabular-nums">{m.bonus.toLocaleString()}</td>
                           <td className="py-3 px-4 text-right font-mono text-xs text-amber-700 tabular-nums">{formatMoney(m.returnsValue, 'PKR')}</td>
+                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 tabular-nums">{formatMoney(m.discountTotal, 'PKR')}</td>
                           <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">{formatMoney(m.netValue, 'PKR')}</td>
                         </tr>
                       ))}
                     </tbody>
+                    {monthRows.length > 0 && (
+                      <tfoot className="bg-slate-50 border-t-2 border-slate-300 text-xs font-semibold text-slate-900">
+                        <tr>
+                          <td className="py-3 px-4 font-mono">TOTAL</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{monthWiseReport.totals.customerCount}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{monthWiseReport.totals.invoiceCount}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{monthWiseReport.totals.units.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono text-blue-700 tabular-nums">{monthWiseReport.totals.bonus.toLocaleString()}</td>
+                          <td className="py-3 px-4 text-right font-mono text-amber-700 tabular-nums">{formatMoney(monthWiseReport.totals.returnsValue, 'PKR')}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{formatMoney(monthWiseReport.totals.discountTotal, 'PKR')}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{formatMoney(monthWiseReport.totals.netValue, 'PKR')}</td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
+              </section>
+
+              {/* Entity x Month Matrix when viewing ALL inside a dimension */}
+              {monthWiseReport.dimension !== 'all' &&
+                monthWiseReport.selectedKey === 'ALL' &&
+                monthWiseReport.entityMatrix.length > 0 &&
+                monthWiseReport.activeMonths.length > 0 && (
+                  <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        {monthWiseReport.dimension.charAt(0).toUpperCase() + monthWiseReport.dimension.slice(1)} × Month Matrix (PKR)
+                      </h4>
+                      <span className="text-xs text-slate-500">
+                        Click any row to isolate its single month-wise report
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                          <tr>
+                            <th className="py-2.5 px-4 font-medium sticky left-0 bg-slate-50 z-10 min-w-[200px]">
+                              {monthWiseReport.dimension.charAt(0).toUpperCase() + monthWiseReport.dimension.slice(1)}
+                            </th>
+                            {monthWiseReport.activeMonths.map((mk) => (
+                              <th key={mk} className="py-2.5 px-3 font-medium text-right whitespace-nowrap font-mono">
+                                {formatMonthLabel(mk)}
+                              </th>
+                            ))}
+                            <th className="py-2.5 px-3 font-medium text-right whitespace-nowrap">Units</th>
+                            <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">Total (PKR)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {monthWiseReport.entityMatrix.slice(0, 150).map((row) => (
+                            <tr
+                              key={row.key}
+                              onClick={() => setMonthEntityKey(row.key)}
+                              className="hover:bg-blue-50/50 cursor-pointer"
+                            >
+                              <td className="py-2.5 px-4 sticky left-0 bg-white z-10 font-medium text-slate-900 border-r border-slate-100">
+                                <div className="truncate max-w-[240px]">{row.label}</div>
+                                <div className="text-[10px] text-slate-400 truncate max-w-[240px]">{row.subLabel}</div>
+                              </td>
+                              {monthWiseReport.activeMonths.map((mk) => {
+                                const val = row.months[mk] || 0;
+                                return (
+                                  <td
+                                    key={mk}
+                                    className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                                      val < 0 ? 'text-red-700' : val === 0 ? 'text-slate-300' : 'text-slate-700'
+                                    }`}
+                                  >
+                                    {val === 0 ? '—' : Math.round(val).toLocaleString()}
+                                  </td>
+                                );
+                              })}
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                {row.totalUnits.toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                                {formatMoney(row.totalNetValue, 'PKR')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    {monthWiseReport.entityMatrix.length > 150 && (
+                      <div className="px-4 py-2 text-xs text-slate-500 border-t border-slate-200 bg-slate-50">
+                        Showing top 150 of {monthWiseReport.entityMatrix.length} records. Use the search box above to pick any specific record or export to Excel for all rows.
+                      </div>
+                    )}
+                  </section>
+                )}
+            </div>
+          )}
+
+          {activeTab === 'rebate_credit' && (
+            <div className="space-y-4">
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Total Rebate / Credit</div>
+                  <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums mt-1">
+                    {formatMoney(rebateCreditReport.summary.totalCombinedCredit, 'PKR')}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Claims (Pending Bal)</div>
+                  <div className="text-xl font-semibold text-blue-700 font-mono tabular-nums mt-1">
+                    {formatMoney(rebateCreditReport.summary.totalClaimCredit, 'PKR')}
+                  </div>
+                  <div className="text-[11px] text-amber-700 font-mono tabular-nums mt-0.5">
+                    Pending: {formatMoney(rebateCreditReport.summary.totalPendingClaims, 'PKR')}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Returns / Credit Notes</div>
+                  <div className="text-xl font-semibold text-amber-700 font-mono tabular-nums mt-1">
+                    {formatMoney(rebateCreditReport.summary.totalReturnCredit, 'PKR')}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Invoice & Dist Discounts</div>
+                  <div className="text-xl font-semibold text-emerald-700 font-mono tabular-nums mt-1">
+                    {formatMoney(rebateCreditReport.summary.totalInvoiceDiscount, 'PKR')}
+                  </div>
+                </div>
+              </section>
+
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">Market Rebate & Credit Report</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Combines customer claims, sales/company returns, invoice discounts, and distribution discounts ({rebateCreditReport.summary.entryCount} entries)
+                    </p>
+                  </div>
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'rebate_claim', label: 'Claims' },
+                        { id: 'return_credit', label: 'Returns' },
+                        { id: 'invoice_discount', label: 'Discounts' },
+                      ] as Array<{ id: RebateCreditFilter; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setRebateTypeFilter(opt.id)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          rebateTypeFilter === opt.id
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                      <tr>
+                        <th className="py-3 px-4 font-medium">Date</th>
+                        <th className="py-3 px-4 font-medium">Category / Source</th>
+                        <th className="py-3 px-4 font-medium">Ref #</th>
+                        <th className="py-3 px-4 font-medium">Party</th>
+                        <th className="py-3 px-4 font-medium">Company</th>
+                        <th className="py-3 px-4 font-medium">Item / Details</th>
+                        <th className="py-3 px-4 font-medium text-right">Qty</th>
+                        <th className="py-3 px-4 font-medium text-right">Amount (PKR)</th>
+                        <th className="py-3 px-4 font-medium text-right">Pending (PKR)</th>
+                        <th className="py-3 px-4 font-medium">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {rebateCreditReport.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-10 text-center text-sm text-slate-500">
+                            No rebate, claim, return, or discount entries found for the current filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        rebateCreditReport.rows.slice(0, 300).map((r) => (
+                          <tr key={r.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">{r.date || '—'}</td>
+                            <td className="py-3 px-4 text-xs text-slate-700 capitalize whitespace-nowrap">{r.sourceLabel}</td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">{r.refNo}</td>
+                            <td className="py-3 px-4 text-xs">
+                              <div className="font-medium text-slate-900">{r.partyName}</div>
+                              <div className="font-mono text-[11px] text-slate-400">{r.partyCode}</div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600">{r.company}</td>
+                            <td className="py-3 px-4 text-xs text-slate-600 max-w-[220px] truncate">{r.itemLabel}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{r.qty || '—'}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">{formatMoney(r.amount, 'PKR')}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-amber-700">
+                              {r.remainingAmount > 0 ? formatMoney(r.remainingAmount, 'PKR') : '—'}
+                            </td>
+                            <td className="py-3 px-4 text-xs capitalize text-slate-600">{r.status.replace(/_/g, ' ')}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                    {rebateCreditReport.rows.length > 0 && (
+                      <tfoot className="bg-slate-50 border-t-2 border-slate-300 text-xs font-semibold text-slate-900">
+                        <tr>
+                          <td className="py-3 px-4 font-mono" colSpan={7}>
+                            TOTAL ({rebateCreditReport.summary.entryCount} Entries)
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">
+                            {formatMoney(rebateCreditReport.summary.totalCombinedCredit, 'PKR')}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-amber-700 tabular-nums">
+                            {formatMoney(rebateCreditReport.summary.totalPendingClaims, 'PKR')}
+                          </td>
+                          <td />
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+                {rebateCreditReport.rows.length > 300 && (
+                  <div className="px-4 py-2 text-xs text-slate-500 border-t border-slate-200 bg-slate-50">
+                    Showing first 300 of {rebateCreditReport.rows.length} entries. Export Excel or PDF for the complete list.
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'parties' && (
+            <div className="space-y-4">
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Total Parties</div>
+                  <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums mt-1">
+                    {partiesListReport.summary.totalParties.toLocaleString()}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {partiesListReport.summary.activeCount} active · {partiesListReport.summary.cashOnlyCount} cash only
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Total Credit Limit</div>
+                  <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums mt-1">
+                    {formatMoney(partiesListReport.summary.totalCreditLimit, 'PKR')}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Receivable Balance</div>
+                  <div className="text-xl font-semibold text-amber-700 font-mono tabular-nums mt-1">
+                    {formatMoney(partiesListReport.summary.totalBalance, 'PKR')}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Dist. Sales Total</div>
+                  <div className="text-xl font-semibold text-blue-700 font-mono tabular-nums mt-1">
+                    {formatMoney(partiesListReport.summary.totalSales, 'PKR')}
+                  </div>
+                </div>
+              </section>
+
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">Complete Parties List</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Directory customers merged with distribution sales parties (use top search & area filters to narrow)
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <select
+                      value={partyTypeFilter}
+                      onChange={(e) => setPartyTypeFilter(e.target.value)}
+                      aria-label="Filter parties by type"
+                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900"
+                    >
+                      <option value="ALL">All Types</option>
+                      {partiesListReport.filterOptions.types.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                    <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'active', label: 'Active' },
+                          { id: 'cash_only', label: 'Cash Only' },
+                          { id: 'inactive', label: 'Inactive' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPartyStatusFilter(opt.id)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            partyStatusFilter === opt.id
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                      <tr>
+                        <th className="py-3 px-4 font-medium">Code</th>
+                        <th className="py-3 px-4 font-medium">Party Name</th>
+                        <th className="py-3 px-4 font-medium">Type</th>
+                        <th className="py-3 px-4 font-medium">Area / Region</th>
+                        <th className="py-3 px-4 font-medium">Phone</th>
+                        <th className="py-3 px-4 font-medium">NTN / License</th>
+                        <th className="py-3 px-4 font-medium text-right">Credit Limit</th>
+                        <th className="py-3 px-4 font-medium text-right">Balance</th>
+                        <th className="py-3 px-4 font-medium text-right">Dist. Sales</th>
+                        <th className="py-3 px-4 font-medium">Status / Mode</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {partiesListReport.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-10 text-center text-sm text-slate-500">
+                            No parties match your current filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        partiesListReport.rows.slice(0, 350).map((r) => (
+                          <tr key={r.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">{r.custCode}</td>
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-slate-900 text-xs">{r.name}</div>
+                              {r.address !== '—' && (
+                                <div className="text-[11px] text-slate-400 truncate max-w-[220px]">{r.address}</div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">{r.partyType}</td>
+                            <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                              {r.area}{r.region !== '—' ? ` · ${r.region}` : ''}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">{r.phone}</td>
+                            <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                              <div>{r.ntn !== '—' ? `NTN: ${r.ntn}` : '—'}</div>
+                              {r.licenseNo !== '—' && <div className="text-slate-400">DL: {r.licenseNo}</div>}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">{r.creditLimit > 0 ? formatMoney(r.creditLimit, 'PKR') : '—'}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-amber-700">{r.balance > 0 ? formatMoney(r.balance, 'PKR') : '—'}</td>
+                            <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                              {r.totalSales !== 0 ? formatMoney(r.totalSales, 'PKR') : '—'}
+                            </td>
+                            <td className="py-3 px-4 text-xs whitespace-nowrap">
+                              <span className={r.status === 'active' ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+                                {r.status === 'active' ? 'Active' : 'Inactive'}
+                              </span>
+                              {r.cashOnly && <span className="text-amber-700"> · Cash Only</span>}
+                              {r.accountOn === 'fake' && (
+                                <div className="text-[11px] text-slate-500">Fake → {r.settlementName}</div>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {partiesListReport.rows.length > 350 && (
+                  <div className="px-4 py-2 text-xs text-slate-500 border-t border-slate-200 bg-slate-50">
+                    Showing first 350 of {partiesListReport.rows.length} parties. Use Search or Export to Excel for all parties.
+                  </div>
+                )}
               </section>
             </div>
           )}

@@ -22,8 +22,10 @@ import {
   WifiOff,
   Users,
 } from 'lucide-react';
+import { SearchableSelect } from '../SearchableSelect';
 import {
   AccountOnMode,
+  AvailabilityDocument,
   CashBookEntry,
   CCVDocument,
   CCVInvoiceLock,
@@ -149,6 +151,7 @@ import {
   resolveInvoiceLinesWithOffers,
 } from '../../lib/salesOffersEngine';
 import { recordSalesOfferUsage } from '../../lib/salesOffersService';
+import { AvailabilityView } from './AvailabilityView';
 
 interface SalesViewProps {
   role: UserRole;
@@ -167,6 +170,7 @@ interface SalesViewProps {
   damagedStock?: DamagedStockEntry[];
   ccvs?: CCVDocument[];
   ccvInvoiceLocks?: CCVInvoiceLock[];
+  availabilities?: AvailabilityDocument[];
   cashBookEntries?: CashBookEntry[];
   newInvoiceTrigger?: number;
   onReload: () => Promise<void>;
@@ -224,6 +228,7 @@ export function SalesView({
   damagedStock = [],
   ccvs = [],
   ccvInvoiceLocks = [],
+  availabilities = [],
   cashBookEntries = [],
   newInvoiceTrigger = 0,
   onReload,
@@ -231,7 +236,8 @@ export function SalesView({
   const { openWhatsAppPdf, findCustomerPhone } = useWhatsAppShare();
   const isOnline = useOnlineStatus();
   const menuPeers = useMenuPresence('sales', actor.displayName);
-  const [tab, setTab] = useState<'invoices' | 'customers'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'availability' | 'sales_from_availability' | 'customers'>('invoices');
+  const [convertPreselectId, setConvertPreselectId] = useState<string>('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
   const [accountOnFilter, setAccountOnFilter] = useState<'ALL' | 'normal' | 'fake'>('ALL');
@@ -466,11 +472,9 @@ export function SalesView({
       if (patch.area !== undefined || patch.city !== undefined || patch.custType !== undefined) {
         const nextAllowed = filterCustomersByLocks(customers, distributionSales, next);
         if (selectedCustomerId && !nextAllowed.some((c) => c.id === selectedCustomerId)) {
-          const fallbackCust = nextAllowed.find((c) => c.status === 'active') || nextAllowed[0];
-          const nextId = fallbackCust?.id || '';
-          setSelectedCustomerId(nextId);
-          syncDraftDualFromCustomer(nextId);
-          setLineItems((prev) => applyOffersToDraftLines(prev, nextId, issueDate));
+          setSelectedCustomerId('');
+          syncDraftDualFromCustomer('');
+          setLineItems((prev) => applyOffersToDraftLines(prev, '', issueDate));
         }
       }
       if (patch.maxBackdateDays !== undefined && patch.maxBackdateDays === 0) {
@@ -710,11 +714,9 @@ export function SalesView({
     setErrorMsg(null);
     setActiveHistoryLineIdx(null);
     setHistoryScope('party');
-    const firstCust = lockedCustomers.find((c) => c.status === 'active') || lockedCustomers[0];
-    const firstProd = lockedProducts.find((p) => p.status === 'active') || lockedProducts[0];
-    const custId = firstCust?.id || '';
-    setSelectedCustomerId(custId);
-    syncDraftDualFromCustomer(custId);
+    // Do NOT pre-select customer or item — user searches and selects explicitly
+    setSelectedCustomerId('');
+    syncDraftDualFromCustomer('');
     if (isBookerLocked) {
       const bk = resolveSalesmanFromLock(invoiceLocks.bookerId, invoiceLocks.bookerName);
       setSelectedBookerObj(bk);
@@ -731,13 +733,7 @@ export function SalesView({
       setSalesmanName('');
       setSelectedSalesmanObj(null);
     }
-    setInvoiceStatus(
-      rbac.canIssueOrPayInvoice(role)
-        ? firstCust?.cashOnly
-          ? 'paid'
-          : 'issued'
-        : 'draft'
-    );
+    setInvoiceStatus(rbac.canIssueOrPayInvoice(role) ? 'issued' : 'draft');
     setInvoiceNotes('');
     const modalDate =
       invoiceLocks.maxBackdateDays === 0 ? new Date().toISOString().slice(0, 10) : issueDate;
@@ -747,28 +743,23 @@ export function SalesView({
     const shiftedDue = computeShiftedDueDateFromIssue(modalDate, 14, holidayConfig);
     setDueDate(shiftedDue.shiftedDate);
     setDueShiftNotice(shiftedDue.wasShifted ? shiftedDue.reason : '');
-    const initialLines: DraftInvoiceLine[] = firstProd
-      ? (() => {
-          const locked = resolveFefoLockedBatch(firstProd, issueDate);
-          return [
-            {
-              productId: firstProd.id,
-              batchNo: locked.batchNo,
-              expiryDate: locked.expiryDate,
-              batchExp: locked.batchExp,
-              batchLocked: locked.isLocked,
-              priceLocked: locked.isPriceLocked,
-              mrp: locked.mrp,
-              unitPrice: locked.tp,
-              quantity: 1,
-              bonus: 0,
-              cartons: 0,
-              discountAmount: 0,
-            },
-          ];
-        })()
-      : [];
-    setLineItems(applyOffersToDraftLines(applyContractsToDraftLines(initialLines, custId), custId, issueDate));
+    const initialLines: DraftInvoiceLine[] = [
+      {
+        productId: '',
+        batchNo: '',
+        expiryDate: '',
+        batchExp: '',
+        batchLocked: false,
+        priceLocked: false,
+        mrp: 0,
+        unitPrice: 0,
+        quantity: 1,
+        bonus: 0,
+        cartons: 0,
+        discountAmount: 0,
+      },
+    ];
+    setLineItems(initialLines);
     setShowInvoiceModal(true);
   };
 
@@ -1042,43 +1033,34 @@ export function SalesView({
     saveHolidayCalendar(nextCfg);
   };
 
-  // #38 Quick Keyboard POS add-line helper
+  // #38 Quick Keyboard POS add-line helper (starts unselected so user searches & picks item)
   const addNewDraftLine = (focusNew = false) => {
-    const p = lockedProducts.find((x) => x.status === 'active') || lockedProducts[0];
-    if (!p) return;
-    const locked = resolveFefoLockedBatch(p, issueDate);
     const nextIdx = lineItems.length;
     const nextLines: DraftInvoiceLine[] = [
       ...lineItems,
       {
-        productId: p.id,
-        batchNo: locked.batchNo,
-        expiryDate: locked.expiryDate,
-        batchExp: locked.batchExp,
-        batchLocked: locked.isLocked,
-        priceLocked: locked.isPriceLocked,
-        mrp: locked.mrp,
-        unitPrice: locked.tp,
+        productId: '',
+        batchNo: '',
+        expiryDate: '',
+        batchExp: '',
+        batchLocked: false,
+        priceLocked: false,
+        mrp: 0,
+        unitPrice: 0,
         quantity: 1,
         bonus: 0,
         cartons: 0,
         discountAmount: 0,
       },
     ];
-    setLineItems(
-      applyOffersToDraftLines(
-        applyContractsToDraftLines(nextLines, selectedCustomerId),
-        selectedCustomerId,
-        issueDate
-      )
-    );
+    setLineItems(nextLines);
     if (focusNew) setPosFocusLineIdx(nextIdx);
   };
 
   useEffect(() => {
     if (posFocusLineIdx === null) return;
     const t = setTimeout(() => {
-      const el = document.querySelector<HTMLSelectElement>(
+      const el = document.querySelector<HTMLElement>(
         `[data-pos-field="prod-${posFocusLineIdx}"]`
       );
       if (el) el.focus();
@@ -1119,7 +1101,7 @@ export function SalesView({
     e.preventDefault();
     const customer = customers.find((c) => c.id === selectedCustomerId);
     if (!customer) {
-      setErrorMsg('Please select a party / customer first.');
+      setErrorMsg('Please search and select a customer first.');
       return;
     }
     const custMeta = customerLockMetaMap.get(customer.id) || {
@@ -1186,7 +1168,7 @@ export function SalesView({
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     if (validLines.length === 0) {
-      setErrorMsg('Add at least one valid item line.');
+      setErrorMsg('Please search and select an item on at least one line.');
       return;
     }
 
@@ -1759,7 +1741,7 @@ export function SalesView({
     <div className="space-y-5">
       {/* Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
           <button
             type="button"
             onClick={() => setTab('invoices')}
@@ -1768,6 +1750,24 @@ export function SalesView({
             }`}
           >
             Distribution Invoices ({invoices.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('availability')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'availability' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Availability / Handcarry ({availabilities.filter((a) => a.status === 'pending' || a.status === 'partial').length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('sales_from_availability')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'sales_from_availability' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Sales from Availability
           </button>
           <button
             type="button"
@@ -1780,6 +1780,7 @@ export function SalesView({
           </button>
         </div>
 
+        {(tab === 'invoices' || tab === 'customers') && (
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1839,6 +1840,7 @@ export function SalesView({
             )
           )}
         </div>
+        )}
       </div>
 
       {(!isOnline || menuPeers.length > 0) && (
@@ -1861,6 +1863,7 @@ export function SalesView({
       )}
 
       {/* Dual Account Filter Strip (Original Party / Settlement Party / Mode) */}
+      {(tab === 'invoices' || tab === 'customers') && (
       <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
         <select
           value={accountOnFilter}
@@ -1899,6 +1902,7 @@ export function SalesView({
           </button>
         )}
       </div>
+      )}
 
       {/* Invoice Locks Bar (Area / City / Salesman / Booker / Company / Group / Short Expiry) */}
       {tab === 'invoices' && (
@@ -2277,6 +2281,27 @@ export function SalesView({
         </>
       )}
 
+      {(tab === 'availability' || tab === 'sales_from_availability') && (
+        <AvailabilityView
+          mode={tab}
+          role={role}
+          actor={actor}
+          settings={settings}
+          customers={customers}
+          products={products}
+          stockBatches={stockBatches}
+          salesmen={salesmen}
+          availabilities={availabilities}
+          onReload={onReload}
+          preselectedAvailId={convertPreselectId}
+          onClearPreselected={() => setConvertPreselectId('')}
+          onJumpToConvert={(availId) => {
+            setConvertPreselectId(availId);
+            setTab('sales_from_availability');
+          }}
+        />
+      )}
+
       {tab === 'customers' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
@@ -2483,11 +2508,40 @@ export function SalesView({
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Original Party / Customer (Sales + Approval)
                   </label>
-                  <select
+                  <SearchableSelect
                     required
                     value={selectedCustomerId}
-                    onChange={(e) => {
-                      const nextCustId = e.target.value;
+                    placeholder={
+                      lockedCustomers.length === 0
+                        ? 'No customers match active Area/City/Type Lock'
+                        : 'Search customer by name, code, phone, or area...'
+                    }
+                    emptyText="No matching customer found"
+                    ariaLabel="Search and select customer"
+                    options={[
+                      ...(selectedCustomerId &&
+                      !lockedCustomers.some((c) => c.id === selectedCustomerId) &&
+                      customers.find((c) => c.id === selectedCustomerId)
+                        ? (() => {
+                            const lockedOut = customers.find((c) => c.id === selectedCustomerId)!;
+                            return [
+                              {
+                                value: selectedCustomerId,
+                                label: `[LOCKED OUT] ${lockedOut.company || lockedOut.name}`,
+                                subLabel: [lockedOut.custCode, lockedOut.custType, lockedOut.phone].filter(Boolean).join(' · '),
+                                disabled: true,
+                              },
+                            ];
+                          })()
+                        : []),
+                      ...lockedCustomers.map((c) => ({
+                        value: c.id,
+                        label: `${c.custCode ? `${c.custCode} · ` : ''}${c.company || c.name}${c.cashOnly ? ' [CASH]' : ''}`,
+                        subLabel: [c.custType || 'Pharmacy', c.phone, c.address].filter(Boolean).join(' · '),
+                        keywords: `${c.custCode || ''} ${c.name || ''} ${c.company || ''} ${c.phone || ''} ${c.address || ''} ${c.ntn || ''} ${c.licenseNo || ''}`,
+                      })),
+                    ]}
+                    onChange={(nextCustId) => {
                       setSelectedCustomerId(nextCustId);
                       syncDraftDualFromCustomer(nextCustId);
                       const nextCustObj = customers.find((c) => c.id === nextCustId);
@@ -2505,25 +2559,8 @@ export function SalesView({
                         )
                       );
                     }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    {lockedCustomers.length === 0 && (
-                      <option value="">-- No customers match active Area/City/Type Lock --</option>
-                    )}
-                    {selectedCustomerId &&
-                      !lockedCustomers.some((c) => c.id === selectedCustomerId) &&
-                      customers.find((c) => c.id === selectedCustomerId) && (
-                        <option value={selectedCustomerId}>
-                          [LOCKED OUT] {customers.find((c) => c.id === selectedCustomerId)?.company}
-                        </option>
-                      )}
-                    {lockedCustomers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.custCode ? `${c.custCode}-` : ''}
-                        {c.company} ({c.custType || 'Pharmacy'}){c.cashOnly ? ' [CASH]' : ''}
-                      </option>
-                    ))}
-                  </select>
+                    inputClassName="text-sm py-2"
+                  />
                   {(() => {
                     const selCust = customers.find((c) => c.id === selectedCustomerId);
                     if (!selCust?.cashOnly) return null;
@@ -2889,36 +2926,7 @@ export function SalesView({
                   <button
                     type="button"
                     disabled={lockedProducts.length === 0}
-                    onClick={() => {
-                      const p = lockedProducts.find((x) => x.status === 'active') || lockedProducts[0];
-                      if (p) {
-                        const locked = resolveFefoLockedBatch(p, issueDate);
-                        const nextLines: DraftInvoiceLine[] = [
-                          ...lineItems,
-                          {
-                            productId: p.id,
-                            batchNo: locked.batchNo,
-                            expiryDate: locked.expiryDate,
-                            batchExp: locked.batchExp,
-                            batchLocked: locked.isLocked,
-                            priceLocked: locked.isPriceLocked,
-                            mrp: locked.mrp,
-                            unitPrice: locked.tp,
-                            quantity: 1,
-                            bonus: 0,
-                            cartons: 0,
-                            discountAmount: 0,
-                          },
-                        ];
-                        setLineItems(
-                          applyOffersToDraftLines(
-                            applyContractsToDraftLines(nextLines, selectedCustomerId),
-                            selectedCustomerId,
-                            issueDate
-                          )
-                        );
-                      }
-                    }}
+                    onClick={() => addNewDraftLine(true)}
                     className="text-xs font-medium text-blue-700 hover:text-blue-800 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     + Add Line Item
@@ -2953,60 +2961,73 @@ export function SalesView({
                     return (
                     <div key={idx} className="space-y-1 min-w-[740px]">
                     <div className="grid grid-cols-12 gap-1.5 items-center">
-                      <select
-                        data-pos-field={`prod-${idx}`}
-                        value={li.productId}
-                        onChange={(e) => {
-                          const prod = products.find((p) => p.id === e.target.value);
-                          const locked = prod
-                            ? resolveFefoLockedBatch(prod, issueDate)
-                            : {
-                                batchNo: '',
-                                expiryDate: '',
-                                batchExp: '',
-                                mrp: 0,
-                                tp: 0,
-                                isLocked: false,
-                                isPriceLocked: false,
-                                options: [],
-                              };
-                          const copy = [...lineItems];
-                          copy[idx] = {
-                            ...copy[idx],
-                            productId: e.target.value,
-                            batchNo: locked.batchNo,
-                            expiryDate: locked.expiryDate,
-                            batchExp: locked.batchExp,
-                            batchLocked: locked.isLocked,
-                            priceLocked: locked.isPriceLocked,
-                            unitPrice: locked.tp,
-                            mrp: locked.mrp,
-                            offerManualOverride: false,
-                          };
-                          setLineItems(
-                            applyOffersToDraftLines(
-                              applyContractsToDraftLines(copy, selectedCustomerId),
-                              selectedCustomerId,
-                              issueDate
-                            )
-                          );
-                        }}
-                        className="col-span-3 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                      >
-                        {lockedProducts.length === 0 && (
-                          <option value="">-- No items match active Company/Group Lock --</option>
-                        )}
-                        {lineProd && !lockedProducts.some((p) => p.id === lineProd.id) && (
-                          <option value={lineProd.id}>
-                            [LOCKED OUT] {lineProd.name} ({lineProd.sku})
-                          </option>
-                        )}
-                        {lockedProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.sku})
-                          </option>
-                        ))}
-                      </select>
+                      <div className="col-span-3">
+                        <SearchableSelect
+                          dataPosField={`prod-${idx}`}
+                          value={li.productId}
+                          placeholder={
+                            lockedProducts.length === 0
+                              ? 'No items match active lock'
+                              : 'Search item name or code...'
+                          }
+                          emptyText="No matching item found"
+                          ariaLabel={`Search and select item for line ${idx + 1}`}
+                          options={[
+                            ...(lineProd && !lockedProducts.some((p) => p.id === lineProd.id)
+                              ? [
+                                  {
+                                    value: lineProd.id,
+                                    label: `[LOCKED OUT] ${lineProd.name} (${lineProd.sku})`,
+                                    subLabel: lineProd.category || undefined,
+                                    disabled: true,
+                                  },
+                                ]
+                              : []),
+                            ...lockedProducts.map((p) => ({
+                              value: p.id,
+                              label: `${p.name} (${p.sku})`,
+                              subLabel: [p.category, `Stock: ${p.stockQty ?? 0}`].filter(Boolean).join(' · '),
+                              keywords: `${p.sku || ''} ${p.name || ''} ${p.category || ''}`,
+                            })),
+                          ]}
+                          onChange={(nextProdId) => {
+                            const prod = products.find((p) => p.id === nextProdId);
+                            const locked = prod
+                              ? resolveFefoLockedBatch(prod, issueDate)
+                              : {
+                                  batchNo: '',
+                                  expiryDate: '',
+                                  batchExp: '',
+                                  mrp: 0,
+                                  tp: 0,
+                                  isLocked: false,
+                                  isPriceLocked: false,
+                                  options: [],
+                                };
+                            const copy = [...lineItems];
+                            copy[idx] = {
+                              ...copy[idx],
+                              productId: nextProdId,
+                              batchNo: locked.batchNo,
+                              expiryDate: locked.expiryDate,
+                              batchExp: locked.batchExp,
+                              batchLocked: locked.isLocked,
+                              priceLocked: locked.isPriceLocked,
+                              unitPrice: locked.tp,
+                              mrp: locked.mrp,
+                              offerManualOverride: false,
+                            };
+                            setLineItems(
+                              applyOffersToDraftLines(
+                                applyContractsToDraftLines(copy, selectedCustomerId),
+                                selectedCustomerId,
+                                issueDate
+                              )
+                            );
+                          }}
+                          inputClassName="py-1.5 text-xs"
+                        />
+                      </div>
                       {(() => {
                         const expiryRefDate = issueDate || new Date().toISOString().slice(0, 10);
                         const filteredOptions = (invoiceLocks.minExpiryDays || 0) > 0

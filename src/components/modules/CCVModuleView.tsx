@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AvailabilityDocument,
   CCVDocument,
   CCVInvoiceLock,
   CCVInvoiceRef,
@@ -53,11 +54,13 @@ import {
   CCVReportType,
   filterCcvsForReport,
   filterEligibleCcvInvoices,
+  getCcvPrintStats,
 } from '../../lib/ccvEngine';
 import {
   cancelCCV,
   createCCV,
   fetchInvoiceItemsMapForCCV,
+  getLocalCcvPrintMeta,
   reopenCCV,
   updateCCVDetails,
   updateCCVWarehouseStatus,
@@ -92,6 +95,7 @@ interface CCVModuleViewProps {
   salesmen?: SalesmanDocument[];
   ccvs: CCVDocument[];
   ccvInvoiceLocks: CCVInvoiceLock[];
+  availabilities?: AvailabilityDocument[];
   onNavigate: (mod: ModuleId) => void;
   onReload: () => Promise<void>;
 }
@@ -145,6 +149,7 @@ export function CCVModuleView({
   salesmen = [],
   ccvs,
   ccvInvoiceLocks,
+  availabilities = [],
   onNavigate,
   onReload,
 }: CCVModuleViewProps) {
@@ -236,12 +241,13 @@ export function CCVModuleView({
   const [reasonInput, setReasonInput] = useState('');
   const [reasonBusy, setReasonBusy] = useState(false);
 
-  // Build strict pool of unassigned invoices
+  // Build strict pool of unassigned invoices + pending Availability/Handcarry slips
   const invoicePool = useMemo(
     () =>
       buildCcvInvoicePool({
         distributionSales,
         invoices: role === 'admin' ? invoices : [],
+        availabilities: role === 'admin' || role === 'manager' ? availabilities : [],
         invoiceItemsById,
         itemRates,
         products,
@@ -250,7 +256,7 @@ export function CCVModuleView({
         ccvs,
         editingCcvId: editingCcv?.id,
       }),
-    [distributionSales, role, invoices, invoiceItemsById, itemRates, products, customers, ccvInvoiceLocks, ccvs, editingCcv?.id]
+    [distributionSales, role, invoices, availabilities, invoiceItemsById, itemRates, products, customers, ccvInvoiceLocks, ccvs, editingCcv?.id]
   );
 
   const uniqueSalesmen = useMemo(() => {
@@ -994,6 +1000,11 @@ export function CCVModuleView({
                           </td>
                           <td className="py-2 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
                             {inv.invoiceNo}
+                            {inv.source === 'availability' && (
+                              <span className="ml-1.5 text-[10px] font-sans font-semibold text-amber-700">
+                                Availability (Pending)
+                              </span>
+                            )}
                             <span className="block text-[10px] font-normal text-slate-400">
                               {inv.items.length} item(s)
                             </span>
@@ -1333,17 +1344,21 @@ export function CCVModuleView({
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                          {canPrint && (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewCcv(ccv)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded"
-                              aria-label={`Print ${ccv.ccvNumber}`}
-                            >
-                              <Printer className="w-3 h-3" />
-                              <span>Print</span>
-                            </button>
-                          )}
+                          {canPrint && (() => {
+                            const ps = getCcvPrintStats(ccv.auditTrail, getLocalCcvPrintMeta(ccv.id));
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewCcv(ccv)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded"
+                                aria-label={`Print ${ccv.ccvNumber}`}
+                                title={ps.printCount > 0 ? `Printed ${ps.printCount} time(s)` : 'Not printed yet (ORIGINAL)'}
+                              >
+                                <Printer className="w-3 h-3" />
+                                <span>{ps.printCount > 0 ? `Print (${ps.printCount})` : 'Print'}</span>
+                              </button>
+                            );
+                          })()}
 
                           {!locked && !cancelled && canEdit && (
                             <button
@@ -1599,8 +1614,18 @@ export function CCVModuleView({
                       <td className="py-2 px-3 text-slate-600">{inv.area}</td>
                       <td className="py-2 px-3 text-slate-600">{inv.salesmanName}</td>
                       <td className="py-2 px-3 text-center whitespace-nowrap">
-                        <span className="px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-700 rounded">
-                          {inv.source === 'manual_invoice' ? 'Invoice' : 'Distribution'}
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-medium rounded ${
+                            inv.source === 'availability'
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {inv.source === 'availability'
+                            ? 'Availability (Pending)'
+                            : inv.source === 'manual_invoice'
+                            ? 'Invoice'
+                            : 'Distribution'}
                         </span>
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
@@ -1756,7 +1781,14 @@ export function CCVModuleView({
                   <tbody className="divide-y divide-slate-100">
                     {reportUnassignedInvoices.map((inv) => (
                       <tr key={inv.invoiceKey}>
-                        <td className="py-2 px-3 font-mono font-semibold">{inv.invoiceNo}</td>
+                        <td className="py-2 px-3 font-mono font-semibold">
+                          {inv.invoiceNo}
+                          {inv.source === 'availability' && (
+                            <span className="ml-1.5 text-[10px] font-sans font-semibold text-amber-700">
+                              Availability (Pending)
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2 px-3 font-mono">{inv.invoiceDate}</td>
                         <td className="py-2 px-3">{inv.custName}</td>
                         <td className="py-2 px-3">{inv.area}</td>
@@ -1848,7 +1880,12 @@ export function CCVModuleView({
         companyOrder={companies}
         products={products}
         stockBatches={stockBatches}
+        actor={actor}
         canPrint={canPrint}
+        onCcvUpdated={(updated) => {
+          setPreviewCcv(updated);
+          void onReload();
+        }}
         onClose={() => setPreviewCcv(null)}
       />
 

@@ -17,8 +17,10 @@ import {
 } from './src/lib/version.ts';
 import {
   assertNoDuplicateLockedInvoices,
+  formatCcvCopyBadge,
   formatCcvNumber,
   makeCcvLockDocId,
+  serializeCcvChecklistState,
   validateCcvTransition,
 } from './src/lib/ccvEngine.ts';
 import { validateSalesmanSelection } from './src/lib/salesmanEngine.ts';
@@ -1677,6 +1679,75 @@ async function createServer() {
         broadcastLiveEvent({
           module: 'ccv',
           action: 'ccv.action',
+          actorUid: caller.uid,
+          actorName: caller.displayName,
+        });
+        res.json({ ccv: updated });
+        return;
+      }
+
+      if (op === 'log_print') {
+        const mode = req.body?.mode === 'download' ? 'PDF Download' : 'Sheet Print';
+        const prevPrintCount = (current.auditTrail || []).filter((e) => e.action === 'print').length;
+        const copyNumber = Math.max(prevPrintCount + 1, Number(req.body?.copyNumber) || 1);
+        const updated: CCVDocument = {
+          ...current,
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+              action: 'print' as const,
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              details: `${formatCcvCopyBadge(copyNumber)} (${mode})`,
+            },
+          ].slice(-200),
+        };
+        ws.ccvs[idx] = updated;
+        saveState(state);
+        broadcastLiveEvent({
+          module: 'ccv',
+          action: 'ccv.print',
+          actorUid: caller.uid,
+          actorName: caller.displayName,
+        });
+        res.json({ ccv: updated, copyNumber });
+        return;
+      }
+
+      if (op === 'checklist') {
+        const incoming = (req.body?.checklist || {}) as {
+          checkedKeys?: string[];
+          stages?: Record<string, { done?: boolean; byName?: string; at?: string }>;
+        };
+        const safeState = {
+          checkedKeys: Array.isArray(incoming.checkedKeys)
+            ? incoming.checkedKeys.filter((x) => typeof x === 'string').slice(0, 250)
+            : [],
+          stages: incoming.stages && typeof incoming.stages === 'object' ? incoming.stages : {},
+        };
+        const updated: CCVDocument = {
+          ...current,
+          auditTrail: [
+            ...(current.auditTrail || []),
+            {
+              id: `aud_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+              action: 'checklist' as const,
+              actorUid: caller.uid,
+              actorName: caller.displayName,
+              actorRole: caller.role,
+              at: nowIso,
+              details: serializeCcvChecklistState(safeState),
+            },
+          ].slice(-200),
+        };
+        ws.ccvs[idx] = updated;
+        saveState(state);
+        broadcastLiveEvent({
+          module: 'ccv',
+          action: 'ccv.checklist',
           actorUid: caller.uid,
           actorName: caller.displayName,
         });

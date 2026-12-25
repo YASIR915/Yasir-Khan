@@ -23,6 +23,8 @@ import { WhatsAppShareProvider } from './context/WhatsAppShareContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
+import { fetchAvailabilities } from './lib/availabilityService';
+import type { AvailabilityDocument } from './types/erp';
 import { MRScreenshotGuard } from './components/MRScreenshotGuard';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import { UpdateCenterModal } from './components/UpdateCenterModal';
@@ -360,6 +362,7 @@ function ErpWorkspace() {
   const [ccvInvoiceLocks, setCcvInvoiceLocks] = useState<CCVInvoiceLock[]>([]);
   const [ccvNotifications, setCcvNotifications] = useState<CCVNotification[]>([]);
   const [salesmen, setSalesmen] = useState<SalesmanDocument[]>([]);
+  const [availabilities, setAvailabilities] = useState<AvailabilityDocument[]>([]);
   const [extensionsState, setExtensionsState] = useState<ErpExtensionsState>(() => loadExtensionsLocal());
   const [actionBanner, setActionBanner] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
 
@@ -725,6 +728,7 @@ function ErpWorkspace() {
         complianceLogList,
         batchRecallList,
         damagedStockList,
+        availabilityList,
             ] = await Promise.all([
         safeFetch('settings', () => fetchOrgSettings(), DEFAULT_SETTINGS),
         safeFetch('customers', () => fetchCustomers(), [] as Customer[]),
@@ -782,6 +786,7 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as ComplianceLog[]) : fetchComplianceLogs().catch(() => [] as ComplianceLog[]),
         isRestrictedMR ? Promise.resolve([] as BatchRecall[]) : fetchBatchRecalls().catch(() => [] as BatchRecall[]),
         isRestrictedMR ? Promise.resolve([] as DamagedStockEntry[]) : fetchDamagedStock().catch(() => [] as DamagedStockEntry[]),
+        isRestrictedMR ? Promise.resolve([] as AvailabilityDocument[]) : fetchAvailabilities().catch(() => [] as AvailabilityDocument[]),
       ]);
 
       if (attemptedQueries > 0 && offlineErrorsCount === attemptedQueries) {
@@ -812,6 +817,7 @@ function ErpWorkspace() {
         setComplianceLogs(complianceLogList);
         setBatchRecalls(batchRecallList);
         setDamagedStock(damagedStockList);
+        setAvailabilities(availabilityList);
       }
       const fullDataset: ErpBackupDataset = {
         settings: cfg,
@@ -2132,6 +2138,9 @@ function ErpWorkspace() {
               itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
               customerTargets={customerTargets}
               salesReps={salesReps}
+              invoices={effectiveRole === 'admin' ? invoices : []}
+              claims={claims}
+              pharmaReturns={pharmaReturns}
               onReload={loadWorkspaceData}
               onAddCompany={rbac.canEditNetRates(effectiveRole) ? handleAddCompany : undefined}
             />
@@ -2570,6 +2579,7 @@ function ErpWorkspace() {
                 salesmen={salesmen}
                 ccvs={ccvs}
                 ccvInvoiceLocks={ccvInvoiceLocks}
+                availabilities={availabilities}
                 onNavigate={setActiveModule}
                 onReload={loadWorkspaceData}
               />
@@ -2755,6 +2765,7 @@ function ErpWorkspace() {
               damagedStock={damagedStock}
               ccvs={ccvs}
               ccvInvoiceLocks={ccvInvoiceLocks}
+              availabilities={availabilities}
               cashBookEntries={cashBookEntries}
               newInvoiceTrigger={newInvoiceTrigger}
               onReload={loadWorkspaceData}

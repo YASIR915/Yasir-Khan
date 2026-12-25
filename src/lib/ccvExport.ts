@@ -5,15 +5,19 @@ import {
   CCVDocument,
   CCVInvoiceRef,
   CCVMenuLabel,
+  CCVPickChecklistState,
   PRINCIPAL_COMPANIES,
   Product,
   StockBatch,
 } from '../types/erp';
 import {
   buildConsolidatedStockSummary,
+  CCV_CHECKLIST_STAGES,
   CCVGroupedReportRow,
   CCVReportType,
+  formatCcvCopyBadge,
   formatCcvTimestamp,
+  makeCcvItemCheckKey,
 } from './ccvEngine';
 import { formatMoney } from './rbac';
 
@@ -40,6 +44,8 @@ export function exportCcvPdf(params: {
   stockBatches?: StockBatch[];
   products?: Product[];
   printedAt?: Date;
+  copyNumber?: number;
+  checklist?: CCVPickChecklistState;
   mode?: 'download' | 'print';
 }): void {
   const {
@@ -51,6 +57,8 @@ export function exportCcvPdf(params: {
     stockBatches = [],
     products = [],
     printedAt = new Date(),
+    copyNumber = 1,
+    checklist,
     mode = 'download',
   } = params;
 
@@ -58,6 +66,9 @@ export function exportCcvPdf(params: {
     stockBatches,
     products,
   });
+  const checkedSet = new Set(checklist?.checkedKeys || []);
+  const copyBadge = formatCcvCopyBadge(copyNumber);
+  const isReprint = copyNumber >= 2;
   const createdLabel = formatCcvTimestamp(ccv.createdAt || ccv.ccvDate);
   const printedLabel = formatCcvTimestamp(printedAt);
 
@@ -85,8 +96,13 @@ export function exportCcvPdf(params: {
   doc.setFontSize(9.5);
   doc.text(ccv.ccvNumber, pageWidth - marginX - 3, 12.2, { align: 'right' });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
-  doc.text(`Status: ${ccv.status}`, pageWidth - marginX - 3, 16.8, { align: 'right' });
+  doc.setFontSize(6.5);
+  doc.text(
+    `Status: ${ccv.status}  |  ${isReprint ? `${copyBadge} (REPRINT)` : 'ORIGINAL'}`,
+    pageWidth - marginX - 3,
+    16.8,
+    { align: 'right' }
+  );
 
   // Compact 2-Row Metadata Strip (includes Create Time + small Print Time)
   doc.setTextColor(15, 23, 42);
@@ -151,6 +167,7 @@ export function exportCcvPdf(params: {
 
     const headRow = [
       [
+        'Chk',
         'Item Code',
         'Item Name',
         'Batch',
@@ -164,12 +181,15 @@ export function exportCcvPdf(params: {
     ];
 
     const bodyRows = section.items.map((item) => {
+      const checkKey = makeCcvItemCheckKey(section.company, item.prodCode, item.prodName, item.batch);
+      const isChecked = checkedSet.has(checkKey);
       const nameCell = includeBreakup
         ? `${item.prodName}\n[${item.breakup
             .map((b) => `#${b.invoiceNo}:${formatNum(b.qty)}${b.bonus > 0 ? `+${formatNum(b.bonus)}` : ''}`)
             .join(', ')}]`
         : item.prodName;
       return [
+        isChecked ? '[X]' : '[ ]',
         item.prodCode || '—',
         nameCell,
         item.batch || '—',
@@ -183,6 +203,7 @@ export function exportCcvPdf(params: {
     });
 
     bodyRows.push([
+      '',
       '',
       `Subtotal (${section.company})`,
       '',
@@ -203,7 +224,7 @@ export function exportCcvPdf(params: {
       rowPageBreak: 'avoid',
       styles: {
         fontSize: 6.7,
-        cellPadding: { top: 0.9, right: 1.2, bottom: 0.9, left: 1.2 },
+        cellPadding: { top: 0.9, right: 1.1, bottom: 0.9, left: 1.1 },
         lineWidth: 0.15,
         lineColor: [203, 213, 225],
         textColor: [15, 23, 42],
@@ -213,19 +234,29 @@ export function exportCcvPdf(params: {
         fillColor: [30, 41, 59],
         textColor: 255,
         fontStyle: 'bold',
-        fontSize: 6.5,
-        cellPadding: { top: 1.2, right: 1.2, bottom: 1.2, left: 1.2 },
+        fontSize: 6.4,
+        cellPadding: { top: 1.1, right: 1.1, bottom: 1.1, left: 1.1 },
       },
       didParseCell: (data) => {
         if (data.section === 'body' && data.row.index === bodyRows.length - 1) {
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.fillColor = [241, 245, 249];
         }
+        // Highlight checked item tick box in emerald
+        if (
+          data.section === 'body' &&
+          data.row.index < bodyRows.length - 1 &&
+          data.column.index === 0 &&
+          data.cell.text[0] === '[X]'
+        ) {
+          data.cell.styles.textColor = [5, 122, 85];
+          data.cell.styles.fontStyle = 'bold';
+        }
         // Highlight missing batch/expiry subtly
         if (
           data.section === 'body' &&
           data.row.index < bodyRows.length - 1 &&
-          (data.column.index === 2 || data.column.index === 3) &&
+          (data.column.index === 3 || data.column.index === 4) &&
           data.cell.text[0] === '—'
         ) {
           data.cell.styles.textColor = [180, 83, 9];
@@ -233,15 +264,16 @@ export function exportCcvPdf(params: {
         }
       },
       columnStyles: {
-        0: { cellWidth: 20 },
-        1: { cellWidth: 'auto' },
-        2: { cellWidth: 21 },
-        3: { cellWidth: 16, halign: 'center' },
-        4: { cellWidth: 12, halign: 'right' },
-        5: { cellWidth: 12, halign: 'right' },
-        6: { cellWidth: 13, halign: 'right', fontStyle: 'bold' },
-        7: { cellWidth: 17, halign: 'right' },
-        8: { cellWidth: 20, halign: 'right' },
+        0: { cellWidth: 8, halign: 'center', fontSize: 6.0 },
+        1: { cellWidth: 19 },
+        2: { cellWidth: 'auto' },
+        3: { cellWidth: 20 },
+        4: { cellWidth: 15, halign: 'center' },
+        5: { cellWidth: 11.5, halign: 'right' },
+        6: { cellWidth: 11.5, halign: 'right' },
+        7: { cellWidth: 12.5, halign: 'right', fontStyle: 'bold' },
+        8: { cellWidth: 16.5, halign: 'right' },
+        9: { cellWidth: 19.5, halign: 'right' },
       },
     });
 
@@ -312,12 +344,35 @@ export function exportCcvPdf(params: {
   });
 
   const lastTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
-  let sigY = (lastTable?.finalY || cursorY) + 10;
-  if (sigY > pageHeight - 16) {
+  let verifyY = (lastTable?.finalY || cursorY) + 4;
+  if (verifyY > pageHeight - 28) {
     doc.addPage();
-    sigY = 18;
+    verifyY = 12;
   }
 
+  // Ultra-slim Pick / Pack / Load Verification Strip
+  const boxW = (pageWidth - marginX * 2) / CCV_CHECKLIST_STAGES.length;
+  doc.setDrawColor(148, 163, 184);
+  doc.setFillColor(248, 250, 252);
+  doc.rect(marginX, verifyY, pageWidth - marginX * 2, 8.5, 'FD');
+  CCV_CHECKLIST_STAGES.forEach((stage, i) => {
+    const x = marginX + i * boxW;
+    if (i > 0) doc.line(x, verifyY, x, verifyY + 8.5);
+    const rec = checklist?.stages?.[stage.key];
+    doc.setFontSize(6.4);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(rec?.done ? 5 : 15, rec?.done ? 122 : 23, rec?.done ? 85 : 42);
+    doc.text(`${rec?.done ? '[X]' : '[ ]'} ${stage.label.toUpperCase()}`, x + 2, verifyY + 3.6);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.7);
+    doc.setTextColor(71, 85, 105);
+    const metaText = rec?.done
+      ? `${(rec.byName || 'Staff').slice(0, 18)} · ${rec.at ? formatCcvTimestamp(rec.at) : ''}`
+      : 'Name / Sign: ________________';
+    doc.text(metaText, x + 2, verifyY + 7.1);
+  });
+
+  const sigY = verifyY + 16.5;
   doc.setFontSize(7);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(15, 23, 42);
@@ -334,15 +389,44 @@ export function exportCcvPdf(params: {
     sigY + 3.5
   );
 
-  // Small print timestamp & page numbers on every page
+  // Small print timestamp, page numbers & subtle translucent COPY #N watermark on every page
   const totalPages = doc.getNumberOfPages();
+  const docWithGState = doc as unknown as {
+    GState?: new (opts: { opacity: number }) => unknown;
+    setGState?: (g: unknown) => void;
+    saveGraphicsState?: () => void;
+    restoreGraphicsState?: () => void;
+  };
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
+
+    if (isReprint) {
+      const canOpacity =
+        typeof docWithGState.GState === 'function' &&
+        typeof docWithGState.setGState === 'function' &&
+        typeof docWithGState.saveGraphicsState === 'function' &&
+        typeof docWithGState.restoreGraphicsState === 'function';
+      if (canOpacity) {
+        docWithGState.saveGraphicsState!();
+        docWithGState.setGState!(new docWithGState.GState!({ opacity: 0.12 }));
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(46);
+      doc.setTextColor(canOpacity ? 190 : 235, canOpacity ? 18 : 220, canOpacity ? 60 : 224);
+      doc.text(`${copyBadge} · REPRINT`, pageWidth / 2, pageHeight / 2 + 18, {
+        align: 'center',
+        angle: 35,
+      });
+      if (canOpacity) {
+        docWithGState.restoreGraphicsState!();
+      }
+    }
+
     doc.setFontSize(5.8);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Created: ${createdLabel}  |  Printed: ${printedLabel}  (Live remaining stock as of print time)`,
+      `Created: ${createdLabel}  |  Printed: ${printedLabel}  |  ${isReprint ? `${copyBadge} (REPRINT)` : 'ORIGINAL'}  (Live remaining stock as of print time)`,
       marginX,
       pageHeight - 4
     );
