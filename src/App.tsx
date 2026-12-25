@@ -2155,6 +2155,8 @@ function ErpWorkspace() {
               customers={customers}
               distributionSales={distributionSales}
               invoices={effectiveRole === 'admin' ? invoices : []}
+              invoiceItemsById={effectiveRole === 'admin' ? invoiceItemsById : {}}
+              pharmaReturns={pharmaReturns}
               stockBatches={stockBatches}
               itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
               salesReps={salesReps}
