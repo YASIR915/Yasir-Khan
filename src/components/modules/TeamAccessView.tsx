@@ -57,7 +57,7 @@ interface TeamAccessViewProps {
   onWorkspaceReset?: () => Promise<void>;
 }
 
-const SHARED_APP_URL = 'https://ais-pre-aidfrk6xruzpmptiqk6zvi-1036318784812.asia-east1.run.app';
+const SHARED_APP_URL = 'https://al-harram-erp.ai.studio';
 const REPORT_ONLY_MODULES: ModuleId[] = ['dashboard', 'distribution', 'sales_drops', 'targets', 'mr_targets'];
 const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales'];
 const ASSIGNABLE_MODULES = ALL_MODULES_META.filter(
@@ -556,12 +556,12 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
           </h3>
         </div>
         <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
-          <strong>Important (Fixing 403 Error for Team &amp; Mobile Phones):</strong> Preview links (<span className="font-mono">ais-pre-...</span> / <span className="font-mono">ais-dev-...</span>) only work for your own AI Studio creator account and show <strong>403 Forbidden</strong> to others until you click <strong>Publish</strong> in AI Studio. After publishing, share the public <span className="font-mono">.run.app</span> link below!
+          <strong>Important (Fixing 403 / 404 Error for Team &amp; Mobile Phones):</strong> Preview links (<span className="font-mono">ais-pre-...</span> / <span className="font-mono">ais-dev-...</span>) only work for your own AI Studio creator account. Always open and share the live published link (<span className="font-mono">https://al-harram-erp.ai.studio</span>) below!
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="font-semibold text-slate-800">Current Live Origin (Share After Publish)</div>
+              <div className="font-semibold text-slate-800">Current Open Tab Origin</div>
               <div className="font-mono text-[11px] text-slate-600 truncate mt-0.5">{currentOriginUrl}</div>
             </div>
             <button
@@ -575,7 +575,7 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
           </div>
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="font-semibold text-slate-800">AI Studio Preview Link (Owner Session)</div>
+              <div className="font-semibold text-slate-800">Published Live URL (Team &amp; APK)</div>
               <div className="font-mono text-[11px] text-slate-600 truncate mt-0.5">{SHARED_APP_URL}</div>
             </div>
             <button

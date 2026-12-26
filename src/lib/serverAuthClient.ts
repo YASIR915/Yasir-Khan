@@ -96,12 +96,32 @@ export async function getActiveBearerToken(): Promise<string | null> {
 }
 
 const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '';
-const API_BASE_URL = RAW_API_BASE.trim().replace(/\/+$/, '');
+const TRIMMED_API_BASE = RAW_API_BASE.trim().replace(/\/+$/, '');
+
+function parseValidApiBaseUrl(value: string): string {
+  if (!value) return '';
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return value;
+  } catch {
+    return '';
+  }
+}
+
+// Safely ignore malformed/placeholder env values (e.g. non-URL text) so web builds use same-origin /api/*
+const API_BASE_URL = parseValidApiBaseUrl(TRIMMED_API_BASE);
 
 export function resolveApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
   const normalized = path.startsWith('/') ? path : `/${path}`;
   return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+}
+
+function getDisplayUrl(resolvedUrl: string): string {
+  if (/^https?:\/\//i.test(resolvedUrl)) return resolvedUrl;
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return origin ? `${origin}${resolvedUrl}` : resolvedUrl;
 }
 
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -113,7 +133,8 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(resolveApiUrl(url), { ...init, headers });
+  const resolvedUrl = resolveApiUrl(url);
+  const res = await fetch(resolvedUrl, { ...init, headers });
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
   let isJson = false;
@@ -132,16 +153,17 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
     if (typeof parsed.error === 'string') {
       throw new Error(parsed.error);
     }
+    const targetDisplay = getDisplayUrl(resolvedUrl);
     if (!isJson && text.trim().startsWith('<')) {
       throw new Error(
-        `Server returned an HTML error page (HTTP ${res.status}). Make sure you are signed in online on the live ERP server URL.`
+        `Server returned an HTML error page (HTTP ${res.status}) at ${targetDisplay}. Make sure you are signed in online on the live ERP server URL.`
       );
     }
-    throw new Error(`Request failed (HTTP ${res.status}).`);
+    throw new Error(`Request failed (HTTP ${res.status}) at ${targetDisplay}.`);
   }
   if (!isJson) {
     throw new Error(
-      `Unexpected non-JSON response from server for ${url}. Verify the server is running properly.`
+      `Unexpected non-JSON response from server for ${getDisplayUrl(resolvedUrl)}. Verify the server is running properly.`
     );
   }
   return parsed as T;
@@ -184,11 +206,12 @@ export async function checkServerLink(): Promise<ServerLinkCheckResult> {
   if (isNativeApk && !API_BASE_URL) {
     return {
       ok: false,
-      targetUrl: '(blank)',
+      targetUrl: TRIMMED_API_BASE || '(blank)',
       isNativeApk,
       code: 'blank_url',
-      message:
-        'APK is NOT linked: api_base_url was blank during build. Rebuild APK in GitHub Actions with your Published .run.app HTTPS URL.',
+      message: TRIMMED_API_BASE
+        ? `APK api_base_url is invalid ("${TRIMMED_API_BASE}"). Rebuild APK with https://al-harram-erp.ai.studio (full https:// URL).`
+        : 'APK is NOT linked: api_base_url was blank during build. Rebuild APK in GitHub Actions with your Published HTTPS URL (https://al-harram-erp.ai.studio).',
     };
   }
 
@@ -262,7 +285,9 @@ export async function staffUsernameLogin(
     );
   if (isNativeCapacitor && !API_BASE_URL) {
     throw new Error(
-      'This APK was built without a live server URL (api_base_url was blank). Rebuild the APK in GitHub Actions with your Published public .run.app URL.'
+      TRIMMED_API_BASE
+        ? `This APK was built with an invalid server URL ("${TRIMMED_API_BASE}"). Rebuild the APK with https://al-harram-erp.ai.studio.`
+        : 'This APK was built without a live server URL (api_base_url was blank). Rebuild the APK in GitHub Actions with your Published HTTPS URL (https://al-harram-erp.ai.studio).'
     );
   }
 
