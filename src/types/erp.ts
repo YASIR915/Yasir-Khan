@@ -276,6 +276,8 @@ export interface Customer {
   licenseExpiry?: string;
   form9No?: string;
   form9Expiry?: string;
+  narcoticsLicenseNo?: string;
+  narcoticsLicenseExpiry?: string;
   creditLimit: number;
   balance: number;
   status: 'active' | 'inactive';
@@ -326,6 +328,7 @@ export interface Product {
   warehouseLocation?: string;
   batchNo?: string;
   expiryDate?: string;
+  isNarcotic?: boolean;
   status: 'active' | 'discontinued';
   createdBy: string;
   createdAt?: unknown;
@@ -600,6 +603,7 @@ export interface ItemNetRate {
   netCostRate: number;
   supplier?: string;
   notes?: string;
+  isNarcotic?: boolean;
   updatedBy: string;
   updatedAt?: unknown;
 }

@@ -157,6 +157,7 @@ import {
   SalesRep,
   SalesRepTarget,
   StockBatch,
+  UserRole,
   Vendor,
   getEffectiveCompanies,
 } from './types/erp';
@@ -315,6 +316,7 @@ function ErpWorkspace() {
     profile,
     effectiveRole,
     simulatedRole,
+    setSimulatedRole,
     signInWithGoogle,
     verifyPendingStaffOnline,
     configureOfflineAdminPin,
@@ -1600,39 +1602,10 @@ function ErpWorkspace() {
       salesReps={salesReps}
       distributionSales={distributionSales}
     >
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      <Sidebar
-        activeModule={activeModule}
-        onSelectModule={setActiveModule}
-        companyName={companyDisplayName}
-        erpName={erpName}
-        mobileOpen={mobileNavOpen}
-        onCloseMobile={() => setMobileNavOpen(false)}
-        shortcutMap={shortcutMap}
-        onOpenShortcuts={() => setShortcutsModalOpen(true)}
-        ccvLabel={settings.ccvLabel || 'CCV'}
-        unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
-        expiryAlertCount={expiryAlertSummary.attentionCount}
-        hasExpiredStock={expiryAlertSummary.expired.length > 0}
-        licenseAlertCount={licenseAlertSummary.attentionCount}
-        hasExpiredLicense={licenseAlertSummary.expired.length > 0}
-        pendingReturnCount={
-          effectiveRole === 'employee'
-            ? pharmaReturns.filter((r) => r.status === 'pending' && r.createdBy === actor.uid).length
-            : pharmaReturns.filter((r) => r.status === 'pending').length
-        }
-        activeRecallCount={batchRecalls.filter((r) => r.status === 'active').length}
-        damageHoldCount={damagedStock.filter((d) => d.status === 'in_damage' || d.status === 'partial_out').length}
-        isOnline={isOnline}
-        pendingOutboxCount={pendingOutboxCount}
-        syncingOutbox={syncingOutbox}
-        lastSyncedAt={lastSyncedAt}
-        onSyncNow={() => handleSyncOfflineQueue({ interactive: true })}
-      />
-
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Enterprise Desktop ERP Header */}
-        <header className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30 print:hidden">
+        <header className="bg-white border-b border-slate-200 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-4 sticky top-0 z-40 print:hidden">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 max-w-full">
             <button
               type="button"
@@ -1855,8 +1828,68 @@ function ErpWorkspace() {
                 </button>
               )
             )}
+            {profile.role === 'admin' && (
+              <select
+                aria-label="Preview Role Workspace"
+                value={simulatedRole ?? 'admin'}
+                onChange={(e) => {
+                  const next = e.target.value as UserRole;
+                  setSimulatedRole(next === 'admin' ? null : next);
+                  if (!canAccessModule(next, activeModule)) {
+                    const firstMod =
+                      ALL_MODULES_META.find((m) => canAccessModule(next, m.id))?.id || 'dashboard';
+                    setActiveModule(firstMod);
+                  }
+                }}
+                className="px-2 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="admin">Admin View</option>
+                <option value="manager">Manager Preview</option>
+                <option value="employee">Employee Preview</option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={logout}
+              title="Sign out"
+              aria-label="Sign out"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Sign Out</span>
+            </button>
           </div>
         </header>
+
+        <Sidebar
+          activeModule={activeModule}
+          onSelectModule={setActiveModule}
+          companyName={companyDisplayName}
+          erpName={erpName}
+          mobileOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
+          shortcutMap={shortcutMap}
+          onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          ccvLabel={settings.ccvLabel || 'CCV'}
+          unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
+          expiryAlertCount={expiryAlertSummary.attentionCount}
+          hasExpiredStock={expiryAlertSummary.expired.length > 0}
+          licenseAlertCount={licenseAlertSummary.attentionCount}
+          hasExpiredLicense={licenseAlertSummary.expired.length > 0}
+          pendingReturnCount={
+            effectiveRole === 'employee'
+              ? pharmaReturns.filter((r) => r.status === 'pending' && r.createdBy === actor.uid).length
+              : pharmaReturns.filter((r) => r.status === 'pending').length
+          }
+          activeRecallCount={batchRecalls.filter((r) => r.status === 'active').length}
+          damageHoldCount={damagedStock.filter((d) => d.status === 'in_damage' || d.status === 'partial_out').length}
+          isOnline={isOnline}
+          pendingOutboxCount={pendingOutboxCount}
+          syncingOutbox={syncingOutbox}
+          lastSyncedAt={lastSyncedAt}
+          onSyncNow={() => handleSyncOfflineQueue({ interactive: true })}
+        />
 
         {/* Online Reconnect Verification Banner when signed in via Offline PIN or Offline Reload */}
         {isOnline && isOfflineSession && (
@@ -2067,7 +2100,7 @@ function ErpWorkspace() {
           userLabel={profile.displayName}
           brandName={erpName}
         >
-        <main className="flex-1 p-6 max-w-[1280px] w-full mx-auto">
+        <main className="flex-1 px-3 sm:px-5 py-4 w-full">
           {actionBanner && (
             <div
               className={`mb-4 px-4 py-2.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${

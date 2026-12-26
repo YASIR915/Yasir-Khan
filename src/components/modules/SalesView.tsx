@@ -111,7 +111,7 @@ import { checkCustomerLicense } from '../../lib/licenseAlerts';
 import { findActiveBatchRecall } from '../../lib/batchRecallEngine';
 import { inspectBatchDamageHold } from '../../lib/damageStockEngine';
 import { previewNextInvoiceNumber } from '../../lib/invoiceNumberEngine';
-import { resolveInvoiceClosedCcv } from '../../lib/ccvEngine';
+import { checkBillSummaryDeleteProtection, resolveInvoiceClosedCcv } from '../../lib/ccvEngine';
 import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
@@ -151,6 +151,11 @@ import {
   resolveInvoiceLinesWithOffers,
 } from '../../lib/salesOffersEngine';
 import { recordSalesOfferUsage } from '../../lib/salesOffersService';
+import {
+  checkNarcoticsSaleLock,
+  evaluateCustomerNarcoticsLicense,
+  isItemNarcotic,
+} from '../../lib/narcoticsEngine';
 import { AvailabilityView } from './AvailabilityView';
 
 interface SalesViewProps {
@@ -350,6 +355,8 @@ export function SalesView({
     licenseExpiry: '',
     form9No: '',
     form9Expiry: '',
+    narcoticsLicenseNo: '',
+    narcoticsLicenseExpiry: '',
     creditLimit: 100000,
     balance: 0,
     status: 'active' as 'active' | 'inactive',
@@ -1184,6 +1191,18 @@ export function SalesView({
       return;
     }
 
+    // Strict Narcotics License Lock: narcotics items require valid non-expired license
+    const narcoticsCheck = checkNarcoticsSaleLock({
+      customer,
+      lineProducts: validLines.map((l) => l.product),
+      itemRates,
+      refDateIso: effectiveRefDate,
+    });
+    if (!narcoticsCheck.allowed) {
+      setErrorMsg(`BLOCKED BY NARCOTICS LOCK — ${narcoticsCheck.reason}`);
+      return;
+    }
+
     // #4 Month-End / Period Accounting Lock
     const periodCheck = checkPeriodLock(effectiveRefDate, settings.periodLockDate);
     if (!periodCheck.allowed) {
@@ -1485,6 +1504,16 @@ export function SalesView({
       setErrorMsg(`BLOCKED BY PERIOD LOCK — ${periodCheck.reason}`);
       return;
     }
+    if (next === 'void') {
+      const ccvLock = checkBillSummaryDeleteProtection(
+        resolveInvoiceClosedCcv(inv, ccvs, ccvInvoiceLocks),
+        `Invoice #${inv.invoiceNumber}`
+      );
+      if (!ccvLock.allowed) {
+        setErrorMsg(ccvLock.reason || 'This bill is closed in a Summary (CCV). Remove it from the Summary first.');
+        return;
+      }
+    }
     const cust = customers.find((c) => c.id === inv.customerId);
     const cashOnlyCheck = checkCashOnlyPartyLock(cust, next);
     if (!cashOnlyCheck.allowed) {
@@ -1635,6 +1664,8 @@ export function SalesView({
         licenseExpiry: cust.licenseExpiry || '',
         form9No: cust.form9No || '',
         form9Expiry: cust.form9Expiry || '',
+        narcoticsLicenseNo: cust.narcoticsLicenseNo || '',
+        narcoticsLicenseExpiry: cust.narcoticsLicenseExpiry || '',
         creditLimit: cust.creditLimit,
         balance: cust.balance,
         status: cust.status,
@@ -1658,6 +1689,8 @@ export function SalesView({
         licenseExpiry: '',
         form9No: '',
         form9Expiry: '',
+        narcoticsLicenseNo: '',
+        narcoticsLicenseExpiry: '',
         creditLimit: 100000,
         balance: 0,
         status: 'active',
@@ -2192,11 +2225,25 @@ export function SalesView({
                                 Mark Paid
                               </button>
                             )}
-                            {rbac.canDeleteRecord(role) && (
+                            {rbac.canDeleteRecord(role) && (() => {
+                              const deleteGuard = checkBillSummaryDeleteProtection(
+                                ccvMeta,
+                                `Invoice #${inv.invoiceNumber}`
+                              );
+                              return (
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || !deleteGuard.allowed}
+                                title={
+                                  deleteGuard.allowed
+                                    ? `Delete ${inv.invoiceNumber}`
+                                    : deleteGuard.reason
+                                }
                                 onClick={async () => {
+                                  if (!deleteGuard.allowed) {
+                                    setErrorMsg(deleteGuard.reason || 'Remove from Summary (CCV) first to delete.');
+                                    return;
+                                  }
                                   const periodCheck = checkPeriodLock(inv.issueDate, settings.periodLockDate);
                                   if (!periodCheck.allowed) {
                                     setErrorMsg(`BLOCKED BY PERIOD LOCK — ${periodCheck.reason}`);
@@ -2254,12 +2301,25 @@ export function SalesView({
                                     setBusy(false);
                                   }
                                 }}
-                                aria-label={`Delete ${inv.invoiceNumber}`}
-                                className="p-1 text-slate-400 hover:text-red-700 rounded-md"
+                                aria-label={
+                                  deleteGuard.allowed
+                                    ? `Delete ${inv.invoiceNumber}`
+                                    : `Locked in ${deleteGuard.ccvNumber} — remove from Summary first`
+                                }
+                                className={`p-1 rounded-md ${
+                                  deleteGuard.allowed
+                                    ? 'text-slate-400 hover:text-red-700'
+                                    : 'text-slate-300 cursor-not-allowed'
+                                }`}
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                {deleteGuard.allowed ? (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                )}
                               </button>
-                            )}
+                              );
+                            })()}
                           </div>
                         </td>
                       </tr>
@@ -2289,9 +2349,12 @@ export function SalesView({
           settings={settings}
           customers={customers}
           products={products}
+          itemRates={itemRates}
           stockBatches={stockBatches}
           salesmen={salesmen}
           availabilities={availabilities}
+          ccvs={ccvs}
+          ccvInvoiceLocks={ccvInvoiceLocks}
           onReload={onReload}
           preselectedAvailId={convertPreselectId}
           onClearPreselected={() => setConvertPreselectId('')}
@@ -2375,6 +2438,18 @@ export function SalesView({
                       <td className="py-2.5 px-4 font-mono text-xs text-slate-600">
                         <div>{p.licenseNo || '—'}</div>
                         <div>{p.form9No || '—'}</div>
+                        {dirDoc && (dirDoc.narcoticsLicenseNo || dirDoc.narcoticsLicenseExpiry) && (() => {
+                          const nl = evaluateCustomerNarcoticsLicense(dirDoc);
+                          return (
+                            <div
+                              className={`text-[11px] font-semibold mt-0.5 ${
+                                nl.isValid ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              NRC: {dirDoc.narcoticsLicenseNo || 'Missing'} ({nl.isValid ? 'Valid' : nl.statusLabel})
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-2.5 px-4 text-right">
                         <div className="inline-flex items-center gap-2">
@@ -2918,6 +2993,40 @@ export function SalesView({
                 </div>
               </div>
 
+              {(() => {
+                const draftCust = customers.find((c) => c.id === selectedCustomerId);
+                const draftLineProds = lineItems
+                  .map((li) => products.find((p) => p.id === li.productId))
+                  .filter((p): p is Product => Boolean(p));
+                const narcCheck = checkNarcoticsSaleLock({
+                  customer: draftCust,
+                  lineProducts: draftLineProds,
+                  itemRates,
+                  refDateIso: issueDate || new Date().toISOString().slice(0, 10),
+                });
+                if (!narcCheck.hasNarcoticItems) return null;
+                return (
+                  <div
+                    className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium flex flex-wrap items-center gap-2 ${
+                      narcCheck.allowed
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-rose-50 border-rose-300 text-rose-900'
+                    }`}
+                  >
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${narcCheck.allowed ? 'text-emerald-700' : 'text-rose-700'}`} />
+                    {narcCheck.allowed ? (
+                      <span>
+                        <strong>Narcotics Verified:</strong> {narcCheck.narcoticItemNames.join(', ')} — Party license #{narcCheck.license.licenseNo} valid till {narcCheck.license.expiryIso}.
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>NARCOTICS LOCK BLOCKED:</strong> {narcCheck.reason}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold text-slate-700">
@@ -2983,12 +3092,21 @@ export function SalesView({
                                   },
                                 ]
                               : []),
-                            ...lockedProducts.map((p) => ({
-                              value: p.id,
-                              label: `${p.name} (${p.sku})`,
-                              subLabel: [p.category, `Stock: ${p.stockQty ?? 0}`].filter(Boolean).join(' · '),
-                              keywords: `${p.sku || ''} ${p.name || ''} ${p.category || ''}`,
-                            })),
+                            ...lockedProducts.map((p) => {
+                              const narc = isItemNarcotic({ product: p, itemRates });
+                              return {
+                                value: p.id,
+                                label: `${p.name} (${p.sku})${narc ? ' [NARCOTIC]' : ''}`,
+                                subLabel: [
+                                  narc ? 'NARCOTIC — License Required' : '',
+                                  p.category,
+                                  `Stock: ${p.stockQty ?? 0}`,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · '),
+                                keywords: `${p.sku || ''} ${p.name || ''} ${p.category || ''} ${narc ? 'narcotic' : ''}`,
+                              };
+                            }),
                           ]}
                           onChange={(nextProdId) => {
                             const prod = products.find((p) => p.id === nextProdId);
@@ -3770,15 +3888,28 @@ export function SalesView({
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Mark Paid</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleStatusChange(inspectInvoice, 'void')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      <span>Void</span>
-                    </button>
+                    {(() => {
+                      const voidGuard = checkBillSummaryDeleteProtection(
+                        inspectCcvMeta,
+                        `Invoice #${inspectInvoice.invoiceNumber}`
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={busy || !voidGuard.allowed}
+                          title={voidGuard.allowed ? 'Void Invoice' : voidGuard.reason}
+                          onClick={() => handleStatusChange(inspectInvoice, 'void')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border ${
+                            voidGuard.allowed
+                              ? 'text-red-700 border-red-200 hover:bg-red-50'
+                              : 'text-slate-400 border-slate-200 bg-slate-50 cursor-not-allowed'
+                          }`}
+                        >
+                          {voidGuard.allowed ? <Ban className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-amber-600" />}
+                          <span>{voidGuard.allowed ? 'Void' : `Locked (${voidGuard.ccvNumber})`}</span>
+                        </button>
+                      );
+                    })()}
                   </>
                 )}
                 <button type="button" onClick={() => setInspectInvoice(null)} className="p-1.5 text-slate-400 hover:text-slate-700">
@@ -4348,6 +4479,56 @@ export function SalesView({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Form 9 Expiry</label>
                   <input maxLength={20} value={custForm.form9Expiry} onChange={(e) => setCustForm({ ...custForm, form9Expiry: e.target.value })} placeholder="28/10/2028" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Narcotics License (Required to Buy Narcotics Items)
+                  </span>
+                  {(() => {
+                    const nl = evaluateCustomerNarcoticsLicense({
+                      narcoticsLicenseNo: custForm.narcoticsLicenseNo,
+                      narcoticsLicenseExpiry: custForm.narcoticsLicenseExpiry,
+                      company: custForm.company,
+                      name: custForm.name,
+                    });
+                    if (!custForm.narcoticsLicenseNo && !custForm.narcoticsLicenseExpiry) {
+                      return <span className="text-[11px] text-slate-500">Not added (Narcotics sales blocked)</span>;
+                    }
+                    return (
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          nl.isValid ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {nl.isValid ? `Valid till ${nl.expiryIso}` : nl.statusLabel}
+                      </span>
+                    );
+                  })()}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Narcotics License #</label>
+                    <input
+                      maxLength={60}
+                      value={custForm.narcoticsLicenseNo}
+                      onChange={(e) => setCustForm({ ...custForm, narcoticsLicenseNo: e.target.value })}
+                      placeholder="e.g. NRC-9B-1024"
+                      className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Narcotics License Expiry</label>
+                    <input
+                      maxLength={20}
+                      value={custForm.narcoticsLicenseExpiry}
+                      onChange={(e) => setCustForm({ ...custForm, narcoticsLicenseExpiry: e.target.value })}
+                      placeholder="DD/MM/YYYY or YYYY-MM-DD"
+                      className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
               </div>
 

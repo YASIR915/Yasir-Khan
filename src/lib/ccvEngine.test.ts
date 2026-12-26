@@ -13,7 +13,9 @@ import {
   makeCcvItemCheckKey,
   makeCcvLockDocId,
   parseCcvChecklistFromAudit,
+  resolveAvailabilityClosedCcv,
   resolveInvoiceClosedCcv,
+  checkBillSummaryDeleteProtection,
   serializeCcvChecklistState,
   splitBatchAndExpiry,
   summarizeCcvChecklist,
@@ -711,5 +713,80 @@ test('Pick/Pack checklist serializes, replays from auditTrail, and computes veri
   });
   assert.equal(localNewer.stages.packed?.byName, 'Offline Store');
 });
+
+test('checkBillSummaryDeleteProtection blocks deleting bills in Draft, Active, or Closed CCV summaries and allows Unposted', () => {
+  const closed = checkBillSummaryDeleteProtection(
+    { isClosed: true, isAssigned: true, ccvNumber: 'CCV-2026-00010', ccvStatus: 'Handed Over', label: 'CCV-2026-00010' },
+    'Invoice #INV-1'
+  );
+  assert.equal(closed.allowed, false);
+  assert.ok(closed.reason?.includes('CCV-2026-00010'));
+
+  const assigned = checkBillSummaryDeleteProtection(
+    { isClosed: false, isAssigned: true, ccvNumber: 'CCV-2026-00011', ccvStatus: 'Ready', label: 'CCV-2026-00011' },
+    'Invoice #INV-2'
+  );
+  assert.equal(assigned.allowed, false);
+  assert.ok(assigned.reason?.includes('CCV-2026-00011'));
+
+  const draft = checkBillSummaryDeleteProtection(
+    { isClosed: false, isAssigned: false, ccvNumber: '', label: 'Unposted', pendingCcvNumber: 'CCV-2026-00012' },
+    'Invoice #INV-3'
+  );
+  assert.equal(draft.allowed, false);
+  assert.ok(draft.reason?.includes('CCV-2026-00012'));
+
+  const unposted = checkBillSummaryDeleteProtection(
+    { isClosed: false, isAssigned: false, ccvNumber: '', label: 'Unposted' },
+    'Invoice #INV-4'
+  );
+  assert.equal(unposted.allowed, true);
+
+  // Availability slip closed in CCV
+  const availMeta = resolveAvailabilityClosedCcv(
+    { id: 'av1', availNumber: 'AVAIL-1', ccv: 'CCV-2026-00015' },
+    [
+      {
+        id: 'ccv15',
+        orgId: ORG_ID,
+        ccvNumber: 'CCV-2026-00015',
+        year: 2026,
+        sequence: 15,
+        ccvDate: '2026-12-26',
+        area: 'Kohat',
+        salesmanName: 'Ali',
+        status: 'Handed Over',
+        isLocked: true,
+        invoices: [
+          {
+            invoiceKey: 'avail:av1',
+            lockId: 'lock_avail_av1',
+            source: 'availability',
+            invoiceId: 'av1',
+            invoiceNo: 'AVAIL-1',
+            invoiceDate: '2026-12-26',
+            custCode: 'C1',
+            custName: 'Test Pharmacy',
+            area: 'Kohat',
+            salesmanName: 'Ali',
+            amount: 1000,
+            items: [],
+          },
+        ],
+        invoiceCount: 1,
+        totalAmount: 1000,
+        totalUnits: 1,
+        totalBonus: 0,
+        auditTrail: [],
+        createdBy: 'u1',
+        createdByName: 'Admin',
+      },
+    ],
+    []
+  );
+  assert.equal(availMeta.isClosed, true);
+  assert.equal(checkBillSummaryDeleteProtection(availMeta, 'AVAIL-1').allowed, false);
+});
+
 
 

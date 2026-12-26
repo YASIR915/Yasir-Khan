@@ -137,6 +137,7 @@ export type OfflineOutboxAction =
         netCostRate: number;
         supplier?: string;
         notes?: string;
+        isNarcotic?: boolean;
         baseUpdatedAt?: string;
       };
     }
@@ -282,6 +283,8 @@ export type OfflineOutboxAction =
         licenseExpiry?: string;
         form9No?: string;
         form9Expiry?: string;
+        narcoticsLicenseNo?: string;
+        narcoticsLicenseExpiry?: string;
         creditLimit: number;
         balance: number;
         status: 'active' | 'inactive';
@@ -547,6 +550,7 @@ export type OfflineOutboxAction =
         warehouseLocation?: string;
         batchNo?: string;
         expiryDate?: string;
+        isNarcotic?: boolean;
         status: 'active' | 'discontinued';
       };
     }
@@ -1147,6 +1151,7 @@ export function applyOutboxOverlayToDataset(
         netCostRate: p.netCostRate,
         supplier: p.supplier,
         notes: p.notes,
+        isNarcotic: p.isNarcotic,
         updatedBy: actorUid,
       });
       patched = { ...patched, itemRates: filtered };
@@ -1328,6 +1333,8 @@ export function applyOutboxOverlayToDataset(
         licenseExpiry: p.licenseExpiry,
         form9No: p.form9No,
         form9Expiry: p.form9Expiry,
+        narcoticsLicenseNo: p.narcoticsLicenseNo,
+        narcoticsLicenseExpiry: p.narcoticsLicenseExpiry,
         creditLimit: p.creditLimit,
         balance: p.balance,
         status: p.status,
@@ -1730,6 +1737,7 @@ export function applyOutboxOverlayToDataset(
         warehouseLocation: p.warehouseLocation,
         batchNo: p.batchNo,
         expiryDate: p.expiryDate,
+        isNarcotic: p.isNarcotic,
         status: p.status,
         createdBy: actorUid,
       };

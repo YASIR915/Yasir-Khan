@@ -14,7 +14,9 @@ import {
   ActorContext,
   reassignItemSalesAndStockCompany,
   saveItemNetRate,
+  saveProduct,
 } from '../../lib/erpService';
+import { isItemNarcotic } from '../../lib/narcoticsEngine';
 import {
   buildItemGroupLookup,
   cleanGroupName,
@@ -54,6 +56,7 @@ interface ItemRow {
   marginPct: number;
   closingStock: number;
   supplier: string;
+  isNarcotic: boolean;
 }
 
 export function ItemListView({
@@ -76,6 +79,7 @@ export function ItemListView({
 
   const [companyFilter, setCompanyFilter] = useState('ALL');
   const [groupFilter, setGroupFilter] = useState('ALL');
+  const [narcoticsFilter, setNarcoticsFilter] = useState<'ALL' | 'YES' | 'NO'>('ALL');
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [savingCode, setSavingCode] = useState<string | null>(null);
@@ -90,7 +94,17 @@ export function ItemListView({
   const [savingGroups, setSavingGroups] = useState(false);
 
   const [drafts, setDrafts] = useState<
-    Record<string, { company: string; itemGroup: string; mrp: string; tpRate: string; netCostRate: string }>
+    Record<
+      string,
+      {
+        company: string;
+        itemGroup: string;
+        mrp: string;
+        tpRate: string;
+        netCostRate: string;
+        isNarcotic: boolean;
+      }
+    >
   >({});
 
   // Add New Item inline form
@@ -102,6 +116,7 @@ export function ItemListView({
   const [newMrp, setNewMrp] = useState('');
   const [newTp, setNewTp] = useState('');
   const [newCost, setNewCost] = useState('');
+  const [newIsNarcotic, setNewIsNarcotic] = useState(false);
   const [creatingItem, setCreatingItem] = useState(false);
 
   useUnsavedWorkGuard(
@@ -267,6 +282,13 @@ export function ItemListView({
             (mappedFromSettings && mappedFromSettings.company === company ? mappedFromSettings.itemGroup : '')
         );
 
+        const matchedProd = products.find((p) => p.sku.trim().toUpperCase() === item.prodCode.trim().toUpperCase());
+        const isNarcotic = isItemNarcotic({
+          product: matchedProd,
+          itemRates,
+          prodCode: item.prodCode,
+        });
+
         return {
           prodCode: item.prodCode,
           prodName: item.prodName,
@@ -279,6 +301,7 @@ export function ItemListView({
           marginPct,
           closingStock: item.stockUnits + item.stockBonus,
           supplier: saved?.supplier || item.supplier || '',
+          isNarcotic,
         };
       })
       .filter((row) => {
@@ -292,11 +315,15 @@ export function ItemListView({
             if (row.itemGroup !== dec.groupName) return false;
           }
         }
+        if (narcoticsFilter === 'YES' && !row.isNarcotic) return false;
+        if (narcoticsFilter === 'NO' && row.isNarcotic) return false;
         if (!q) return true;
-        return `${row.prodCode} ${row.prodName} ${row.company} ${row.itemGroup}`.toLowerCase().includes(q);
+        return `${row.prodCode} ${row.prodName} ${row.company} ${row.itemGroup} ${row.isNarcotic ? 'narcotic narcotics' : ''}`
+          .toLowerCase()
+          .includes(q);
       })
       .sort((a, b) => a.prodName.localeCompare(b.prodName));
-  }, [itemRates, products, stockBatches, sales, groupLookup, companyFilter, groupFilter, search]);
+  }, [itemRates, products, stockBatches, sales, groupLookup, companyFilter, groupFilter, narcoticsFilter, search]);
 
   const summary = useMemo(() => {
     const totalItems = itemRows.length;
@@ -454,6 +481,7 @@ export function ItemListView({
     const nextMrp = Number(draft?.mrp ?? row.mrp);
     const nextTp = Number(draft?.tpRate ?? row.tpRate);
     const nextCost = Number(draft?.netCostRate ?? row.netCostRate);
+    const nextNarcotic = draft?.isNarcotic ?? row.isNarcotic;
 
     if (!Number.isFinite(nextTp) || nextTp < 0 || !Number.isFinite(nextCost) || nextCost < 0) {
       setFeedback({ kind: 'error', text: 'Enter valid non-negative TP and Cost values.' });
@@ -471,7 +499,32 @@ export function ItemListView({
         tpRate: nextTp,
         netCostRate: nextCost,
         supplier: row.supplier,
+        isNarcotic: nextNarcotic,
       });
+
+      const matchingProd = products.find(
+        (p) => p.sku.trim().toUpperCase() === row.prodCode.trim().toUpperCase()
+      );
+      if (matchingProd && Boolean(matchingProd.isNarcotic) !== nextNarcotic) {
+        await saveProduct(actor, {
+          id: matchingProd.id,
+          sku: matchingProd.sku,
+          name: matchingProd.name,
+          category: matchingProd.category,
+          unit: matchingProd.unit,
+          costPrice: matchingProd.costPrice,
+          unitPrice: matchingProd.unitPrice,
+          mrp: matchingProd.mrp,
+          distributionPct: matchingProd.distributionPct,
+          stockQty: matchingProd.stockQty,
+          reorderLevel: matchingProd.reorderLevel,
+          warehouseLocation: matchingProd.warehouseLocation,
+          batchNo: matchingProd.batchNo,
+          expiryDate: matchingProd.expiryDate,
+          isNarcotic: nextNarcotic,
+          status: matchingProd.status,
+        });
+      }
 
       await syncGroupMappingsForItems([{ prodCode: row.prodCode, company: nextComp, itemGroup: nextGroup }]);
 
@@ -492,7 +545,7 @@ export function ItemListView({
       const livePct = calcMarginPct(nextTp, nextCost);
       setFeedback({
         kind: 'success',
-        text: `Saved ${row.prodName} (${row.prodCode}) -> ${nextComp}${nextGroup ? ` / ${nextGroup}` : ''} · TP ${formatMoney(nextTp, 'PKR')} · Margin ${livePct.toFixed(2)}%${movedNote}`,
+        text: `Saved ${row.prodName} (${row.prodCode}) -> ${nextComp}${nextGroup ? ` / ${nextGroup}` : ''} · TP ${formatMoney(nextTp, 'PKR')} · Narcotics: ${nextNarcotic ? 'YES' : 'NO'} · Margin ${livePct.toFixed(2)}%${movedNote}`,
       });
       await onReload();
     } catch (err) {
@@ -527,6 +580,7 @@ export function ItemListView({
         const nextMrp = Number(draft.mrp ?? row.mrp);
         const nextTp = Number(draft.tpRate ?? row.tpRate);
         const nextCost = Number(draft.netCostRate ?? row.netCostRate);
+        const nextNarcotic = draft.isNarcotic ?? row.isNarcotic;
         if (!Number.isFinite(nextTp) || nextTp < 0 || !Number.isFinite(nextCost) || nextCost < 0) {
           continue;
         }
@@ -539,7 +593,31 @@ export function ItemListView({
           tpRate: nextTp,
           netCostRate: nextCost,
           supplier: row.supplier,
+          isNarcotic: nextNarcotic,
         });
+        const matchingProd = products.find(
+          (p) => p.sku.trim().toUpperCase() === row.prodCode.trim().toUpperCase()
+        );
+        if (matchingProd && Boolean(matchingProd.isNarcotic) !== nextNarcotic) {
+          await saveProduct(actor, {
+            id: matchingProd.id,
+            sku: matchingProd.sku,
+            name: matchingProd.name,
+            category: matchingProd.category,
+            unit: matchingProd.unit,
+            costPrice: matchingProd.costPrice,
+            unitPrice: matchingProd.unitPrice,
+            mrp: matchingProd.mrp,
+            distributionPct: matchingProd.distributionPct,
+            stockQty: matchingProd.stockQty,
+            reorderLevel: matchingProd.reorderLevel,
+            warehouseLocation: matchingProd.warehouseLocation,
+            batchNo: matchingProd.batchNo,
+            expiryDate: matchingProd.expiryDate,
+            isNarcotic: nextNarcotic,
+            status: matchingProd.status,
+          });
+        }
         mappingUpdates.push({ prodCode: row.prodCode, company: nextComp, itemGroup: nextGroup });
         savedCount += 1;
         if (migrateExistingRows && navigator.onLine && (nextComp !== row.company || !row.isCompanyFixed)) {
@@ -595,14 +673,36 @@ export function ItemListView({
         mrp: mrpVal,
         tpRate: tpVal,
         netCostRate: costVal,
+        isNarcotic: newIsNarcotic,
       });
+      const matchingProd = products.find((p) => p.sku.trim().toUpperCase() === code);
+      if (matchingProd && Boolean(matchingProd.isNarcotic) !== newIsNarcotic) {
+        await saveProduct(actor, {
+          id: matchingProd.id,
+          sku: matchingProd.sku,
+          name: matchingProd.name,
+          category: matchingProd.category,
+          unit: matchingProd.unit,
+          costPrice: matchingProd.costPrice,
+          unitPrice: matchingProd.unitPrice,
+          mrp: matchingProd.mrp,
+          distributionPct: matchingProd.distributionPct,
+          stockQty: matchingProd.stockQty,
+          reorderLevel: matchingProd.reorderLevel,
+          warehouseLocation: matchingProd.warehouseLocation,
+          batchNo: matchingProd.batchNo,
+          expiryDate: matchingProd.expiryDate,
+          isNarcotic: newIsNarcotic,
+          status: matchingProd.status,
+        });
+      }
       await syncGroupMappingsForItems([{ prodCode: code, company: comp, itemGroup: grp }]);
       if (migrateExistingRows && navigator.onLine) {
         await reassignItemSalesAndStockCompany(actor, code, name, comp);
       }
       setFeedback({
         kind: 'success',
-        text: `Fixed ${name} (${code}) under ${comp}${grp ? ` / ${grp}` : ''} — TP ${formatMoney(tpVal, 'PKR')}, Cost ${formatMoney(costVal, 'PKR')}, Margin ${calcMarginPct(tpVal, costVal).toFixed(2)}%.`,
+        text: `Fixed ${name} (${code}) under ${comp}${grp ? ` / ${grp}` : ''} — TP ${formatMoney(tpVal, 'PKR')}, Cost ${formatMoney(costVal, 'PKR')}, Narcotics: ${newIsNarcotic ? 'YES' : 'NO'}, Margin ${calcMarginPct(tpVal, costVal).toFixed(2)}%.`,
       });
       setNewCode('');
       setNewName('');
@@ -610,6 +710,7 @@ export function ItemListView({
       setNewMrp('');
       setNewTp('');
       setNewCost('');
+      setNewIsNarcotic(false);
       setShowAddForm(false);
       await onReload();
     } catch (err) {
@@ -623,12 +724,13 @@ export function ItemListView({
   };
 
   const handleExport = (kind: 'excel' | 'pdf' | 'whatsapp') => {
-    const headers = ['Item Code', 'Item Name', 'Company', 'Item Group', 'MRP', 'TP', 'Cost', '%', 'Closing Stock'];
+    const headers = ['Item Code', 'Item Name', 'Company', 'Item Group', 'Narcotics', 'MRP', 'TP', 'Cost', '%', 'Closing Stock'];
     const rows = itemRows.map((r) => [
       r.prodCode,
       r.prodName,
       r.company,
       r.itemGroup || 'Unassigned',
+      r.isNarcotic ? 'Yes' : 'No',
       r.mrp.toFixed(2),
       r.tpRate.toFixed(2),
       r.netCostRate.toFixed(2),
@@ -636,7 +738,7 @@ export function ItemListView({
       r.closingStock,
     ]);
     const file = `item_list_rates_${new Date().toISOString().slice(0, 10)}`;
-    const subtitle = `Company: ${companyFilter} · Group: ${groupFilter} · Items: ${itemRows.length}`;
+    const subtitle = `Company: ${companyFilter} · Group: ${groupFilter} · Narcotics: ${narcoticsFilter} · Items: ${itemRows.length}`;
     if (kind === 'excel') {
       exportReportToExcel(file, 'Item List', headers, rows);
     } else if (kind === 'pdf') {
@@ -728,6 +830,17 @@ export function ItemListView({
                   </option>
                 );
               })}
+            </select>
+
+            <select
+              value={narcoticsFilter}
+              onChange={(e) => setNarcoticsFilter(e.target.value as 'ALL' | 'YES' | 'NO')}
+              aria-label="Filter narcotics"
+              className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-800"
+            >
+              <option value="ALL">All Items (Narcotics)</option>
+              <option value="YES">Narcotics Only (Yes)</option>
+              <option value="NO">Non-Narcotics (No)</option>
             </select>
 
             {canEdit && (
@@ -1011,6 +1124,23 @@ export function ItemListView({
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Narcotics Item</label>
+              <select
+                value={newIsNarcotic ? 'yes' : 'no'}
+                onChange={(e) => setNewIsNarcotic(e.target.value === 'yes')}
+                aria-label="Narcotics item"
+                className={`w-full px-3 py-2 text-xs font-semibold border rounded-lg ${
+                  newIsNarcotic
+                    ? 'bg-rose-50 border-rose-400 text-rose-800'
+                    : 'bg-white border-slate-300 text-slate-800'
+                }`}
+              >
+                <option value="no">No (Regular Item)</option>
+                <option value="yes">Yes (Narcotics — Valid License Only)</option>
+              </select>
+            </div>
+
             <div className="flex items-end">
               <button
                 type="submit"
@@ -1140,6 +1270,7 @@ export function ItemListView({
                   <th className="py-3 px-3 font-semibold">Item Name</th>
                   <th className="py-3 px-3 font-semibold">Fixed Comp</th>
                   <th className="py-3 px-3 font-semibold">Item Group</th>
+                  <th className="py-3 px-3 font-semibold">Narcotics</th>
                   <th className="py-3 px-3 font-semibold text-right">MRP</th>
                   <th className="py-3 px-3 font-semibold text-right">TP</th>
                   <th className="py-3 px-3 font-semibold text-right">Cost</th>
@@ -1153,6 +1284,7 @@ export function ItemListView({
                   const d = drafts[row.prodCode];
                   const compVal = (d?.company ?? row.company).toUpperCase();
                   const groupVal = cleanGroupName(d?.itemGroup ?? row.itemGroup);
+                  const narcoticVal = d?.isNarcotic ?? row.isNarcotic;
                   const mrpStr = d?.mrp ?? (row.mrp > 0 ? String(row.mrp) : '');
                   const tpStr = d?.tpRate ?? (row.tpRate > 0 ? String(row.tpRate) : '');
                   const costStr = d?.netCostRate ?? (row.netCostRate > 0 ? String(row.netCostRate) : '');
@@ -1192,6 +1324,7 @@ export function ItemListView({
                                     netCostRate:
                                       prev[row.prodCode]?.netCostRate ??
                                       (row.netCostRate > 0 ? String(row.netCostRate) : ''),
+                                    isNarcotic: prev[row.prodCode]?.isNarcotic ?? row.isNarcotic,
                                   },
                                 }));
                               }}
@@ -1236,6 +1369,7 @@ export function ItemListView({
                                   netCostRate:
                                     prev[row.prodCode]?.netCostRate ??
                                     (row.netCostRate > 0 ? String(row.netCostRate) : ''),
+                                  isNarcotic: prev[row.prodCode]?.isNarcotic ?? row.isNarcotic,
                                 },
                               }))
                             }
@@ -1256,6 +1390,45 @@ export function ItemListView({
                         ) : (
                           <span className="font-mono text-xs text-slate-700">
                             {row.itemGroup || 'Unassigned'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {canEdit ? (
+                          <select
+                            value={narcoticVal ? 'yes' : 'no'}
+                            onChange={(e) =>
+                              setDrafts((prev) => ({
+                                ...prev,
+                                [row.prodCode]: {
+                                  company: prev[row.prodCode]?.company ?? row.company,
+                                  itemGroup: prev[row.prodCode]?.itemGroup ?? row.itemGroup,
+                                  mrp: prev[row.prodCode]?.mrp ?? (row.mrp > 0 ? String(row.mrp) : ''),
+                                  tpRate: prev[row.prodCode]?.tpRate ?? (row.tpRate > 0 ? String(row.tpRate) : ''),
+                                  netCostRate:
+                                    prev[row.prodCode]?.netCostRate ??
+                                    (row.netCostRate > 0 ? String(row.netCostRate) : ''),
+                                  isNarcotic: e.target.value === 'yes',
+                                },
+                              }))
+                            }
+                            aria-label={`Narcotics for ${row.prodName}`}
+                            className={`w-20 px-2 py-1 text-xs font-semibold border rounded-md ${
+                              narcoticVal
+                                ? 'bg-rose-50 border-rose-400 text-rose-800'
+                                : 'bg-white border-slate-300 text-slate-700'
+                            }`}
+                          >
+                            <option value="no">No</option>
+                            <option value="yes">Yes</option>
+                          </select>
+                        ) : (
+                          <span
+                            className={`text-xs font-semibold ${
+                              row.isNarcotic ? 'text-rose-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {row.isNarcotic ? 'Yes' : 'No'}
                           </span>
                         )}
                       </td>
@@ -1283,6 +1456,7 @@ export function ItemListView({
                                   netCostRate:
                                     prev[row.prodCode]?.netCostRate ??
                                     (row.netCostRate > 0 ? String(row.netCostRate) : ''),
+                                  isNarcotic: prev[row.prodCode]?.isNarcotic ?? row.isNarcotic,
                                 },
                               }));
                             }}
@@ -1320,6 +1494,7 @@ export function ItemListView({
                                   netCostRate:
                                     prev[row.prodCode]?.netCostRate ??
                                     (row.netCostRate > 0 ? String(row.netCostRate) : ''),
+                                  isNarcotic: prev[row.prodCode]?.isNarcotic ?? row.isNarcotic,
                                 },
                               }));
                             }}
@@ -1349,6 +1524,7 @@ export function ItemListView({
                                   mrp: prev[row.prodCode]?.mrp ?? (row.mrp > 0 ? String(row.mrp) : ''),
                                   tpRate: prev[row.prodCode]?.tpRate ?? (row.tpRate > 0 ? String(row.tpRate) : ''),
                                   netCostRate: e.target.value,
+                                  isNarcotic: prev[row.prodCode]?.isNarcotic ?? row.isNarcotic,
                                 },
                               }))
                             }

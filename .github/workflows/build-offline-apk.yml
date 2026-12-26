@@ -5,8 +5,7 @@ on:
     inputs:
       api_base_url:
         description: 'Published public ERP server HTTPS URL for /api/* sync (do NOT use ais-pre/ais-dev preview URLs, which return 403 to APKs)'
-        required: false
-        default: ''
+        required: true
       google_maps_api_key:
         description: 'Optional VITE_GOOGLE_MAPS_API_KEY'
         required: false
@@ -19,6 +18,29 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate Published ERP URL
+        env:
+          API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+        run: |
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::error::api_base_url is required. Paste your Published public .run.app HTTPS URL."
+            exit 1
+          fi
+          case "$API_BASE_URL" in
+            https://*) ;;
+            *)
+              echo "::error::api_base_url must start with https:// (got: $API_BASE_URL)"
+              exit 1
+              ;;
+          esac
+          case "$API_BASE_URL" in
+            *ais-dev-*|*ais-pre-*)
+              echo "::error::Do NOT use ais-dev or ais-pre preview URLs — APKs get HTTP 403. Use the Published public .run.app URL."
+              exit 1
+              ;;
+          esac
+          echo "Using Published ERP URL: $API_BASE_URL"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4

@@ -128,7 +128,7 @@ service cloud.firestore {
 
     function isValidCustomer(data) {
       return data.keys().hasAll(['orgId', 'name', 'company', 'email', 'creditLimit', 'balance', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'custCode', 'name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'custCode', 'name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'narcoticsLicenseNo', 'narcoticsLicenseExpiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && isOptStr(data, 'custCode', 40)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -142,6 +142,8 @@ service cloud.firestore {
         && isOptStr(data, 'licenseExpiry', 20)
         && isOptStr(data, 'form9No', 60)
         && isOptStr(data, 'form9Expiry', 20)
+        && isOptStr(data, 'narcoticsLicenseNo', 60)
+        && isOptStr(data, 'narcoticsLicenseExpiry', 20)
         && data.creditLimit is number && data.creditLimit >= 0
         && data.balance is number && data.balance >= 0
         && data.status in ['active', 'inactive']
@@ -179,7 +181,7 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['orgId', 'sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'stockQty', 'reorderLevel', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'distributionPct', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'sku', 'name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'distributionPct', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'isNarcotic', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 && data.sku.matches('^[A-Z0-9\\-_]+$')
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
@@ -187,13 +189,14 @@ service cloud.firestore {
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
         && data.costPrice is number && data.costPrice >= 0
         && data.unitPrice is number && data.unitPrice >= 0
-        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
+        && isOptNonNeg(data, 'mrp')
         && isOptPct(data, 'distributionPct')
         && data.stockQty is number && data.stockQty >= 0
         && data.reorderLevel is number && data.reorderLevel >= 0
-        && (!('warehouseLocation' in data) || (data.warehouseLocation is string && data.warehouseLocation.size() <= 60))
-        && (!('batchNo' in data) || (data.batchNo is string && data.batchNo.size() <= 40))
-        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
+        && isOptStr(data, 'warehouseLocation', 60)
+        && isOptStr(data, 'batchNo', 40)
+        && isOptStr(data, 'expiryDate', 20)
+        && (!('isNarcotic' in data) || data.isNarcotic is bool)
         && data.status in ['active', 'discontinued']
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -510,17 +513,18 @@ service cloud.firestore {
 
     function isValidItemNetRate(data) {
       return data.keys().hasAll(['orgId', 'prodCode', 'prodName', 'netCostRate', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['orgId', 'company', 'itemGroup', 'prodCode', 'prodName', 'mrp', 'tpRate', 'netCostRate', 'supplier', 'notes', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'company', 'itemGroup', 'prodCode', 'prodName', 'mrp', 'tpRate', 'netCostRate', 'supplier', 'notes', 'isNarcotic', 'updatedBy', 'updatedAt'])
         && isOrgData(data)
-        && (!('company' in data) || (data.company is string && data.company.size() <= 60))
-        && (!('itemGroup' in data) || (data.itemGroup is string && data.itemGroup.size() <= 80))
+        && isOptStr(data, 'company', 60)
+        && isOptStr(data, 'itemGroup', 80)
         && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
         && data.prodName is string && data.prodName.size() >= 1 && data.prodName.size() <= 140
-        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
-        && (!('tpRate' in data) || (data.tpRate is number && data.tpRate >= 0))
+        && isOptNonNeg(data, 'mrp')
+        && isOptNonNeg(data, 'tpRate')
         && data.netCostRate is number && data.netCostRate >= 0
-        && (!('supplier' in data) || (data.supplier is string && data.supplier.size() <= 120))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && isOptStr(data, 'supplier', 120)
+        && isOptStr(data, 'notes', 240)
+        && (!('isNarcotic' in data) || data.isNarcotic is bool)
         && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
@@ -650,14 +654,12 @@ service cloud.firestore {
 
     function isValidSalesOfferKeys(data) {
       return data.keys().hasAll(['orgId', 'offerNumber', 'title', 'offerType', 'status', 'company', 'validFrom', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'usedCount', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
-        && data.keys()
-          .removeAll(['orgId', 'offerNumber', 'title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty'])
-          .removeAll(['discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
-          .size() == 0;
+        && data.keys().hasOnly(['orgId', 'offerNumber', 'title', 'offerType', 'offerScope', 'status', 'company', 'customerId', 'customerCode', 'customerName', 'customerIds', 'customerNames', 'productId', 'productCode', 'productName', 'productIds', 'productCodes', 'productNames', 'targetExpiries', 'targetBatches', 'companyMailRef', 'validFrom', 'validTo', 'minQty', 'bonusQty', 'discountPct', 'flatDiscountAmount', 'specialRate', 'maxQtyPerDay', 'maxQtyPerMonth', 'maxQtyTotal', 'usedQtyTotal', 'usedQtyMonthKey', 'usedQtyThisMonth', 'usedQtyDayKey', 'usedQtyToday', 'maxUsageCount', 'usedCount', 'salesmanName', 'remarks', 'approvedBy', 'approvedByName', 'decisionDate', 'decisionNote', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']);
     }
 
-    function isValidSalesOfferCore(data) {
-      return isOrgData(data)
+    function isValidSalesOffer(data) {
+      return isValidSalesOfferKeys(data)
+        && isOrgData(data)
         && data.offerNumber is string && data.offerNumber.size() >= 7 && data.offerNumber.size() <= 32 && data.offerNumber.matches('^OFR-[0-9]{4}-[0-9]{4,}$')
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.offerType in ['trade_offer', 'discount_approval', 'bonus_approval', 'special_rate']
@@ -665,11 +667,8 @@ service cloud.firestore {
         && data.status in ['pending', 'approved', 'rejected', 'expired']
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
         && data.validFrom is string && data.validFrom.size() >= 4 && data.validFrom.size() <= 20
-        && isOptStr(data, 'validTo', 20);
-    }
-
-    function isValidSalesOfferTargets(data) {
-      return isOptStr(data, 'customerId', 128)
+        && isOptStr(data, 'validTo', 20)
+        && isOptStr(data, 'customerId', 128)
         && isOptStr(data, 'customerCode', 40)
         && isOptStr(data, 'customerName', 140)
         && (!('customerIds' in data) || isStringList(data.customerIds, 150))
@@ -682,11 +681,8 @@ service cloud.firestore {
         && (!('productNames' in data) || isStringList(data.productNames, 150))
         && (!('targetExpiries' in data) || isStringList(data.targetExpiries, 30))
         && (!('targetBatches' in data) || isStringList(data.targetBatches, 40))
-        && isOptStr(data, 'companyMailRef', 120);
-    }
-
-    function isValidSalesOfferTerms(data) {
-      return data.minQty is number && data.minQty >= 1
+        && isOptStr(data, 'companyMailRef', 120)
+        && data.minQty is number && data.minQty >= 1
         && data.bonusQty is number && data.bonusQty >= 0
         && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
         && data.flatDiscountAmount is number && data.flatDiscountAmount >= 0
@@ -700,11 +696,8 @@ service cloud.firestore {
         && isOptStr(data, 'usedQtyDayKey', 20)
         && isOptNonNeg(data, 'usedQtyToday')
         && isOptNonNeg(data, 'maxUsageCount')
-        && data.usedCount is number && data.usedCount >= 0;
-    }
-
-    function isValidSalesOfferAudit(data) {
-      return isOptStr(data, 'salesmanName', 120)
+        && data.usedCount is number && data.usedCount >= 0
+        && isOptStr(data, 'salesmanName', 120)
         && isOptStr(data, 'remarks', 400)
         && isOptStr(data, 'approvedBy', 128)
         && isOptStr(data, 'approvedByName', 100)
@@ -714,14 +707,6 @@ service cloud.firestore {
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
-    }
-
-    function isValidSalesOffer(data) {
-      return isValidSalesOfferKeys(data)
-        && isValidSalesOfferCore(data)
-        && isValidSalesOfferTargets(data)
-        && isValidSalesOfferTerms(data)
-        && isValidSalesOfferAudit(data);
     }
 
     function isValidCashBookEntry(data) {
@@ -1513,7 +1498,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'ntn', 'custType', 'licenseNo', 'licenseExpiry', 'form9No', 'form9Expiry', 'narcoticsLicenseNo', 'narcoticsLicenseExpiry', 'creditLimit', 'balance', 'status', 'accountOn', 'settlementPartyId', 'settlementPartyCode', 'settlementPartyName', 'cashOnly', 'cashOnlyReason', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(customerId);
     }
 
@@ -1556,7 +1541,7 @@ service cloud.firestore {
         && (
           (
             isManagerOrAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'distributionPct', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'costPrice', 'unitPrice', 'mrp', 'distributionPct', 'stockQty', 'reorderLevel', 'warehouseLocation', 'batchNo', 'expiryDate', 'isNarcotic', 'status', 'updatedAt'])
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
@@ -1861,7 +1846,7 @@ service cloud.firestore {
         && incoming().prodCode == existing().prodCode
         && (isAdmin() || incoming().updatedBy == request.auth.uid)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['company', 'itemGroup', 'prodName', 'mrp', 'tpRate', 'netCostRate', 'supplier', 'notes', 'updatedBy', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['company', 'itemGroup', 'prodName', 'mrp', 'tpRate', 'netCostRate', 'supplier', 'notes', 'isNarcotic', 'updatedBy', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(prodCode);
     }
 
@@ -1999,14 +1984,14 @@ service cloud.firestore {
       allow list: if isActiveStaff() && resource.data.orgId == 'atlas-hq';
       allow create: if isActiveStaff()
         && isValidId(offerId)
-        && isValidSalesOffer(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
           incoming().status == 'pending' ||
           (incoming().status == 'approved' && isManagerOrAdmin())
-        );
+        )
+        && isValidSalesOffer(incoming());
       allow update: if isActiveStaff()
         && isValidId(offerId)
         && isOrgData(incoming())

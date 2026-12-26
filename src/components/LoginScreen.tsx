@@ -12,7 +12,11 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { fetchPublicBranding } from '../lib/serverAuthClient';
+import {
+  checkServerLink,
+  fetchPublicBranding,
+  ServerLinkCheckResult,
+} from '../lib/serverAuthClient';
 import {
   APP_BUILD_DATE,
   APP_BUILD_NUMBER,
@@ -47,6 +51,18 @@ export function LoginScreen() {
   const [selectedAdminEmail, setSelectedAdminEmail] = useState('');
   const [adminPin, setAdminPin] = useState('');
   const [showAdminPin, setShowAdminPin] = useState(false);
+  const [checkingLink, setCheckingLink] = useState(false);
+  const [linkResult, setLinkResult] = useState<ServerLinkCheckResult | null>(null);
+
+  const handleCheckServerLink = async () => {
+    setCheckingLink(true);
+    try {
+      const res = await checkServerLink();
+      setLinkResult(res);
+    } finally {
+      setCheckingLink(false);
+    }
+  };
 
   useEffect(() => {
     fetchPublicBranding().then((b) => {
@@ -426,9 +442,36 @@ export function LoginScreen() {
               )}
             </div>
 
-            <div className="mt-8 pt-5 border-t border-slate-200 space-y-2 text-xs text-slate-500">
+            <div className="mt-8 pt-5 border-t border-slate-200 space-y-2.5 text-xs text-slate-500">
               <div>· Sales Invoices blocked for non-admin accounts</div>
               <div>· Manager &amp; MR logins managed inside Team &amp; Access</div>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={handleCheckServerLink}
+                  disabled={checkingLink}
+                  className="text-xs font-semibold text-blue-700 hover:text-blue-800 underline disabled:opacity-60"
+                >
+                  {checkingLink ? 'Checking server link...' : 'Check Server Link (APK Test)'}
+                </button>
+                {linkResult && (
+                  <div
+                    className={`mt-2 px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
+                      linkResult.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}
+                  >
+                    <div className="font-semibold">
+                      {linkResult.ok ? 'Server Linked OK' : 'Server Link Issue'}
+                    </div>
+                    <div className="mt-0.5">{linkResult.message}</div>
+                    <div className="mt-1 font-mono text-[10px] opacity-80 break-all">
+                      Target: {linkResult.targetUrl}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </section>
         </div>

@@ -34,8 +34,6 @@ import {
   ListChecks,
   FileWarning,
   Warehouse,
-  Wifi,
-  WifiOff,
   RefreshCw,
   ArrowUpRight,
   Building2,
@@ -54,11 +52,11 @@ import {
   Sparkles,
   Award,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
-import { canAccessModule, ROLE_META } from '../lib/rbac';
+import { canAccessModule } from '../lib/rbac';
 import { useAuth } from '../context/AuthContext';
-import { APP_BUILD_NUMBER, APP_REVISION_LABEL, resolveBrandIdentity } from '../lib/version';
+import { resolveBrandIdentity } from '../lib/version';
 
 interface SidebarProps {
   activeModule: ModuleId;
@@ -85,80 +83,19 @@ interface SidebarProps {
   onSyncNow?: () => Promise<void> | void;
 }
 
-interface NavItem {
+interface MenuItemDef {
   id: ModuleId;
   label: string;
   icon: typeof LayoutDashboard;
-  group: 'Operations' | 'Governance';
+  subGroup?: string;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard, group: 'Operations' },
-  { id: 'distribution', label: 'Distribution & Reports', icon: BarChart3, group: 'Operations' },
-  { id: 'ssr', label: 'SSR Report (Sales & Stock)', icon: ClipboardList, group: 'Operations' },
-  { id: 'sales_drops', label: 'Sales Drop & Up Focus', icon: TrendingDown, group: 'Operations' },
-  { id: 'items', label: 'Item List (Code/TP/Cost/%)', icon: ListOrdered, group: 'Operations' },
-  { id: 'targets', label: 'Customer Targets', icon: Target, group: 'Operations' },
-  { id: 'mr_targets', label: 'MR & Rep Targets', icon: UserCheck, group: 'Operations' },
-  { id: 'investments', label: 'Investments & Doctors', icon: Stethoscope, group: 'Operations' },
-  { id: 'cashbook', label: 'Cash Book', icon: BookOpen, group: 'Operations' },
-  { id: 'payment_out', label: 'Payment Out', icon: ArrowUpRight, group: 'Operations' },
-  { id: 'banks', label: 'Banks & Ledgers', icon: Building2, group: 'Operations' },
-  { id: 'party_ledger', label: 'Party Balance Ledger', icon: Landmark, group: 'Operations' },
-  { id: 'cash_receipt', label: 'Cash Receipt Single', icon: Receipt, group: 'Operations' },
-  { id: 'invoice_receipt', label: 'Invoice Cash Receipt', icon: Receipt, group: 'Operations' },
-  { id: 'cash_summary_multi', label: 'CASH SUMMARY MULTIPLE', icon: Layers, group: 'Operations' },
-  { id: 'recovery_reports', label: 'Recovery & Balance Reports', icon: BarChart3, group: 'Operations' },
-  { id: 'salary_slips', label: 'MR Salary Slip', icon: FileCheck2, group: 'Operations' },
-  { id: 'profit', label: 'Profit & Loss (Bonus Net)', icon: Calculator, group: 'Operations' },
-  { id: 'sales', label: 'Sales & Invoices', icon: FileSpreadsheet, group: 'Operations' },
-  { id: 'tax_register', label: 'Tax Register (WHT)', icon: Landmark, group: 'Operations' },
-  { id: 'booker', label: 'My Targets & CP Hazri', icon: Smartphone, group: 'Operations' },
-  { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3, group: 'Operations' },
-  { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin, group: 'Operations' },
-  { id: 'inventory', label: 'Inventory', icon: Package, group: 'Operations' },
-  { id: 'procurement', label: 'Purchases & GRN', icon: Truck, group: 'Operations' },
-  { id: 'claims', label: 'Customer Claims', icon: FileCheck2, group: 'Operations' },
-  { id: 'claim_settlements', label: 'Claim Settlement / Stock', icon: PackageCheck, group: 'Operations' },
-  { id: 'sales_offers', label: 'Offers & Approvals', icon: BadgePercent, group: 'Operations' },
-  { id: 'expiry_offers', label: 'Expiry / Batch Offers', icon: CalendarClock, group: 'Operations' },
-  { id: 'short_expiry', label: 'Expired / Short Expiry', icon: AlertTriangle, group: 'Operations' },
-  { id: 'license_alerts', label: 'Drug License & Form-9', icon: FileBadge2, group: 'Operations' },
-  { id: 'reorder_planner', label: 'Auto Reorder Suggestions', icon: ShoppingCart, group: 'Operations' },
-  { id: 'returns_hub', label: 'Sales & Company Returns', icon: RotateCcw, group: 'Operations' },
-  { id: 'damage_stock', label: 'Damage Stock & Transfer Out', icon: PackageX, group: 'Operations' },
-  { id: 'pdc_tracker', label: 'PDC / Cheque Tracker', icon: Landmark, group: 'Operations' },
-  { id: 'aging_profit', label: 'Aging & Route Profit', icon: Clock, group: 'Operations' },
-  { id: 'finance', label: 'Finance & Expenses', icon: Wallet, group: 'Operations' },
-  { id: 'pdc_register', label: 'PDC Cheques Register', icon: CreditCard, group: 'Operations' },
-  { id: 'deep_accounting', label: 'Deep Accounting & Budgets', icon: BookOpen, group: 'Operations' },
-  { id: 'hr_payroll_suite', label: 'HR, Loans & Commissions', icon: Award, group: 'Operations' },
-  { id: 'fleet_compliance', label: 'Fleet, Certs & Narcotics', icon: Fuel, group: 'Operations' },
-  { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', icon: PhoneCall, group: 'Operations' },
-  { id: 'smart_analytics', label: 'Analytics & Report Builder', icon: Sparkles, group: 'Operations' },
-  { id: 'team', label: 'Team & Access', icon: Users, group: 'Governance' },
-  { id: 'compliance_log', label: 'Cold-Chain & Narcotics', icon: ThermometerSnowflake, group: 'Governance' },
-  { id: 'batch_recall', label: 'Batch Recall & Quarantine', icon: Ban, group: 'Governance' },
-  { id: 'audit', label: 'Audit Trail', icon: ShieldAlert, group: 'Governance' },
-  { id: 'backup', label: 'Auto-Backup (30m)', icon: Database, group: 'Governance' },
-  { id: 'settings', label: 'Org Settings', icon: Settings, group: 'Governance' },
-];
-
-const CCV_MODULE_SET = new Set<ModuleId>([
-  'ccv_new',
-  'ccv_list',
-  'ccv_pending',
-  'ccv_handed_over',
-  'ccv_reports',
-  'ccv_unassigned',
-  'ccv_warehouse',
-]);
-
-const SALESMAN_MODULE_SET = new Set<ModuleId>([
-  'salesman_new',
-  'salesman_list',
-  'salesman_reports',
-]);
+interface MenuCategoryDef {
+  id: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  items: MenuItemDef[];
+}
 
 export function Sidebar({
   activeModule,
@@ -179,302 +116,250 @@ export function Sidebar({
   activeRecallCount = 0,
   damageHoldCount = 0,
   isOnline = true,
-  pendingOutboxCount = 0,
   syncingOutbox = false,
-  lastSyncedAt = null,
   onSyncNow,
 }: SidebarProps) {
   const { profile, effectiveRole, simulatedRole, setSimulatedRole, logout } = useAuth();
-  const [ccvOpen, setCcvOpen] = useState(true);
-  const [salesmanOpen, setSalesmanOpen] = useState(true);
-
-  useEffect(() => {
-    if (CCV_MODULE_SET.has(activeModule)) {
-      setCcvOpen(true);
-    }
-    if (SALESMAN_MODULE_SET.has(activeModule)) {
-      setSalesmanOpen(true);
-    }
-  }, [activeModule]);
-
-  const salesmanItems: Array<{ id: ModuleId; label: string; icon: typeof Users }> = [
-    { id: 'salesman_new', label: 'New Salesman', icon: UserCheck },
-    { id: 'salesman_list', label: 'Salesman List', icon: Users },
-    { id: 'salesman_reports', label: 'Salesman Reports', icon: BarChart3 },
-  ];
-
-  const ccvItems: Array<{ id: ModuleId; label: string; icon: typeof FilePlus2 }> = [
-    { id: 'ccv_new', label: `New ${ccvLabel}`, icon: FilePlus2 },
-    { id: 'ccv_list', label: `${ccvLabel} List`, icon: ListChecks },
-    { id: 'ccv_pending', label: 'Pending Handover', icon: Clock },
-    { id: 'ccv_handed_over', label: 'Handed Over', icon: PackageCheck },
-    { id: 'ccv_reports', label: `${ccvLabel} Reports`, icon: BarChart3 },
-    { id: 'ccv_unassigned', label: 'Unassigned Invoices', icon: FileWarning },
-    { id: 'ccv_warehouse', label: 'Warehouse Queue', icon: Warehouse },
-  ];
+  const [openCategoryId, setOpenCategoryId] = useState<string | null>(null);
+  const [mobileExpandedId, setMobileExpandedId] = useState<string>('accounts');
+  const navRef = useRef<HTMLDivElement>(null);
 
   const customModules = profile?.role !== 'admin' ? profile?.allowedModules : undefined;
-  const visibleItems = NAV_ITEMS.filter((item) => canAccessModule(effectiveRole, item.id, customModules));
-  const visibleSalesmanItems = salesmanItems.filter((item) => canAccessModule(effectiveRole, item.id, customModules));
-  const visibleCcvItems = ccvItems.filter((item) => canAccessModule(effectiveRole, item.id, customModules));
-  const opsItems = visibleItems.filter((i) => i.group === 'Operations');
-  const govItems = visibleItems.filter((i) => i.group === 'Governance');
   const brand = resolveBrandIdentity({ erpName, companyName });
 
-  const content = (
-    <div className="h-full flex flex-col bg-white border-r border-slate-200 w-[252px] select-none">
-      {/* Brand header */}
-      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0 bg-slate-900 text-white">
-        <div className="min-w-0">
-          <div className="font-display text-xs font-bold tracking-wide truncate">
-            {brand.softwareName}
-          </div>
-          <div className="text-[11px] text-slate-300 truncate mt-0.5">
-            {brand.companyName}
-          </div>
-          <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-            {APP_REVISION_LABEL} · Build #{APP_BUILD_NUMBER} · {ROLE_META[effectiveRole].label}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="Close navigation"
-          className="lg:hidden p-1.5 text-slate-300 hover:text-white rounded-md"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+  const categories: MenuCategoryDef[] = [
+    {
+      id: 'sales',
+      label: 'Sales & Dispatch',
+      icon: FileSpreadsheet,
+      items: [
+        { id: 'sales', label: 'Sales & Invoices', icon: FileSpreadsheet, subGroup: 'Sales & Claims' },
+        { id: 'sales_offers', label: 'Offers & Approvals', icon: BadgePercent, subGroup: 'Sales & Claims' },
+        { id: 'expiry_offers', label: 'Expiry / Batch Offers', icon: CalendarClock, subGroup: 'Sales & Claims' },
+        { id: 'claims', label: 'Customer Claims', icon: FileCheck2, subGroup: 'Sales & Claims' },
+        { id: 'claim_settlements', label: 'Claim Settlement / Stock', icon: PackageCheck, subGroup: 'Sales & Claims' },
+        { id: 'returns_hub', label: 'Sales & Company Returns', icon: RotateCcw, subGroup: 'Sales & Claims' },
+        { id: 'damage_stock', label: 'Damage Stock & Transfer Out', icon: PackageX, subGroup: 'Sales & Claims' },
+        { id: 'salesman_new', label: 'New Salesman', icon: UserCheck, subGroup: 'Salesman' },
+        { id: 'salesman_list', label: 'Salesman List', icon: Users, subGroup: 'Salesman' },
+        { id: 'salesman_reports', label: 'Salesman Reports', icon: BarChart3, subGroup: 'Salesman' },
+        { id: 'ccv_new', label: `New ${ccvLabel}`, icon: FilePlus2, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'ccv_list', label: `${ccvLabel} List`, icon: ListChecks, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'ccv_pending', label: 'Pending Handover', icon: Clock, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'ccv_handed_over', label: 'Handed Over', icon: PackageCheck, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'ccv_reports', label: `${ccvLabel} Reports`, icon: BarChart3, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'ccv_unassigned', label: 'Unassigned Invoices', icon: FileWarning, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'ccv_warehouse', label: 'Warehouse Queue', icon: Warehouse, subGroup: `${ccvLabel} & Dispatch` },
+      ],
+    },
+    {
+      id: 'accounts',
+      label: 'Accounts & Finance',
+      icon: Wallet,
+      items: [
+        { id: 'cashbook', label: 'Cash Book', icon: BookOpen, subGroup: 'Cash & Recovery' },
+        { id: 'payment_out', label: 'Payment Out', icon: ArrowUpRight, subGroup: 'Cash & Recovery' },
+        { id: 'cash_receipt', label: 'Cash Receipt Single', icon: Receipt, subGroup: 'Cash & Recovery' },
+        { id: 'invoice_receipt', label: 'Invoice Cash Receipt', icon: Receipt, subGroup: 'Cash & Recovery' },
+        { id: 'cash_summary_multi', label: 'CASH SUMMARY MULTIPLE', icon: Layers, subGroup: 'Cash & Recovery' },
+        { id: 'recovery_reports', label: 'Recovery & Balance Reports', icon: BarChart3, subGroup: 'Cash & Recovery' },
+        { id: 'banks', label: 'Banks & Ledgers', icon: Building2, subGroup: 'Ledgers & Banking' },
+        { id: 'party_ledger', label: 'Party Balance Ledger', icon: Landmark, subGroup: 'Ledgers & Banking' },
+        { id: 'pdc_tracker', label: 'PDC / Cheque Tracker', icon: Landmark, subGroup: 'Ledgers & Banking' },
+        { id: 'pdc_register', label: 'PDC Cheques Register', icon: CreditCard, subGroup: 'Ledgers & Banking' },
+        { id: 'finance', label: 'Finance & Expenses', icon: Wallet, subGroup: 'Accounting & Profit' },
+        { id: 'deep_accounting', label: 'Deep Accounting & Budgets', icon: BookOpen, subGroup: 'Accounting & Profit' },
+        { id: 'profit', label: 'Profit & Loss (Bonus Net)', icon: Calculator, subGroup: 'Accounting & Profit' },
+        { id: 'tax_register', label: 'Tax Register (WHT)', icon: Landmark, subGroup: 'Accounting & Profit' },
+        { id: 'investments', label: 'Investments & Doctors', icon: Stethoscope, subGroup: 'Accounting & Profit' },
+      ],
+    },
+    {
+      id: 'stock',
+      label: 'Stock & Purchase',
+      icon: Package,
+      items: [
+        { id: 'inventory', label: 'Inventory', icon: Package },
+        { id: 'procurement', label: 'Purchases & GRN', icon: Truck },
+        { id: 'items', label: 'Item List (Code/TP/Cost/%)', icon: ListOrdered },
+        { id: 'reorder_planner', label: 'Auto Reorder Suggestions', icon: ShoppingCart },
+        { id: 'short_expiry', label: 'Expired / Short Expiry', icon: AlertTriangle },
+        { id: 'license_alerts', label: 'Drug License & Form-9', icon: FileBadge2 },
+      ],
+    },
+    {
+      id: 'reports',
+      label: 'Reports & Analytics',
+      icon: BarChart3,
+      items: [
+        { id: 'distribution', label: 'Distribution & Reports', icon: BarChart3 },
+        { id: 'ssr', label: 'SSR Report (Sales & Stock)', icon: ClipboardList },
+        { id: 'sales_drops', label: 'Sales Drop & Up Focus', icon: TrendingDown },
+        { id: 'aging_profit', label: 'Aging & Route Profit', icon: Clock },
+        { id: 'smart_analytics', label: 'Analytics & Report Builder', icon: Sparkles },
+        { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', icon: PhoneCall },
+      ],
+    },
+    {
+      id: 'field',
+      label: 'Field, Targets & HR',
+      icon: Target,
+      items: [
+        { id: 'targets', label: 'Customer Targets', icon: Target },
+        { id: 'mr_targets', label: 'MR & Rep Targets', icon: UserCheck },
+        { id: 'booker', label: 'My Targets & CP Hazri', icon: Smartphone },
+        { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3 },
+        { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin },
+        { id: 'salary_slips', label: 'MR Salary Slip', icon: FileCheck2 },
+        { id: 'hr_payroll_suite', label: 'HR, Loans & Commissions', icon: Award },
+      ],
+    },
+    {
+      id: 'admin',
+      label: 'Admin & Settings',
+      icon: Settings,
+      items: [
+        { id: 'team', label: 'Team & Access', icon: Users },
+        { id: 'compliance_log', label: 'Cold-Chain & Narcotics', icon: ThermometerSnowflake },
+        { id: 'batch_recall', label: 'Batch Recall & Quarantine', icon: Ban },
+        { id: 'fleet_compliance', label: 'Fleet, Certs & Narcotics', icon: Fuel },
+        { id: 'audit', label: 'Audit Trail', icon: ShieldAlert },
+        { id: 'backup', label: 'Auto-Backup (30m)', icon: Database },
+        { id: 'settings', label: 'Org Settings', icon: Settings },
+      ],
+    },
+  ];
 
-      {/* Navigation links */}
-      <nav className="flex-1 overflow-y-auto px-3 py-5 space-y-6" aria-label="Primary modules">
-        <div>
-          <div className="px-2.5 mb-2 text-xs font-semibold text-slate-400">
-            Operations
-          </div>
-          <div className="space-y-1">
-            {opsItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeModule === item.id;
-              const shortKey = shortcutMap?.[item.id];
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectModule(item.id);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-slate-900 text-white font-medium'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  <span className="flex items-center gap-1 shrink-0">
-                    {item.id === 'short_expiry' && expiryAlertCount > 0 && (
-                      <span
-                        title={hasExpiredStock ? 'Expired & short-expiry stock reminder' : 'Short-expiry stock reminder'}
-                        className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white ${
-                          hasExpiredStock ? 'bg-rose-600' : 'bg-amber-500'
-                        }`}
-                      >
-                        {expiryAlertCount}
-                      </span>
-                    )}
-                    {item.id === 'license_alerts' && licenseAlertCount > 0 && (
-                      <span
-                        title={hasExpiredLicense ? 'Expired Drug License / Form-9 alert' : 'Drug License / Form-9 expiring soon'}
-                        className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white ${
-                          hasExpiredLicense ? 'bg-rose-600' : 'bg-amber-500'
-                        }`}
-                      >
-                        {licenseAlertCount}
-                      </span>
-                    )}
-                    {item.id === 'returns_hub' && pendingReturnCount > 0 && (
-                      <span
-                        title="Pending return pickups awaiting warehouse verification"
-                        className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white bg-amber-500"
-                      >
-                        {pendingReturnCount}
-                      </span>
-                    )}
-                    {item.id === 'damage_stock' && damageHoldCount > 0 && (
-                      <span
-                        title="Damaged stock held for Transfer Out (excluded from Sales Invoices)"
-                        className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white bg-rose-600"
-                      >
-                        {damageHoldCount}
-                      </span>
-                    )}
-                    {shortKey && (
-                      <kbd
-                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                          active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {shortKey}
-                      </kbd>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+  const visibleCategories = categories
+    .map((cat) => ({
+      ...cat,
+      items: cat.items.filter((item) => canAccessModule(effectiveRole, item.id, customModules)),
+    }))
+    .filter((cat) => cat.items.length > 0);
 
-        {visibleSalesmanItems.length > 0 && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setSalesmanOpen((v) => !v)}
-              aria-expanded={salesmanOpen}
-              className="w-full px-2.5 mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900"
-            >
-              <span>Salesman</span>
-              {salesmanOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            </button>
-            {salesmanOpen && (
-              <div className="space-y-1">
-                {visibleSalesmanItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeModule === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectModule(item.id);
-                        onCloseMobile();
-                      }}
-                      className={`w-full flex items-center gap-3 px-2.5 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-slate-900 text-white font-medium'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
+  const canOverview = canAccessModule(effectiveRole, 'dashboard', customModules);
+
+  // Keep mobile accordion synced to active category
+  useEffect(() => {
+    const activeCat = visibleCategories.find((c) => c.items.some((i) => i.id === activeModule));
+    if (activeCat) setMobileExpandedId(activeCat.id);
+  }, [activeModule]);
+
+  // Close desktop dropdown on outside click or Escape
+  useEffect(() => {
+    if (!openCategoryId) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenCategoryId(null);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenCategoryId(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [openCategoryId]);
+
+  const getItemBadge = (id: ModuleId): { count: number; critical?: boolean; title?: string } | null => {
+    if (id === 'short_expiry' && expiryAlertCount > 0) {
+      return { count: expiryAlertCount, critical: hasExpiredStock, title: 'Short-expiry / Expired stock' };
+    }
+    if (id === 'license_alerts' && licenseAlertCount > 0) {
+      return { count: licenseAlertCount, critical: hasExpiredLicense, title: 'Drug License / Form-9 alert' };
+    }
+    if (id === 'returns_hub' && pendingReturnCount > 0) {
+      return { count: pendingReturnCount, critical: false, title: 'Pending return pickups' };
+    }
+    if (id === 'damage_stock' && damageHoldCount > 0) {
+      return { count: damageHoldCount, critical: true, title: 'Damaged stock hold' };
+    }
+    if (id === 'ccv_warehouse' && unreadCcvNotifCount > 0) {
+      return { count: unreadCcvNotifCount, critical: false, title: 'Unread warehouse alerts' };
+    }
+    if (id === 'batch_recall' && activeRecallCount > 0) {
+      return { count: activeRecallCount, critical: true, title: 'Active batch recalls' };
+    }
+    return null;
+  };
+
+  const getCategoryAlertTotal = (cat: MenuCategoryDef): { count: number; critical: boolean } => {
+    let count = 0;
+    let critical = false;
+    for (const item of cat.items) {
+      const b = getItemBadge(item.id);
+      if (b) {
+        count += b.count;
+        if (b.critical) critical = true;
+      }
+    }
+    return { count, critical };
+  };
+
+  const selectAndClose = (mod: ModuleId) => {
+    onSelectModule(mod);
+    setOpenCategoryId(null);
+    onCloseMobile();
+  };
+
+  const renderSubGroupedItems = (items: MenuItemDef[], isMobile: boolean) => {
+    const groups: Array<{ label: string | null; list: MenuItemDef[] }> = [];
+    for (const item of items) {
+      const gLabel = item.subGroup || null;
+      const existing = groups.find((g) => g.label === gLabel);
+      if (existing) existing.list.push(item);
+      else groups.push({ label: gLabel, list: [item] });
+    }
+
+    const useColumns = !isMobile && (items.length >= 10 || groups.length >= 3);
+
+    return (
+      <div className={useColumns ? 'grid grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2' : 'space-y-1'}>
+        {groups.map((grp) => (
+          <div key={grp.label || '_default'} className="min-w-0">
+            {grp.label && (
+              <div className="px-2.5 pt-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
+                {grp.label}
               </div>
             )}
-          </div>
-        )}
-
-        {visibleCcvItems.length > 0 && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setCcvOpen((v) => !v)}
-              aria-expanded={ccvOpen}
-              className="w-full px-2.5 mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900"
-            >
-              <span className="flex items-center gap-2">
-                <span>{ccvLabel} &amp; Dispatch</span>
-                {unreadCcvNotifCount > 0 && (
-                  <span className="px-1.5 py-0.2 text-[10px] font-mono font-bold bg-amber-100 text-amber-900 rounded">
-                    {unreadCcvNotifCount}
-                  </span>
-                )}
-              </span>
-              {ccvOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            </button>
-            {ccvOpen && (
-              <div className="space-y-1">
-                {visibleCcvItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeModule === item.id;
-                  const shortKey = shortcutMap?.[item.id];
-                  const showNotifBadge = item.id === 'ccv_warehouse' && unreadCcvNotifCount > 0;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectModule(item.id);
-                        onCloseMobile();
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-slate-900 text-white font-medium'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      <span className="flex items-center gap-1 shrink-0">
-                        {showNotifBadge && (
-                          <span className="px-1.5 py-0.2 text-[10px] font-mono font-bold bg-amber-500 text-white rounded">
-                            {unreadCcvNotifCount}
-                          </span>
-                        )}
-                        {shortKey && (
-                          <kbd
-                            className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                              active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            {shortKey}
-                          </kbd>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {govItems.length > 0 && (
-          <div>
-            <div className="px-2.5 mb-2 text-xs font-semibold text-slate-400">
-              Governance
-            </div>
-            <div className="space-y-1">
-              {govItems.map((item) => {
+            <div className="space-y-0.5">
+              {grp.list.map((item) => {
                 const Icon = item.icon;
                 const active = activeModule === item.id;
                 const shortKey = shortcutMap?.[item.id];
+                const badge = getItemBadge(item.id);
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      onSelectModule(item.id);
-                      onCloseMobile();
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    onClick={() => selectAndClose(item.id)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs rounded-lg transition-colors text-left ${
                       active
-                        ? 'bg-slate-900 text-white font-medium'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        ? 'bg-slate-900 text-white font-semibold'
+                        : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0 opacity-80" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     <span className="flex items-center gap-1 shrink-0">
-                      {item.id === 'batch_recall' && activeRecallCount > 0 && (
+                      {badge && (
                         <span
-                          title="Active batch recalls / quarantined batches"
-                          className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white bg-rose-600"
+                          title={badge.title}
+                          className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white ${
+                            badge.critical ? 'bg-rose-600' : 'bg-amber-500'
+                          }`}
                         >
-                          {activeRecallCount}
+                          {badge.count}
                         </span>
                       )}
                       {shortKey && (
                         <kbd
-                          className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                          className={`text-[9px] font-mono font-semibold px-1 py-0.5 rounded ${
                             active ? 'bg-slate-700 text-slate-200' : 'bg-slate-100 text-slate-500'
                           }`}
                         >
@@ -487,129 +372,205 @@ export function Sidebar({
               })}
             </div>
           </div>
-        )}
-      </nav>
-
-      {onOpenShortcuts && (
-        <div className="px-3 pb-2">
-          <button
-            type="button"
-            onClick={() => {
-              onOpenShortcuts();
-              onCloseMobile();
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Keyboard className="w-3.5 h-3.5 text-slate-500" />
-              <span>Short Keys Setup</span>
-            </span>
-            <kbd className="font-mono text-[10px] px-1.5 py-0.5 bg-white border border-slate-300 rounded text-slate-600">
-              ?
-            </kbd>
-          </button>
-        </div>
-      )}
-
-      {/* Admin Role View Simulator */}
-      {profile?.role === 'admin' && (
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50">
-          <label htmlFor="role-preview-select" className="block text-xs font-medium text-slate-600 mb-1.5">
-            Preview Role Workspace
-          </label>
-          <select
-            id="role-preview-select"
-            value={simulatedRole ?? 'admin'}
-            onChange={(e) => {
-              const next = e.target.value as UserRole;
-              const resolved = next === 'admin' ? null : next;
-              setSimulatedRole(resolved);
-              if (!canAccessModule(next, activeModule)) {
-                const firstMod = ALL_MODULES_META.find((m) => canAccessModule(next, m.id))?.id || 'dashboard';
-                onSelectModule(firstMod);
-              }
-            }}
-            className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-          >
-            <option value="admin">Admin (Actual)</option>
-            <option value="manager">Simulate Manager</option>
-            <option value="employee">Simulate Employee</option>
-          </select>
-        </div>
-      )}
-
-      {/* Connectivity & Cloud Sync Status */}
-      <div className="px-3 py-2.5 border-t border-slate-200 bg-slate-50/80 space-y-2">
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span
-            className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap ${
-              isOnline ? 'text-emerald-700' : 'text-amber-700'
-            }`}
-          >
-            {isOnline ? <Wifi className="w-3.5 h-3.5 shrink-0" /> : <WifiOff className="w-3.5 h-3.5 shrink-0" />}
-            <span>{isOnline ? 'Online' : 'Offline Mode'}</span>
-          </span>
-          <span className="font-mono text-[11px] tabular-nums text-slate-600 whitespace-nowrap">
-            {pendingOutboxCount > 0 ? `${pendingOutboxCount} pending` : 'Synced'}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
-            {lastSyncedAt
-              ? `Last: ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-              : 'Not synced'}
-          </span>
-          {onSyncNow && (
-            <button
-              type="button"
-              onClick={() => void onSyncNow()}
-              disabled={!isOnline || syncingOutbox}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 disabled:opacity-50 rounded-md whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className={`w-3 h-3 shrink-0 ${syncingOutbox ? 'animate-spin' : ''}`} />
-              <span>{syncingOutbox ? 'Syncing...' : 'Sync Now'}</span>
-            </button>
-          )}
-        </div>
+        ))}
       </div>
-
-      {/* Profile Footer */}
-      <div className="p-4 border-t border-slate-200 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-slate-900 truncate">
-            {profile?.displayName || 'Staff Member'}
-          </div>
-          <div className="text-xs text-slate-500 truncate">
-            {profile?.department} · <span className="font-mono">{profile?.role}</span>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={logout}
-          title="Sign out"
-          aria-label="Sign out"
-          className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
-      </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <>
-      <aside className="hidden lg:block shrink-0 h-screen sticky top-0 print:hidden">
-        {content}
-      </aside>
+      {/* Desktop Full-Width Category-Wise Top Main Menu Bar (Large Categories Only) */}
+      <div
+        ref={navRef}
+        className="hidden lg:block w-full bg-slate-900 text-white border-b border-slate-800 relative z-40 print:hidden"
+      >
+        <nav
+          className="w-full flex items-stretch divide-x divide-slate-800/90"
+          aria-label="Main category menu"
+        >
+          {canOverview && (
+            <button
+              type="button"
+              onClick={() => selectAndClose('dashboard')}
+              className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-3.5 text-[13px] xl:text-sm font-bold tracking-wide transition-colors whitespace-nowrap ${
+                activeModule === 'dashboard'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-100 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <LayoutDashboard className="w-4 h-4 shrink-0" />
+              <span>Overview</span>
+            </button>
+          )}
 
+          {visibleCategories.map((cat) => {
+            const Icon = cat.icon;
+            const isOpen = openCategoryId === cat.id;
+            const hasActiveChild = cat.items.some((i) => i.id === activeModule);
+            const alert = getCategoryAlertTotal(cat);
+
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setOpenCategoryId((prev) => (prev === cat.id ? null : cat.id))}
+                className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-3.5 text-[13px] xl:text-sm font-bold tracking-wide transition-colors whitespace-nowrap ${
+                  isOpen
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : hasActiveChild
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-100 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{cat.label}</span>
+                {alert.count > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded text-white leading-none ${
+                      alert.critical ? 'bg-rose-600' : 'bg-amber-500'
+                    }`}
+                  >
+                    {alert.count}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-4 h-4 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Full-Width Category Dropdown Mega-Panel */}
+        {openCategoryId && (() => {
+          const activeCat = visibleCategories.find((c) => c.id === openCategoryId);
+          if (!activeCat) return null;
+          const CatIcon = activeCat.icon;
+          return (
+            <div className="absolute left-0 right-0 top-full bg-white text-slate-900 border-b border-slate-300 shadow-xl z-50">
+              <div className="px-6 py-4 max-w-[1600px] mx-auto">
+                <div className="flex items-center justify-between pb-2.5 mb-3 border-b border-slate-200">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                    <CatIcon className="w-4 h-4 text-blue-700" />
+                    <span>{activeCat.label}</span>
+                    <span className="text-xs font-normal text-slate-500">
+                      ({activeCat.items.length} options)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenCategoryId(null)}
+                    className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                    aria-label="Close menu"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {renderSubGroupedItems(activeCat.items, false)}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Mobile Slide-Over Category Accordion Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 lg:hidden flex print:hidden">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-slate-900/50"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 h-full">{content}</div>
+          <div className="relative z-10 h-full w-[290px] max-w-[85vw] bg-white border-r border-slate-200 flex flex-col">
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <div className="font-display text-xs font-bold truncate">{brand.softwareName}</div>
+                <div className="text-[11px] text-slate-300 truncate">{brand.companyName}</div>
+              </div>
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="Close navigation"
+                className="p-1.5 text-slate-300 hover:text-white rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-3 space-y-2" aria-label="Mobile category menu">
+              {canOverview && (
+                <button
+                  type="button"
+                  onClick={() => selectAndClose('dashboard')}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold rounded-lg ${
+                    activeModule === 'dashboard'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-800 bg-slate-50 hover:bg-slate-100'
+                  }`}
+                >
+                  <LayoutDashboard className="w-4 h-4" />
+                  <span>Overview</span>
+                </button>
+              )}
+
+              {visibleCategories.map((cat) => {
+                const Icon = cat.icon;
+                const expanded = mobileExpandedId === cat.id;
+                const alert = getCategoryAlertTotal(cat);
+                return (
+                  <div key={cat.id} className="border border-slate-200 rounded-lg overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setMobileExpandedId((prev) => (prev === cat.id ? '' : cat.id))}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2.5 bg-slate-50 text-xs font-bold text-slate-800"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Icon className="w-4 h-4 text-slate-600" />
+                        <span>{cat.label}</span>
+                        {alert.count > 0 && (
+                          <span
+                            className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded text-white ${
+                              alert.critical ? 'bg-rose-600' : 'bg-amber-500'
+                            }`}
+                          >
+                            {alert.count}
+                          </span>
+                        )}
+                      </span>
+                      {expanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                    </button>
+                    {expanded && (
+                      <div className="p-2 bg-white border-t border-slate-200">
+                        {renderSubGroupedItems(cat.items, true)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+
+            <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <div className="min-w-0 text-xs">
+                <div className="font-semibold text-slate-900 truncate">
+                  {profile?.displayName || 'Staff Member'}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">{profile?.role}</div>
+              </div>
+              <button
+                type="button"
+                onClick={logout}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </>

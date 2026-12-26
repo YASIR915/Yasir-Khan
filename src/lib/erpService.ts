@@ -107,6 +107,7 @@ import {
   reserveNextDeviceOfflineSequence,
 } from './multiUserSafetyEngine';
 import { emitLiveSyncEvent } from './liveSyncClient';
+import { makeCcvLockDocId } from './ccvEngine';
 import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
@@ -627,6 +628,8 @@ export async function saveCustomer(
     licenseExpiry?: string;
     form9No?: string;
     form9Expiry?: string;
+    narcoticsLicenseNo?: string;
+    narcoticsLicenseExpiry?: string;
     creditLimit: number;
     balance: number;
     status: 'active' | 'inactive';
@@ -669,6 +672,8 @@ export async function saveCustomer(
         licenseExpiry: input.licenseExpiry?.trim() ? clampText(input.licenseExpiry, 20) : undefined,
         form9No: input.form9No?.trim() ? clampText(input.form9No, 60) : undefined,
         form9Expiry: input.form9Expiry?.trim() ? clampText(input.form9Expiry, 20) : undefined,
+        narcoticsLicenseNo: input.narcoticsLicenseNo?.trim() ? clampText(input.narcoticsLicenseNo, 60) : undefined,
+        narcoticsLicenseExpiry: input.narcoticsLicenseExpiry?.trim() ? clampText(input.narcoticsLicenseExpiry, 20) : undefined,
         creditLimit: cleanCreditLimit,
         balance: cleanBalance,
         status: input.status,
@@ -712,6 +717,20 @@ export async function saveCustomer(
     if (input.licenseExpiry?.trim()) baseData.licenseExpiry = clampText(input.licenseExpiry, 20);
     if (input.form9No?.trim()) baseData.form9No = clampText(input.form9No, 60);
     if (input.form9Expiry?.trim()) baseData.form9Expiry = clampText(input.form9Expiry, 20);
+    if (input.narcoticsLicenseNo !== undefined) {
+      if (input.narcoticsLicenseNo.trim()) {
+        baseData.narcoticsLicenseNo = clampText(input.narcoticsLicenseNo, 60);
+      } else if (isUpdate) {
+        baseData.narcoticsLicenseNo = deleteField();
+      }
+    }
+    if (input.narcoticsLicenseExpiry !== undefined) {
+      if (input.narcoticsLicenseExpiry.trim()) {
+        baseData.narcoticsLicenseExpiry = clampText(input.narcoticsLicenseExpiry, 20);
+      } else if (isUpdate) {
+        baseData.narcoticsLicenseExpiry = deleteField();
+      }
+    }
 
     if (accountOn === 'fake') {
       baseData.settlementPartyName = clampText(input.settlementPartyName, 140);
@@ -951,6 +970,7 @@ export async function saveProduct(
     warehouseLocation?: string;
     batchNo?: string;
     expiryDate?: string;
+    isNarcotic?: boolean;
     status: 'active' | 'discontinued';
   }
 ): Promise<string> {
@@ -997,6 +1017,7 @@ export async function saveProduct(
         warehouseLocation: cleanLoc,
         batchNo: cleanBatchNo,
         expiryDate: cleanExpiry,
+        ...(input.isNarcotic !== undefined ? { isNarcotic: Boolean(input.isNarcotic) } : {}),
         status: input.status,
       },
     });
@@ -1037,6 +1058,9 @@ export async function saveProduct(
     }
     if (cleanExpiry) {
       baseData.expiryDate = cleanExpiry;
+    }
+    if (typeof input.isNarcotic === 'boolean') {
+      baseData.isNarcotic = input.isNarcotic;
     }
 
     if (isUpdate) {
@@ -1989,6 +2013,18 @@ export async function updateInvoiceStatus(
   if (newStatus !== 'void' && !invoice.salesmanName?.trim()) {
     throw new Error('Salesman must be selected on this invoice before issuing or marking paid.');
   }
+  if (newStatus === 'void' && auth.currentUser && !shouldQueueOfflineLocally()) {
+    const lockSnap = await getDoc(doc(db, 'ccvInvoiceLocks', makeCcvLockDocId(`inv:${invoice.id}`)));
+    if (lockSnap.exists()) {
+      const lock = lockSnap.data() as { ccvNumber?: string; ccvStatus?: string };
+      if ((lock.ccvStatus || '').trim().toLowerCase() !== 'cancelled') {
+        const num = lock.ccvNumber || 'CCV Summary';
+        throw new Error(
+          `Invoice #${invoice.invoiceNumber} Summary (${num}) mein closed/shamil hai. Void karne se pehle isay Summary (${num}) se nikalna hoga.`
+        );
+      }
+    }
+  }
   const path = `invoices/${invoice.id}`;
   const enqueueStatusOffline = async () => {
     await enqueueOfflineAction({
@@ -2093,9 +2129,40 @@ export async function assignInvoiceSalesman(
 export async function deleteInvoice(actor: ActorContext, invoice: Invoice): Promise<void> {
   const path = `invoices/${invoice.id}`;
   try {
+    if (auth.currentUser && !shouldQueueOfflineLocally()) {
+      const lockSnap = await getDoc(doc(db, 'ccvInvoiceLocks', makeCcvLockDocId(`inv:${invoice.id}`)));
+      if (lockSnap.exists()) {
+        const lock = lockSnap.data() as { ccvNumber?: string; ccvStatus?: string };
+        if ((lock.ccvStatus || '').trim().toLowerCase() !== 'cancelled') {
+          const num = lock.ccvNumber || 'CCV Summary';
+          throw new Error(
+            `Invoice #${invoice.invoiceNumber} Summary (${num}) mein closed/shamil hai. Delete karne se pehle isay Summary (${num}) se nikalna hoga.`
+          );
+        }
+      }
+      const invCcv = (invoice.ccv || '').trim();
+      if (invCcv) {
+        const ccvQ = query(
+          collection(db, 'ccvs'),
+          where('orgId', '==', ORG_ID),
+          where('ccvNumber', '==', invCcv),
+          limit(2)
+        );
+        const ccvSnap = await getDocs(ccvQ);
+        const activeCcv = ccvSnap.docs.find(
+          (d) => String((d.data() as { status?: string }).status || '').trim().toLowerCase() !== 'cancelled'
+        );
+        if (activeCcv) {
+          throw new Error(
+            `Invoice #${invoice.invoiceNumber} Summary (${invCcv}) mein closed/shamil hai. Delete karne se pehle isay Summary (${invCcv}) se nikalna hoga.`
+          );
+        }
+      }
+    }
     await deleteDoc(doc(db, 'invoices', invoice.id));
     await logAudit(actor, 'DELETE_INVOICE', 'Sales', invoice.id, `Deleted invoice ${invoice.invoiceNumber}`);
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Summary (')) throw error;
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -3464,6 +3531,7 @@ export async function saveItemNetRate(
     netCostRate: number;
     supplier?: string;
     notes?: string;
+    isNarcotic?: boolean;
     baseUpdatedAt?: string;
   }
 ): Promise<void> {
@@ -3489,6 +3557,7 @@ export async function saveItemNetRate(
         netCostRate: netCostVal,
         supplier: input.supplier?.trim() ? clampText(input.supplier, 120) : undefined,
         notes: input.notes?.trim() ? clampText(input.notes, 240) : undefined,
+        ...(typeof input.isNarcotic === 'boolean' ? { isNarcotic: input.isNarcotic } : {}),
         baseUpdatedAt: input.baseUpdatedAt || new Date().toISOString(),
       },
     });
@@ -3510,6 +3579,7 @@ export async function saveItemNetRate(
     if (cleanGroup !== undefined) staffPayload.itemGroup = cleanGroup;
     if (input.supplier?.trim()) staffPayload.supplier = clampText(input.supplier, 120);
     if (input.notes?.trim()) staffPayload.notes = clampText(input.notes, 240);
+    if (typeof input.isNarcotic === 'boolean') staffPayload.isNarcotic = input.isNarcotic;
     await queueStaffServerMutation({
       collection: 'itemRates',
       docId,
@@ -3535,6 +3605,7 @@ export async function saveItemNetRate(
     if (cleanGroup !== undefined && cleanGroup !== '') payload.itemGroup = cleanGroup;
     if (input.supplier?.trim()) payload.supplier = clampText(input.supplier, 120);
     if (input.notes?.trim()) payload.notes = clampText(input.notes, 240);
+    if (typeof input.isNarcotic === 'boolean') payload.isNarcotic = input.isNarcotic;
 
     const existing = await getDoc(ref);
     if (existing.exists()) {
@@ -3564,6 +3635,7 @@ export async function saveItemNetRate(
         ...(cleanGroup !== undefined ? { itemGroup: cleanGroup } : {}),
         ...(payload.supplier ? { supplier: payload.supplier } : {}),
         ...(payload.notes ? { notes: payload.notes } : {}),
+        ...(typeof input.isNarcotic === 'boolean' ? { isNarcotic: input.isNarcotic } : {}),
         updatedBy: actor.uid,
         updatedAt: serverTimestamp(),
       });
@@ -3591,6 +3663,7 @@ export async function saveItemNetRate(
           netCostRate: netCostVal,
           supplier: input.supplier?.trim() ? clampText(input.supplier, 120) : undefined,
           notes: input.notes?.trim() ? clampText(input.notes, 240) : undefined,
+          ...(typeof input.isNarcotic === 'boolean' ? { isNarcotic: input.isNarcotic } : {}),
           baseUpdatedAt: input.baseUpdatedAt || new Date().toISOString(),
         },
       });
@@ -7142,6 +7215,8 @@ export async function flushOfflineOutbox(
           licenseExpiry: p.licenseExpiry,
           form9No: p.form9No,
           form9Expiry: p.form9Expiry,
+          narcoticsLicenseNo: p.narcoticsLicenseNo,
+          narcoticsLicenseExpiry: p.narcoticsLicenseExpiry,
           creditLimit: p.creditLimit,
           balance: p.balance,
           status: p.status,
@@ -7501,6 +7576,7 @@ export async function flushOfflineOutbox(
           warehouseLocation: p.warehouseLocation,
           batchNo: p.batchNo,
           expiryDate: p.expiryDate,
+          isNarcotic: p.isNarcotic,
           status: p.status,
         });
       } else if (item.kind === 'adjust_product_stock') {

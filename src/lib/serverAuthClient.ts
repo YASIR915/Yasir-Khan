@@ -157,6 +157,100 @@ export async function fetchPublicBranding(): Promise<ServerBranding> {
   }
 }
 
+export interface ServerLinkCheckResult {
+  ok: boolean;
+  targetUrl: string;
+  isNativeApk: boolean;
+  code: 'linked' | 'blank_url' | 'preview_url' | 'http_403' | 'not_backend' | 'network_error';
+  message: string;
+}
+
+export function getConfiguredApiBaseUrl(): string {
+  return API_BASE_URL;
+}
+
+export async function checkServerLink(): Promise<ServerLinkCheckResult> {
+  const isNativeApk =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+    );
+  const targetUrl = API_BASE_URL
+    ? `${API_BASE_URL}/api/branding`
+    : typeof window !== 'undefined'
+      ? `${window.location.origin}/api/branding`
+      : '/api/branding';
+
+  if (isNativeApk && !API_BASE_URL) {
+    return {
+      ok: false,
+      targetUrl: '(blank)',
+      isNativeApk,
+      code: 'blank_url',
+      message:
+        'APK is NOT linked: api_base_url was blank during build. Rebuild APK in GitHub Actions with your Published .run.app HTTPS URL.',
+    };
+  }
+
+  if (API_BASE_URL && /ais-(dev|pre)-/i.test(API_BASE_URL)) {
+    return {
+      ok: false,
+      targetUrl: API_BASE_URL,
+      isNativeApk,
+      code: 'preview_url',
+      message:
+        'APK uses a preview URL (ais-dev / ais-pre), which blocks APK requests with HTTP 403. Rebuild APK with the Published public .run.app URL.',
+    };
+  }
+
+  try {
+    const res = await fetch(resolveApiUrl('/api/branding'), { cache: 'no-store' });
+    const rawText = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    if (rawText) {
+      try {
+        const j = JSON.parse(rawText);
+        if (j && typeof j === 'object') parsed = j as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+    if (res.status === 403 && !parsed) {
+      return {
+        ok: false,
+        targetUrl,
+        isNativeApk,
+        code: 'http_403',
+        message: 'Server blocked request (HTTP 403). Use your Published public .run.app URL instead of a preview link.',
+      };
+    }
+    if (!res.ok || !parsed || typeof parsed.erpName !== 'string') {
+      return {
+        ok: false,
+        targetUrl,
+        isNativeApk,
+        code: 'not_backend',
+        message: `Backend not found (HTTP ${res.status}). Check that the server URL points to the live Node/Express ERP.`,
+      };
+    }
+    return {
+      ok: true,
+      targetUrl: API_BASE_URL || (typeof window !== 'undefined' ? window.location.origin : ''),
+      isNativeApk,
+      code: 'linked',
+      message: `Linked & reachable (${String(parsed.erpName)} ${String(parsed.version || '')}). Use Staff Username/Password to sign in.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      targetUrl,
+      isNativeApk,
+      code: 'network_error',
+      message: `Cannot reach server (${err instanceof Error ? err.message : 'network or CORS error'}). Check internet & server URL.`,
+    };
+  }
+}
+
 export async function staffUsernameLogin(
   username: string,
   password: string

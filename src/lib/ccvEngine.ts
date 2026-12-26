@@ -1183,6 +1183,148 @@ export function resolveInvoiceClosedCcv(
   return { isClosed: false, isAssigned: false, ccvNumber: '', label: 'Unposted' };
 }
 
+/**
+ * Resolves whether an Availability / Handcarry document is currently included/closed in any non-cancelled Summary (CCV).
+ */
+export function resolveAvailabilityClosedCcv(
+  avail: Pick<AvailabilityDocument, 'id' | 'availNumber' | 'ccv'>,
+  ccvs: CCVDocument[] = [],
+  locks: CCVInvoiceLock[] = []
+): ResolvedInvoiceCcvStatus {
+  const availKey = `avail:${avail.id}`;
+  const availNoNorm = normInvNo(avail.availNumber);
+  const availCcvNorm = (avail.ccv || '').trim().toUpperCase();
+
+  let activeMatch: { ccvNumber: string; ccvStatus: CCVStatus } | null = null;
+  let draftMatch: { ccvNumber: string; ccvStatus: CCVStatus } | null = null;
+
+  for (const ccv of ccvs) {
+    const statusNorm = (ccv.status || '').trim().toLowerCase();
+    if (statusNorm === 'cancelled') continue;
+    const matched = (ccv.invoices || []).some((ref) => {
+      if (ref.invoiceKey && ref.invoiceKey === availKey) return true;
+      if (ref.source === 'availability' && ref.invoiceId === avail.id) return true;
+      if (ref.source === 'availability' && availNoNorm && normInvNo(ref.invoiceNo) === availNoNorm) return true;
+      return false;
+    });
+    if (!matched) continue;
+    if (isClosedCcvStatus(ccv.status, ccv.isLocked)) {
+      return {
+        isClosed: true,
+        isAssigned: true,
+        ccvNumber: ccv.ccvNumber,
+        ccvStatus: ccv.status,
+        label: ccv.ccvNumber,
+      };
+    }
+    if (isActiveAssignedCcvStatus(ccv.status, ccv.isLocked)) {
+      if (!activeMatch) activeMatch = { ccvNumber: ccv.ccvNumber, ccvStatus: ccv.status };
+    } else if (!draftMatch) {
+      draftMatch = { ccvNumber: ccv.ccvNumber, ccvStatus: ccv.status };
+    }
+  }
+
+  for (const lock of locks) {
+    const statusNorm = (lock.ccvStatus || '').trim().toLowerCase();
+    if (statusNorm === 'cancelled') continue;
+    const matched =
+      lock.invoiceKey === availKey ||
+      (lock.source === 'availability' && lock.invoiceId === avail.id) ||
+      (lock.source === 'availability' && Boolean(availNoNorm) && normInvNo(lock.invoiceNo) === availNoNorm);
+    if (!matched) continue;
+    if (isClosedCcvStatus(lock.ccvStatus)) {
+      return {
+        isClosed: true,
+        isAssigned: true,
+        ccvNumber: lock.ccvNumber,
+        ccvStatus: lock.ccvStatus,
+        label: lock.ccvNumber,
+      };
+    }
+    if (isActiveAssignedCcvStatus(lock.ccvStatus)) {
+      if (!activeMatch) activeMatch = { ccvNumber: lock.ccvNumber, ccvStatus: lock.ccvStatus };
+    } else if (!draftMatch) {
+      draftMatch = { ccvNumber: lock.ccvNumber, ccvStatus: lock.ccvStatus };
+    }
+  }
+
+  if (availCcvNorm) {
+    const matchedCcv = ccvs.find(
+      (c) => (c.ccvNumber || '').trim().toUpperCase() === availCcvNorm && (c.status || '').trim().toLowerCase() !== 'cancelled'
+    );
+    if (matchedCcv) {
+      if (isClosedCcvStatus(matchedCcv.status, matchedCcv.isLocked)) {
+        return {
+          isClosed: true,
+          isAssigned: true,
+          ccvNumber: matchedCcv.ccvNumber,
+          ccvStatus: matchedCcv.status,
+          label: matchedCcv.ccvNumber,
+        };
+      }
+      if (isActiveAssignedCcvStatus(matchedCcv.status, matchedCcv.isLocked) && !activeMatch) {
+        activeMatch = { ccvNumber: matchedCcv.ccvNumber, ccvStatus: matchedCcv.status };
+      } else if (!draftMatch) {
+        draftMatch = { ccvNumber: matchedCcv.ccvNumber, ccvStatus: matchedCcv.status };
+      }
+    }
+  }
+
+  if (activeMatch) {
+    return {
+      isClosed: false,
+      isAssigned: true,
+      ccvNumber: activeMatch.ccvNumber,
+      ccvStatus: activeMatch.ccvStatus,
+      label: activeMatch.ccvNumber,
+    };
+  }
+  if (draftMatch) {
+    return {
+      isClosed: false,
+      isAssigned: false,
+      ccvNumber: '',
+      label: 'Unposted',
+      pendingCcvNumber: draftMatch.ccvNumber,
+      pendingCcvStatus: draftMatch.ccvStatus,
+    };
+  }
+  return { isClosed: false, isAssigned: false, ccvNumber: '', label: 'Unposted' };
+}
+
+/**
+ * Blocks deleting, voiding, or cancelling any bill (Invoice or Availability) that is
+ * closed or currently included inside ANY non-cancelled Summary (CCV).
+ */
+export function checkBillSummaryDeleteProtection(
+  meta: ResolvedInvoiceCcvStatus,
+  docLabel = 'Bill'
+): { allowed: boolean; ccvNumber?: string; reason?: string } {
+  const lockedCcv = meta.ccvNumber || meta.pendingCcvNumber;
+  if (meta.isClosed && meta.ccvNumber) {
+    return {
+      allowed: false,
+      ccvNumber: meta.ccvNumber,
+      reason: `${docLabel} Summary (${meta.ccvNumber}) mein closed hai. Delete/Void karne se pehle isay Summary (${meta.ccvNumber}) se nikalna hoga.`,
+    };
+  }
+  if (meta.isAssigned && meta.ccvNumber) {
+    return {
+      allowed: false,
+      ccvNumber: meta.ccvNumber,
+      reason: `${docLabel} Summary (${meta.ccvNumber} - ${meta.ccvStatus || 'Active'}) mein shamil hai. Delete/Void karne se pehle isay Summary (${meta.ccvNumber}) se nikalna hoga.`,
+    };
+  }
+  if (meta.pendingCcvNumber) {
+    return {
+      allowed: false,
+      ccvNumber: lockedCcv,
+      reason: `${docLabel} Draft Summary (${meta.pendingCcvNumber}) mein shamil hai. Delete/Void karne se pehle isay Summary (${meta.pendingCcvNumber}) se nikalna hoga.`,
+    };
+  }
+  return { allowed: true };
+}
+
 export const CCV_CHECKLIST_PREFIX = 'CHECKLIST_V1:';
 
 export const CCV_CHECKLIST_STAGES: Array<{ key: CCVPickCheckStage; label: string }> = [

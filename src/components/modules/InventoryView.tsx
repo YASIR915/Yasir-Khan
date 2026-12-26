@@ -41,6 +41,7 @@ export function InventoryView({
     warehouseLocation: '',
     batchNo: '',
     expiryDate: '',
+    isNarcotic: false,
     status: 'active' as 'active' | 'discontinued',
   });
 
@@ -81,6 +82,7 @@ export function InventoryView({
         warehouseLocation: prod.warehouseLocation || '',
         batchNo: prod.batchNo || '',
         expiryDate: prod.expiryDate || '',
+        isNarcotic: Boolean(prod.isNarcotic),
         status: prod.status,
       });
     } else {
@@ -99,6 +101,7 @@ export function InventoryView({
         warehouseLocation: 'Main Store',
         batchNo: '',
         expiryDate: '',
+        isNarcotic: false,
         status: 'active',
       });
     }
@@ -227,7 +230,14 @@ export function InventoryView({
                   <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-4 font-mono text-xs font-semibold text-slate-900">{p.sku}</td>
                     <td className="py-2.5 px-4">
-                      <div className="font-medium text-slate-900">{p.name}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-slate-900">{p.name}</span>
+                        {p.isNarcotic && (
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-rose-700">
+                            Narcotic
+                          </span>
+                        )}
+                      </div>
                       {p.warehouseLocation && (
                         <div className="text-xs text-slate-500">{p.warehouseLocation}</div>
                       )}
@@ -486,6 +496,24 @@ export function InventoryView({
                         : 'border-slate-300'
                     }`}
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Narcotics Item (Controlled Drug)
+                  </label>
+                  <select
+                    value={form.isNarcotic ? 'yes' : 'no'}
+                    onChange={(e) => setForm({ ...form, isNarcotic: e.target.value === 'yes' })}
+                    aria-label="Narcotics item"
+                    className={`w-full px-3 py-2 text-sm font-semibold border rounded-lg ${
+                      form.isNarcotic
+                        ? 'bg-rose-50 border-rose-400 text-rose-800'
+                        : 'bg-white border-slate-300 text-slate-800'
+                    }`}
+                  >
+                    <option value="no">No — Regular Item</option>
+                    <option value="yes">Yes — Narcotics (Valid License Required)</option>
+                  </select>
                 </div>
                 {Boolean(editing?.batchNo) && (
                   <p className="sm:col-span-2 text-[11px] text-emerald-800">

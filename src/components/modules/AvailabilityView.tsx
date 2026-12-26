@@ -4,6 +4,7 @@ import {
   Ban,
   CheckCircle2,
   Eye,
+  Lock,
   Plus,
   Printer,
   Search,
@@ -13,8 +14,11 @@ import {
 import type {
   AvailabilityDocument,
   AvailabilityStatus,
+  CCVDocument,
+  CCVInvoiceLock,
   Customer,
   InvoiceStatus,
+  ItemNetRate,
   OrgSettings,
   Product,
   SalesmanDocument,
@@ -36,6 +40,8 @@ import {
   validateConversionSelection,
 } from '../../lib/availabilityEngine';
 import { resolveLockedBatchForProduct } from '../../lib/batchLock';
+import { checkBillSummaryDeleteProtection, resolveAvailabilityClosedCcv } from '../../lib/ccvEngine';
+import { checkNarcoticsSaleLock, isItemNarcotic } from '../../lib/narcoticsEngine';
 import { SearchableSelect } from '../SearchableSelect';
 
 interface DraftAvailLine {
@@ -58,9 +64,12 @@ interface AvailabilityViewProps {
   settings: OrgSettings;
   customers: Customer[];
   products: Product[];
+  itemRates?: ItemNetRate[];
   stockBatches: StockBatch[];
   salesmen: SalesmanDocument[];
   availabilities: AvailabilityDocument[];
+  ccvs?: CCVDocument[];
+  ccvInvoiceLocks?: CCVInvoiceLock[];
   onReload: () => Promise<void>;
   onJumpToConvert?: (availId: string) => void;
   preselectedAvailId?: string;
@@ -101,9 +110,12 @@ export function AvailabilityView({
   settings,
   customers,
   products,
+  itemRates = [],
   stockBatches,
   salesmen,
   availabilities,
+  ccvs = [],
+  ccvInvoiceLocks = [],
   onReload,
   onJumpToConvert,
   preselectedAvailId,
@@ -168,13 +180,18 @@ export function AvailabilityView({
 
   const productOptions = useMemo(
     () =>
-      products.map((p) => ({
-        value: p.id,
-        label: `${p.name} (${p.sku})`,
-        subLabel: [p.category, `Stock: ${p.stockQty ?? 0}`].filter(Boolean).join(' · '),
-        keywords: `${p.sku || ''} ${p.name || ''} ${p.category || ''}`,
-      })),
-    [products]
+      products.map((p) => {
+        const narc = isItemNarcotic({ product: p, itemRates });
+        return {
+          value: p.id,
+          label: `${p.name} (${p.sku})${narc ? ' [NARCOTIC]' : ''}`,
+          subLabel: [narc ? 'NARCOTIC — License Required' : '', p.category, `Stock: ${p.stockQty ?? 0}`]
+            .filter(Boolean)
+            .join(' · '),
+          keywords: `${p.sku || ''} ${p.name || ''} ${p.category || ''} ${narc ? 'narcotic' : ''}`,
+        };
+      }),
+    [products, itemRates]
   );
 
   const filteredList = useMemo(() => {
@@ -272,6 +289,17 @@ export function AvailabilityView({
       return;
     }
 
+    const narcoticsCheck = checkNarcoticsSaleLock({
+      customer,
+      lineProducts: validItems.map((it) => it.product),
+      itemRates,
+      refDateIso: issueDate || new Date().toISOString().slice(0, 10),
+    });
+    if (!narcoticsCheck.allowed) {
+      setErrorMsg(`BLOCKED BY NARCOTICS LOCK — ${narcoticsCheck.reason}`);
+      return;
+    }
+
     const booker = salesmen.find((s) => s.id === bookerId);
     setBusy(true);
     try {
@@ -305,6 +333,14 @@ export function AvailabilityView({
 
   const handleCancelAvail = async (doc: AvailabilityDocument) => {
     setErrorMsg(null);
+    const guard = checkBillSummaryDeleteProtection(
+      resolveAvailabilityClosedCcv(doc, ccvs, ccvInvoiceLocks),
+      doc.availNumber
+    );
+    if (!guard.allowed) {
+      setErrorMsg(guard.reason || 'Remove this Availability slip from Summary (CCV) first.');
+      return;
+    }
     setBusy(true);
     try {
       await cancelAvailabilityDoc(doc.id);
@@ -426,6 +462,17 @@ export function AvailabilityView({
         discountAmount: proportionalDisc,
       };
     });
+
+    const narcoticsCheck = checkNarcoticsSaleLock({
+      customer,
+      lineProducts: invItems.map((it) => it.product),
+      itemRates,
+      refDateIso: convIssueDate || new Date().toISOString().slice(0, 10),
+    });
+    if (!narcoticsCheck.allowed) {
+      setErrorMsg(`BLOCKED BY NARCOTICS LOCK — ${narcoticsCheck.reason}`);
+      return;
+    }
 
     setBusy(true);
     try {
@@ -571,7 +618,18 @@ export function AvailabilityView({
                   {conversionRemainingLines.map((line) => (
                     <tr key={line.lineIndex} className={line.remainingQty === 0 ? 'opacity-50 bg-slate-50' : ''}>
                       <td className="py-2.5 px-4">
-                        <div className="font-medium text-slate-900">{line.productName}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium text-slate-900">{line.productName}</span>
+                          {isItemNarcotic({
+                            product: products.find((p) => p.id === line.productId),
+                            itemRates,
+                            prodCode: line.sku,
+                          }) && (
+                            <span className="text-[10px] font-bold uppercase text-rose-700">
+                              Narcotic
+                            </span>
+                          )}
+                        </div>
                         <div className="font-mono text-[11px] text-slate-400">{line.sku}</div>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-600">{line.batchExp || '—'}</td>
@@ -801,17 +859,31 @@ export function AvailabilityView({
                             Convert
                           </button>
                         )}
-                        {isAvailabilityCcvEligible(doc) && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleCancelAvail(doc)}
-                            className="p-1 text-slate-400 hover:text-red-700 rounded"
-                            title="Cancel Availability"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        {isAvailabilityCcvEligible(doc) && (() => {
+                          const cancelGuard = checkBillSummaryDeleteProtection(
+                            resolveAvailabilityClosedCcv(doc, ccvs, ccvInvoiceLocks),
+                            doc.availNumber
+                          );
+                          return (
+                            <button
+                              type="button"
+                              disabled={busy || !cancelGuard.allowed}
+                              onClick={() => handleCancelAvail(doc)}
+                              className={`p-1 rounded ${
+                                cancelGuard.allowed
+                                  ? 'text-slate-400 hover:text-red-700'
+                                  : 'text-amber-600 cursor-not-allowed'
+                              }`}
+                              title={cancelGuard.allowed ? 'Cancel Availability' : cancelGuard.reason}
+                            >
+                              {cancelGuard.allowed ? (
+                                <Ban className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -919,6 +991,40 @@ export function AvailabilityView({
                   />
                 </div>
               </div>
+
+              {(() => {
+                const draftCust = customers.find((c) => c.id === selectedCustomerId);
+                const draftLineProds = lines
+                  .map((li) => products.find((p) => p.id === li.productId))
+                  .filter((p): p is Product => Boolean(p));
+                const narcCheck = checkNarcoticsSaleLock({
+                  customer: draftCust,
+                  lineProducts: draftLineProds,
+                  itemRates,
+                  refDateIso: issueDate || new Date().toISOString().slice(0, 10),
+                });
+                if (!narcCheck.hasNarcoticItems) return null;
+                return (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium flex flex-wrap items-center gap-2 ${
+                      narcCheck.allowed
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-rose-50 border-rose-300 text-rose-900'
+                    }`}
+                  >
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${narcCheck.allowed ? 'text-emerald-700' : 'text-rose-700'}`} />
+                    {narcCheck.allowed ? (
+                      <span>
+                        <strong>Narcotics Verified:</strong> {narcCheck.narcoticItemNames.join(', ')} — License #{narcCheck.license.licenseNo} valid till {narcCheck.license.expiryIso}.
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>NARCOTICS LOCK BLOCKED:</strong> {narcCheck.reason}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">

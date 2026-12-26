@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -26,6 +27,7 @@ import {
   computeNextAvailSequence,
   formatAvailNumber,
 } from './availabilityEngine';
+import { makeCcvLockDocId } from './ccvEngine';
 
 function clampStr(val: string | undefined, maxLen: number): string {
   return (val ?? '').trim().slice(0, maxLen);
@@ -273,11 +275,22 @@ export async function recordAvailabilityConversion(
 
 export async function cancelAvailabilityDoc(availId: string): Promise<void> {
   try {
+    const lockSnap = await getDoc(doc(db, 'ccvInvoiceLocks', makeCcvLockDocId(`avail:${availId}`)));
+    if (lockSnap.exists()) {
+      const lock = lockSnap.data() as { ccvNumber?: string; ccvStatus?: string };
+      if ((lock.ccvStatus || '').trim().toLowerCase() !== 'cancelled') {
+        const num = lock.ccvNumber || 'CCV Summary';
+        throw new Error(
+          `Ye Availability slip Summary (${num}) mein closed/shamil hai. Cancel/Delete karne se pehle isay Summary (${num}) se nikalna hoga.`
+        );
+      }
+    }
     await updateDoc(doc(db, 'availabilities', availId), {
       status: 'cancelled' as AvailabilityStatus,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (err instanceof Error && err.message.includes('Summary (')) throw err;
     handleFirestoreError(err, OperationType.UPDATE, `availabilities/${availId}`);
   }
 }

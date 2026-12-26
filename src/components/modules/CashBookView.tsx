@@ -1,17 +1,21 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Calculator,
+  ArrowDownUp,
   Banknote,
   BookOpen,
   Building2,
+  Calculator,
+  Clock,
   Download,
   FileText,
   Lock,
   MessageCircle,
   Plus,
+  Printer,
   Search,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -52,10 +56,14 @@ import {
   serializeDenominationCounts,
   type DenominationCounts,
 } from '../../lib/accountingControlsEngine';
+import {
+  buildCashBookDetailLines,
+  buildCashBookLedger,
+  formatCashBookDisplayDate,
+} from '../../lib/cashBookLedgerEngine';
 import { createReportPdfFile, exportReportToExcel, exportReportToPdf } from '../../lib/importExport';
 import { useUnsavedWorkGuard } from '../../lib/updateManager';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
-import { useEffect } from 'react';
 
 interface CashBookViewProps {
   role: UserRole;
@@ -81,6 +89,10 @@ const CATEGORIES: CashBookCategory[] = [
   'Staff Advance',
   'Other',
 ];
+
+function fmtWhole(n: number): string {
+  return Math.round(n || 0).toLocaleString('en-US');
+}
 
 export function CashBookView({
   role,
@@ -112,9 +124,14 @@ export function CashBookView({
     });
     return Array.from(set);
   }, [companies, entries]);
-  const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
-  // Filters
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [showEntryForm, setShowEntryForm] = useState(false);
+
+  // Filters & Date Range
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [typeFilter, setTypeFilter] = useState<'all' | 'in' | 'out' | 'doctor'>('all');
   const [companyFilter, setCompanyFilter] = useState('ALL');
   const [accountOnFilter, setAccountOnFilter] = useState<'ALL' | 'normal' | 'fake'>('ALL');
@@ -139,7 +156,7 @@ export function CashBookView({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Daily Cash Closing & Note Denomination Counter (#1)
+  // Daily Cash Closing & Note Denomination Counter
   const [showClosingPanel, setShowClosingPanel] = useState(false);
   const [closingDate, setClosingDate] = useState(new Date().toISOString().slice(0, 10));
   const [closings, setClosings] = useState<DailyCashClosing[]>([]);
@@ -213,47 +230,44 @@ export function CashBookView({
         }
       }
     });
-    return {
-      totalIn,
-      totalOut,
-      doctorLess,
-      netBalance: totalIn - totalOut,
-    };
+    return { totalIn, totalOut, doctorLess, netBalance: totalIn - totalOut };
   }, [entries]);
 
-  // Compute running balance chronologically across all entries, then apply view filter
-  const ledgerRows = useMemo(() => {
-    const sorted = [...entries].sort((a, b) => (a.entryDate || '').localeCompare(b.entryDate || ''));
-    let running = 0;
-    const withBalance = sorted.map((e) => {
-      running += e.type === 'in' ? e.amount : -e.amount;
-      return {
-        ...e,
-        runningBalance: running,
-        resolvedParties: resolveCashBookParties(e, unifiedParties),
-      };
-    });
-
+  // Build chronological time-ordered ledger with exact Opening Balance roll-forward
+  const ledger = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return withBalance
-      .filter((r) => {
-        if (typeFilter === 'in' && r.type !== 'in') return false;
-        if (typeFilter === 'out' && r.type !== 'out') return false;
-        if (typeFilter === 'doctor' && r.category !== 'Doctor Investment' && !r.linkedInvestmentId) {
+    const resolvedMap = new Map<string, ReturnType<typeof resolveCashBookParties>>();
+    const getResolved = (e: CashBookEntry) => {
+      let r = resolvedMap.get(e.id);
+      if (!r) {
+        r = resolveCashBookParties(e, unifiedParties);
+        resolvedMap.set(e.id, r);
+      }
+      return r;
+    };
+
+    const result = buildCashBookLedger(
+      entries,
+      { dateFrom, dateTo, sortOrder },
+      (e) => {
+        if (typeFilter === 'in' && e.type !== 'in') return false;
+        if (typeFilter === 'out' && e.type !== 'out') return false;
+        if (typeFilter === 'doctor' && e.category !== 'Doctor Investment' && !e.linkedInvestmentId) {
           return false;
         }
         if (companyFilter !== 'ALL') {
-          const rowComp = (r.company || 'General').toUpperCase();
+          const rowComp = (e.company || 'General').toUpperCase();
           if (!rowComp.includes(companyFilter)) return false;
         }
+        const resolved = getResolved(e);
         if (
           !matchesPartyFilter(
             {
-              originalCode: r.resolvedParties.originalPartyCode,
-              originalName: r.resolvedParties.originalPartyName,
-              settlementCode: r.resolvedParties.settlementPartyCode,
-              settlementName: r.resolvedParties.settlementPartyName,
-              accountOn: r.resolvedParties.accountOn,
+              originalCode: resolved.originalPartyCode,
+              originalName: resolved.originalPartyName,
+              settlementCode: resolved.settlementPartyCode,
+              settlementName: resolved.settlementPartyName,
+              accountOn: resolved.accountOn,
             },
             {
               accountOnFilter,
@@ -265,13 +279,39 @@ export function CashBookView({
           return false;
         }
         if (q) {
-          const hay = `${r.partyName} ${r.resolvedParties.originalPartyName} ${r.resolvedParties.settlementPartyName} ${r.category} ${r.bankName || ''} ${r.chequeOrRefNo || ''} ${r.company || ''} ${r.notes || ''}`.toLowerCase();
+          const hay = `${e.partyName} ${resolved.originalPartyName} ${resolved.settlementPartyName} ${e.category} ${e.bankName || ''} ${e.chequeOrRefNo || ''} ${e.company || ''} ${e.notes || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
-      })
-      .reverse();
-  }, [entries, unifiedParties, typeFilter, companyFilter, accountOnFilter, originalPartyFilter, settlementPartyFilter, searchTerm]);
+      }
+    );
+
+    return {
+      ...result,
+      rows: result.rows.map((row) => {
+        const resolved = getResolved(row.entry);
+        const detail = buildCashBookDetailLines(
+          row.entry,
+          resolved.settlementPartyName,
+          resolved.originalPartyName,
+          resolved.isFake
+        );
+        return { ...row, resolvedParties: resolved, detail };
+      }),
+    };
+  }, [
+    entries,
+    unifiedParties,
+    dateFrom,
+    dateTo,
+    sortOrder,
+    typeFilter,
+    companyFilter,
+    accountOnFilter,
+    originalPartyFilter,
+    settlementPartyFilter,
+    searchTerm,
+  ]);
 
   const handleSelectErpParty = (partyId: string) => {
     setSelectedOriginalPartyId(partyId);
@@ -349,9 +389,10 @@ export function CashBookView({
     if (paymentMethod === 'bank' && !selectedBank) {
       setFeedback({
         kind: 'error',
-        text: activeBanks.length === 0
-          ? 'No active bank account found. Add a bank from Banks & Ledgers first.'
-          : 'Please select a Bank Account for Bank Transfer / Deposit.',
+        text:
+          activeBanks.length === 0
+            ? 'No active bank account found. Add a bank from Banks & Ledgers first.'
+            : 'Please select a Bank Account for Bank Transfer / Deposit.',
       });
       return;
     }
@@ -487,95 +528,93 @@ export function CashBookView({
     }
   };
 
+  const printedOnStr = formatCashBookDisplayDate(new Date().toISOString().slice(0, 10));
+  const fromLabel = formatCashBookDisplayDate(ledger.effectiveFrom || dateFrom || '');
+  const toLabel = formatCashBookDisplayDate(ledger.effectiveTo || dateTo || '');
+
   const handleExport = (kind: 'excel' | 'pdf' | 'whatsapp') => {
-    const headers = [
-      'Date',
-      'Type',
-      'Category',
-      'Settlement / Payment Party',
-      'Original Party (Sales)',
-      'Account On',
-      'Mode / Bank',
-      'Company',
-      'Cash In (PKR)',
-      'Cash Out (PKR)',
-      'Balance (PKR)',
-      'Notes',
+    const headers = ['S#', 'Date', 'Time', 'Detail', 'Mode', 'Receipts', 'Payments', 'Balance'];
+    const exportRows: (string | number)[][] = [
+      ['', fromLabel, '', 'Opening Balance', '', '', '', Math.round(ledger.openingBalance)],
     ];
-    const rows = [...ledgerRows].reverse().map((r) => [
-      r.entryDate,
-      r.type === 'in' ? 'Cash In' : 'Cash Out',
-      r.category,
-      r.resolvedParties.settlementPartyName,
-      r.resolvedParties.originalPartyName,
-      r.resolvedParties.isFake ? 'Fake' : 'Normal',
-      r.paymentMethod === 'bank'
-        ? `Bank${r.bankName ? `: ${r.bankName}` : ''}${r.chequeOrRefNo ? ` (Ref: ${r.chequeOrRefNo})` : ''}`
-        : 'Cash',
-      r.company || 'General',
-      r.type === 'in' ? Math.round(r.amount) : 0,
-      r.type === 'out' ? Math.round(r.amount) : 0,
-      Math.round(r.runningBalance),
-      r.notes || '—',
+    for (const r of ledger.rows) {
+      exportRows.push([
+        r.serialNo,
+        r.displayDate,
+        r.timeLabel,
+        `${r.detail.title} — ${r.detail.subtitle}`,
+        r.entry.paymentMethod === 'bank' ? 'Bank' : 'Cash',
+        r.entry.type === 'in' ? Math.round(r.entry.amount) : 0,
+        r.entry.type === 'out' ? Math.round(r.entry.amount) : 0,
+        Math.round(r.runningBalance),
+      ]);
+    }
+    exportRows.push([
+      '',
+      '',
+      '',
+      'TOTAL / CLOSING BALANCE',
+      '',
+      Math.round(ledger.totalReceipts),
+      Math.round(ledger.totalPayments),
+      Math.round(ledger.closingBalance),
     ]);
-    const file = `atlas_erp_cash_book_${new Date().toISOString().slice(0, 10)}`;
-    const reportTitle = 'Cash Book Ledger & Dual Account Settlements (PKR)';
-    const subtitle = `Net Balance: ${formatMoney(summary.netBalance, 'PKR')}`;
-    if (kind === 'excel') exportReportToExcel(file, 'Cash Book', headers, rows);
+
+    const file = `cash_book_${ledger.effectiveFrom || 'all'}_${ledger.effectiveTo || 'all'}`;
+    const reportTitle = 'CASH BOOK';
+    const subtitle = `From: ${fromLabel} To: ${toLabel} · Printed On: ${printedOnStr} · Closing Balance: ${formatMoney(ledger.closingBalance, 'PKR')}`;
+    if (kind === 'excel') exportReportToExcel(file, 'Cash Book', headers, exportRows);
     else if (kind === 'pdf') {
-      exportReportToPdf(file, companyName, reportTitle, subtitle, headers, rows);
+      exportReportToPdf(file, companyName, reportTitle, subtitle, headers, exportRows);
     } else {
       openWhatsAppPdf({
         title: reportTitle,
         subtitle,
-        buildFile: () => createReportPdfFile(file, companyName, reportTitle, subtitle, headers, rows),
+        buildFile: () => createReportPdfFile(file, companyName, reportTitle, subtitle, headers, exportRows),
       });
     }
   };
 
   return (
-    <div className="space-y-6">
-      {/* KPI Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Total Cash In (PKR)</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-green-700 tabular-nums">
-            {formatMoney(summary.totalIn, 'PKR')}
+    <div className="space-y-4">
+      {/* KPI Strip (hidden on print) */}
+      <section className="grid grid-cols-2 xl:grid-cols-4 gap-3 print:hidden">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Opening Balance</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
+            {formatMoney(ledger.openingBalance, 'PKR')}
           </div>
-          <div className="mt-2 text-xs text-slate-500">Opening cash &amp; customer receipts</div>
+          <div className="mt-1 text-[11px] text-slate-500">Brought forward before {fromLabel}</div>
         </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Total Cash Out (PKR)</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-red-700 tabular-nums">
-            {formatMoney(summary.totalOut, 'PKR')}
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Total Receipts (Cash In)</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-emerald-700 tabular-nums">
+            {formatMoney(ledger.totalReceipts, 'PKR')}
           </div>
-          <div className="mt-2 text-xs text-slate-500">Payments, expenses &amp; investments</div>
+          <div className="mt-1 text-[11px] text-slate-500">All-time In: {formatMoney(summary.totalIn, 'PKR')}</div>
         </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Doctor Investments Less</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
-            {formatMoney(summary.doctorLess, 'PKR')}
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Total Payments (Cash Out)</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-rose-700 tabular-nums">
+            {formatMoney(ledger.totalPayments, 'PKR')}
           </div>
-          <div className="mt-2 text-xs text-slate-500">Deducted via Investments &amp; Doctors</div>
+          <div className="mt-1 text-[11px] text-slate-500">Dr. Inv. Less: {formatMoney(summary.doctorLess, 'PKR')}</div>
         </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Net Cash In Hand (Balance)</div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-slate-500">Closing Balance</div>
           <div
-            className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${
-              summary.netBalance >= 0 ? 'text-slate-900' : 'text-red-700'
+            className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
+              ledger.closingBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
             }`}
           >
-            {formatMoney(summary.netBalance, 'PKR')}
+            {formatMoney(ledger.closingBalance, 'PKR')}
           </div>
-          <div className="mt-2 text-xs text-slate-500">{entries.length} ledger transactions</div>
+          <div className="mt-1 text-[11px] text-slate-500">{ledger.rows.length} entries in range</div>
         </div>
       </section>
 
-      {/* Period Lock Notice + Daily Cash Closing Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Action Bar (hidden on print) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 print:hidden">
         <div className="flex flex-wrap items-center gap-2">
           {periodLockDate && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900">
@@ -590,22 +629,331 @@ export function CashBookView({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => setShowClosingPanel((v) => !v)}
-          className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-            showClosingPanel
-              ? 'bg-slate-900 text-white border-slate-900'
-              : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
-          }`}
-        >
-          <Calculator className="w-4 h-4" />
-          <span>{showClosingPanel ? 'Hide Daily Cash Closing' : 'Daily Cash Closing & Note Counter'}</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setShowEntryForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+            >
+              {showEntryForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>{showEntryForm ? 'Hide Entry Form' : 'New Cash / Bank Entry'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowClosingPanel((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+              showClosingPanel
+                ? 'bg-emerald-700 text-white border-emerald-700'
+                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>{showClosingPanel ? 'Hide Daily Closing' : 'Daily Cash Closing'}</span>
+          </button>
+        </div>
       </div>
 
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded-lg border text-sm print:hidden ${
+            feedback.kind === 'success'
+              ? 'bg-green-50 border-green-200 text-green-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Collapsible New Entry Form */}
+      {canManage && showEntryForm && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 print:hidden">
+          <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-200">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-slate-700" />
+              <span>Post Cash Book Entry (Timestamp Recorded Automatically)</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowEntryForm(false)}
+              className="p-1 text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-slate-600">Type</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntryType('in');
+                    setCategory('Customer Receipt');
+                  }}
+                  className={`py-2 text-xs font-semibold rounded-lg border ${
+                    entryType === 'in'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Receipt (+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntryType('out');
+                    setCategory('Operating Expense');
+                  }}
+                  className={`py-2 text-xs font-semibold rounded-lg border ${
+                    entryType === 'out'
+                      ? 'bg-rose-700 text-white border-rose-700'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Payment (-)
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-slate-600">Mode</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaymentMethod('cash');
+                    setSelectedBankId('');
+                    setChequeOrRefNo('');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg border ${
+                    paymentMethod === 'cash'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  <Banknote className="w-3.5 h-3.5" />
+                  Cash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('bank')}
+                  className={`inline-flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg border ${
+                    paymentMethod === 'bank'
+                      ? 'bg-blue-700 text-white border-blue-700'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  Bank
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Entry Date</label>
+              <input
+                type="date"
+                required
+                value={entryDate}
+                onChange={(e) => setEntryDate(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as CashBookCategory)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {paymentMethod === 'bank' && (
+              <>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-blue-900">Bank Account *</label>
+                    {onOpenBanks && (
+                      <button type="button" onClick={onOpenBanks} className="text-[11px] font-semibold text-blue-700 hover:underline">
+                        + Manage
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    required
+                    value={selectedBankId}
+                    onChange={(e) => setSelectedBankId(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-blue-300 rounded-lg"
+                  >
+                    <option value="">-- Choose Bank --</option>
+                    {activeBanks.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {formatBankLabel(b)} ({formatMoney(bankBalanceMap.get(b.id) ?? b.openingBalance, 'PKR')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-blue-900 mb-1">Ref / Cheque / MCP #</label>
+                  <input
+                    type="text"
+                    value={chequeOrRefNo}
+                    onChange={(e) => setChequeOrRefNo(e.target.value)}
+                    placeholder="e.g. MCP# 50079"
+                    className="w-full px-3 py-2 text-xs font-mono border border-blue-200 rounded-lg"
+                  />
+                </div>
+              </>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Company</label>
+              <select
+                value={company}
+                onChange={(e) => setCompany(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="General">General</option>
+                {companyOptions.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Pick Party / Vendor</label>
+              <select
+                value={selectedOriginalPartyId}
+                onChange={(e) => handleSelectErpParty(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="">-- Manual / Free-Text --</option>
+                {vendors.length > 0 && (
+                  <optgroup label={`Suppliers (${vendors.length})`}>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        [VENDOR] {v.company}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label={`Customers (${unifiedParties.length})`}>
+                  {unifiedParties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.custCode ? `[${p.custCode}] ` : ''}
+                      {p.company}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Party / Title *</label>
+              <input
+                type="text"
+                required
+                value={partyName}
+                onChange={(e) => setPartyName(e.target.value)}
+                placeholder="e.g. REHMAN MEDICOSE"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Amount (PKR) *</label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                required
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="50000"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Account On</label>
+              <select
+                value={entryAccountOn}
+                disabled={!canOverrideSettlement}
+                onChange={(e) => {
+                  const mode = e.target.value as AccountOnMode;
+                  setEntryAccountOn(mode);
+                  if (mode === 'normal') setSettlementPartyId('');
+                }}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
+              >
+                <option value="normal">Normal</option>
+                <option value="fake">Fake (Dual Account)</option>
+              </select>
+            </div>
+
+            {entryAccountOn === 'fake' && (
+              <div>
+                <label className="block text-[11px] font-semibold text-amber-900 mb-1">Settlement Party *</label>
+                <select
+                  required
+                  value={settlementPartyId}
+                  disabled={!canOverrideSettlement}
+                  onChange={(e) => setSettlementPartyId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg"
+                >
+                  <option value="">-- Select Settlement --</option>
+                  {unifiedParties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.custCode ? `[${p.custCode}] ` : ''}
+                      {p.company}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className={entryAccountOn === 'fake' ? 'lg:col-span-2' : 'md:col-span-2'}>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Detail / Voucher Notes</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="e.g. Cash received from sale invoice# 41832"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving...' : 'Save Entry'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* Daily Cash Closing Panel */}
       {showClosingPanel && (
-        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
@@ -703,15 +1051,15 @@ export function CashBookView({
                   cashVariance.status === 'balanced'
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                     : cashVariance.status === 'short'
-                      ? 'bg-rose-50 border-rose-300 text-rose-800'
-                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-amber-50 border-amber-300 text-amber-900'
                 }`}
               >
                 {cashVariance.status === 'balanced'
                   ? 'BALANCED (0)'
                   : cashVariance.status === 'short'
-                    ? `SHORT: ${formatMoney(cashVariance.variance, 'PKR')}`
-                    : `EXCESS: +${formatMoney(cashVariance.variance, 'PKR')}`}
+                  ? `SHORT: ${formatMoney(cashVariance.variance, 'PKR')}`
+                  : `EXCESS: +${formatMoney(cashVariance.variance, 'PKR')}`}
               </div>
             </div>
 
@@ -749,415 +1097,81 @@ export function CashBookView({
               </div>
             )}
           </div>
-
-          {closings.length > 0 && (
-            <div className="pt-2 border-t border-slate-100">
-              <div className="text-[11px] font-semibold text-slate-500 mb-1.5">Recent Closings</div>
-              <div className="flex flex-wrap gap-2">
-                {closings.slice(0, 7).map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setClosingDate(c.closingDate)}
-                    className={`px-2 py-1 text-[11px] font-mono rounded border ${
-                      c.status === 'closed'
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                        : 'bg-slate-50 border-slate-200 text-slate-600'
-                    }`}
-                  >
-                    {c.closingDate} · {c.status.toUpperCase()} ({Math.round(c.variance)})
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
       )}
 
-      {feedback && (
-        <div
-          className={`px-4 py-3 rounded-lg border text-sm ${
-            feedback.kind === 'success'
-              ? 'bg-green-50 border-green-200 text-green-900'
-              : 'bg-red-50 border-red-200 text-red-900'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {canManage && (
-          <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <div className="pb-3 border-b border-slate-200">
-              <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                <BookOpen className="w-4 h-4 text-slate-700" />
-                <span>Post Cash Book Entry</span>
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Record Cash In (opening / recovery) or Cash Out (expenses / payments).
-              </p>
-            </div>
-
-            <form onSubmit={handleCreate} className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEntryType('in');
-                    setCategory('Customer Receipt');
-                  }}
-                  className={`py-2 text-xs font-medium rounded-lg border transition-colors ${
-                    entryType === 'in'
-                      ? 'bg-green-700 text-white border-green-700'
-                      : 'bg-white text-slate-700 border-slate-300'
-                  }`}
-                >
-                  Cash In (+)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEntryType('out');
-                    setCategory('Operating Expense');
-                  }}
-                  className={`py-2 text-xs font-medium rounded-lg border transition-colors ${
-                    entryType === 'out'
-                      ? 'bg-red-700 text-white border-red-700'
-                      : 'bg-white text-slate-700 border-slate-300'
-                  }`}
-                >
-                  Cash Out (-)
-                </button>
-              </div>
-
-              {/* Payment Mode: Cash vs Bank */}
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Mode (Cash / Bank)
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentMethod('cash');
-                      setSelectedBankId('');
-                      setChequeOrRefNo('');
-                    }}
-                    className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                      paymentMethod === 'cash'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    <Banknote className="w-3.5 h-3.5" />
-                    <span>Cash</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('bank')}
-                    className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                      paymentMethod === 'bank'
-                        ? 'bg-blue-700 text-white border-blue-700'
-                        : 'bg-white text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    <Building2 className="w-3.5 h-3.5" />
-                    <span>Bank</span>
-                  </button>
-                </div>
-              </div>
-
-              {paymentMethod === 'bank' && (
-                <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] font-semibold text-blue-900">
-                      Select Bank Account *
-                    </label>
-                    {onOpenBanks && (
-                      <button
-                        type="button"
-                        onClick={onOpenBanks}
-                        className="text-[11px] font-semibold text-blue-700 hover:underline"
-                      >
-                        + Manage Banks
-                      </button>
-                    )}
-                  </div>
-                  {activeBanks.length > 0 ? (
-                    <select
-                      required
-                      value={selectedBankId}
-                      onChange={(e) => setSelectedBankId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-300 rounded-lg text-slate-900"
-                    >
-                      <option value="">-- Choose Bank Account --</option>
-                      {activeBanks.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {formatBankLabel(b)} · Bal: {formatMoney(bankBalanceMap.get(b.id) ?? b.openingBalance, 'PKR')}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
-                      No active bank account yet. Click <strong>+ Manage Banks</strong> to add one.
-                    </div>
-                  )}
-                  <input
-                    type="text"
-                    value={chequeOrRefNo}
-                    onChange={(e) => setChequeOrRefNo(e.target.value)}
-                    placeholder="Cheque / Deposit Slip / Ref # (optional)"
-                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-blue-200 rounded-lg"
-                  />
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={entryDate}
-                    onChange={(e) => setEntryDate(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Company</label>
-                  <select
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
-                  >
-                    <option value="General">General</option>
-                    {companyOptions.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as CashBookCategory)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Select Company / ERP Party (Optional — Auto-fills Dual Account)
-                </label>
-                <select
-                  value={selectedOriginalPartyId}
-                  onChange={(e) => handleSelectErpParty(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
-                >
-                  <option value="">-- Manual / Free-Text Party Below --</option>
-                  {vendors.length > 0 && (
-                    <optgroup label={`Companies / Suppliers (${vendors.length})`}>
-                      {vendors.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          [COMPANY] {v.company}
-                          {v.name && v.name !== v.company ? ` — ${v.name}` : ''}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  <optgroup label={`Customers / Parties (${unifiedParties.length})`}>
-                    {unifiedParties.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.custCode ? `[${p.custCode}] ` : ''}
-                        {p.company}
-                        {p.accountOn === 'fake' && p.settlementPartyName ? ` (Fake -> ${p.settlementPartyName})` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Original Party / Reference Description
-                </label>
+      {/* Classic Full-Width Cash Book Ledger */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden print:border-0 print:rounded-none">
+        {/* Filter Bar (hidden on print) */}
+        <div className="p-4 border-b border-slate-200 space-y-3 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-slate-500 font-medium">From:</span>
                 <input
-                  type="text"
-                  required
-                  value={partyName}
-                  onChange={(e) => setPartyName(e.target.value)}
-                  placeholder="e.g. Opening Cash or Party Recovery"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
                 />
               </div>
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Account On</label>
-                  <select
-                    value={entryAccountOn}
-                    disabled={!canOverrideSettlement}
-                    onChange={(e) => {
-                      const mode = e.target.value as AccountOnMode;
-                      setEntryAccountOn(mode);
-                      if (mode === 'normal') setSettlementPartyId('');
-                    }}
-                    className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
-                  >
-                    <option value="normal">Normal (Post to Original Party)</option>
-                    <option value="fake">Fake (Post Payment to Settlement Account)</option>
-                  </select>
-                </div>
-
-                {entryAccountOn === 'fake' && (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-amber-900 mb-1">
-                      Payment / Settlement Account *
-                    </label>
-                    <select
-                      required
-                      value={settlementPartyId}
-                      disabled={!canOverrideSettlement}
-                      onChange={(e) => setSettlementPartyId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-amber-300 rounded-lg disabled:bg-slate-100"
-                    >
-                      <option value="">-- Select Settlement Party --</option>
-                      {unifiedParties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.custCode ? `[${p.custCode}] ` : ''}
-                          {p.company}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Amount (PKR)</label>
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-slate-500 font-medium">To:</span>
                 <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="50000"
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
                 />
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Notes (Optional)</label>
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Voucher / receipt reference"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                />
-              </div>
-
               <button
-                type="submit"
-                disabled={saving}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors"
+                type="button"
+                onClick={() => {
+                  const t = new Date().toISOString().slice(0, 10);
+                  setDateFrom(t);
+                  setDateTo(t);
+                }}
+                className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{saving ? 'Recording...' : 'Add to Cash Book'}</span>
+                Today
               </button>
-            </form>
-          </section>
-        )}
-
-        <section
-          className={`${
-            canManage ? 'lg:col-span-8' : 'lg:col-span-12'
-          } bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col`}
-        >
-          <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative min-w-[200px] flex-1 max-w-xs">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search party, category, notes..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value as 'all' | 'in' | 'out' | 'doctor')}
-                aria-label="Filter cash entry type"
-                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              {(dateFrom || dateTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                  }}
+                  className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-900"
+                >
+                  All Dates
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-slate-800"
+                title="Toggle chronological entry-time sorting"
               >
-                <option value="all">All Entries</option>
-                <option value="in">Cash In Only</option>
-                <option value="out">Cash Out Only</option>
-                <option value="doctor">Doctor Investments Less</option>
-              </select>
-
-              <select
-                value={companyFilter}
-                onChange={(e) => setCompanyFilter(e.target.value)}
-                aria-label="Filter cash book company"
-                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-              >
-                <option value="ALL">All Companies</option>
-                {companyOptions.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={accountOnFilter}
-                onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
-                aria-label="Filter dual account mode"
-                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-              >
-                <option value="ALL">Account On: All</option>
-                <option value="normal">Normal Only</option>
-                <option value="fake">Fake (Dual Account)</option>
-              </select>
-
-              <input
-                type="text"
-                value={originalPartyFilter}
-                onChange={(e) => setOriginalPartyFilter(e.target.value)}
-                placeholder="Original Party..."
-                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg w-36"
-              />
-
-              <input
-                type="text"
-                value={settlementPartyFilter}
-                onChange={(e) => setSettlementPartyFilter(e.target.value)}
-                placeholder="Settlement Party..."
-                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg w-36"
-              />
+                <ArrowDownUp className="w-3.5 h-3.5" />
+                <span>{sortOrder === 'asc' ? 'Time: Oldest → Newest' : 'Time: Newest → Oldest'}</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                disabled={ledger.rows.length === 0 && ledger.openingBalance === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleExport('excel')}
-                disabled={ledgerRows.length === 0}
+                disabled={ledger.rows.length === 0}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -1166,7 +1180,7 @@ export function CashBookView({
               <button
                 type="button"
                 onClick={() => handleExport('pdf')}
-                disabled={ledgerRows.length === 0}
+                disabled={ledger.rows.length === 0}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg"
               >
                 <FileText className="w-3.5 h-3.5" />
@@ -1175,7 +1189,7 @@ export function CashBookView({
               <button
                 type="button"
                 onClick={() => handleExport('whatsapp')}
-                disabled={ledgerRows.length === 0}
+                disabled={ledger.rows.length === 0}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
@@ -1184,99 +1198,174 @@ export function CashBookView({
             </div>
           </div>
 
-          {ledgerRows.length === 0 ? (
-            <div className="p-10 text-center text-sm text-slate-500">
-              No Cash Book transactions recorded yet. Add an Opening Balance or record a Doctor Investment to see automatic cash flow.
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search party, invoice#, bank, ref..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                  <tr>
-                    <th className="py-3 px-4 font-medium">Date</th>
-                    <th className="py-3 px-4 font-medium">Settlement Party (Payment)</th>
-                    <th className="py-3 px-4 font-medium">Original Party (Sales)</th>
-                    <th className="py-3 px-4 font-medium">Company</th>
-                    <th className="py-3 px-4 font-medium text-right">Cash In</th>
-                    <th className="py-3 px-4 font-medium text-right">Cash Out</th>
-                    <th className="py-3 px-4 font-medium text-right">Balance (PKR)</th>
-                    {canManage && <th className="py-3 px-4 font-medium text-right">Action</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {ledgerRows.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50">
-                      <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
-                        {row.entryDate}
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as 'all' | 'in' | 'out' | 'doctor')}
+              aria-label="Filter cash entry type"
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="all">All Entries</option>
+              <option value="in">Receipts Only</option>
+              <option value="out">Payments Only</option>
+              <option value="doctor">Doctor Investments Less</option>
+            </select>
+            <select
+              value={companyFilter}
+              onChange={(e) => setCompanyFilter(e.target.value)}
+              aria-label="Filter cash book company"
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="ALL">All Companies</option>
+              {companyOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              value={accountOnFilter}
+              onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
+              aria-label="Filter dual account mode"
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="ALL">Account On: All</option>
+              <option value="normal">Normal Only</option>
+              <option value="fake">Fake (Dual Account)</option>
+            </select>
+            <input
+              type="text"
+              value={originalPartyFilter}
+              onChange={(e) => setOriginalPartyFilter(e.target.value)}
+              placeholder="Original Party..."
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg w-36"
+            />
+            <input
+              type="text"
+              value={settlementPartyFilter}
+              onChange={(e) => setSettlementPartyFilter(e.target.value)}
+              placeholder="Settlement Party..."
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg w-36"
+            />
+          </div>
+        </div>
+
+        {/* Classic Printed Sheet Header */}
+        <div className="px-4 pt-3 pb-2 bg-white text-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+            <span>
+              From: {fromLabel} &nbsp;&nbsp; To: {toLabel}
+            </span>
+            <span className="text-sm uppercase tracking-wider font-extrabold underline">
+              CASH BOOK {companyName ? `— ${companyName}` : ''}
+            </span>
+            <span>
+              Page No 1 of 1 &nbsp;&nbsp; Printed On: {printedOnStr}
+            </span>
+          </div>
+        </div>
+
+        {/* Classic Bordered Cash Book Table */}
+        <div className="overflow-x-auto px-3 pb-4 print:px-0 print:pb-0">
+          <table className="w-full border-collapse border border-slate-500 text-xs print:text-[10px]">
+            <thead>
+              <tr className="bg-slate-100 text-slate-900 font-bold uppercase text-[11px] print:text-[9.5px]">
+                <th className="border border-slate-500 px-2 py-1.5 text-right w-12">S#</th>
+                <th className="border border-slate-500 px-2 py-1.5 text-center w-32">DATE &amp; TIME</th>
+                <th className="border border-slate-500 px-3 py-1.5 text-left">DETAIL</th>
+                <th className="border border-slate-500 px-2.5 py-1.5 text-right w-28">RECEIPTS</th>
+                <th className="border border-slate-500 px-2.5 py-1.5 text-right w-28">PAYMENTS</th>
+                <th className="border border-slate-500 px-2.5 py-1.5 text-right w-32">BALANCE</th>
+                {canManage && (
+                  <th className="border border-slate-500 px-2 py-1.5 text-center w-16 print:hidden">DEL</th>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {/* Opening Balance Row */}
+              <tr className="bg-slate-50/70 font-semibold text-slate-900">
+                <td className="border border-slate-500 px-2 py-1.5 text-right" />
+                <td className="border border-slate-500 px-2 py-1.5 text-center font-mono whitespace-nowrap">
+                  {fromLabel}
+                </td>
+                <td className="border border-slate-500 px-3 py-1.5">Opening Balance</td>
+                <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono" />
+                <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono" />
+                <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums font-bold">
+                  {fmtWhole(ledger.openingBalance)}
+                </td>
+                {canManage && <td className="border border-slate-500 px-2 py-1.5 print:hidden" />}
+              </tr>
+
+              {ledger.rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={canManage ? 7 : 6}
+                    className="border border-slate-500 py-10 text-center text-sm text-slate-500"
+                  >
+                    No Cash Book transactions recorded for this filter.
+                  </td>
+                </tr>
+              ) : (
+                ledger.rows.map((row) => {
+                  const e = row.entry;
+                  return (
+                    <tr key={e.id} className="hover:bg-slate-50/80 text-slate-900 align-top">
+                      <td className="border border-slate-500 px-2 py-1.5 text-right font-mono tabular-nums font-medium">
+                        {row.serialNo}
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">
-                          {row.resolvedParties.settlementPartyName}
+                      <td className="border border-slate-500 px-2 py-1.5 text-center font-mono whitespace-nowrap">
+                        <div>{row.displayDate}</div>
+                        <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-blue-800">
+                          <Clock className="w-2.5 h-2.5 shrink-0 print:hidden" />
+                          <span>{row.timeLabel}</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-0.5">
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                              row.paymentMethod === 'bank'
-                                ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            }`}
-                          >
-                            {row.paymentMethod === 'bank' ? 'Bank' : 'Cash'}
-                          </span>
-                          {row.paymentMethod === 'bank' && row.bankName && (
-                            <span className="font-medium text-blue-700">
-                              {row.bankName}
-                              {row.chequeOrRefNo ? ` · #${row.chequeOrRefNo}` : ''}
-                            </span>
-                          )}
-                          <span>
-                            {row.category}
-                            {row.notes ? ` · ${row.notes}` : ''}
-                          </span>
+                      </td>
+                      <td className="border border-slate-500 px-3 py-1.5">
+                        <div className="font-bold underline text-slate-950 leading-snug">
+                          {row.detail.title}
+                        </div>
+                        <div className="text-[11px] text-slate-700 leading-snug mt-0.5">
+                          {row.detail.subtitle}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-xs">
-                        {row.resolvedParties.isFake ? (
-                          <div>
-                            <div className="font-semibold text-amber-800">
-                              {row.resolvedParties.originalPartyName}
-                            </div>
-                            <div className="text-[11px] text-slate-500">Account On: Fake</div>
-                          </div>
-                        ) : (
-                          <span className="text-slate-600">{row.resolvedParties.originalPartyName}</span>
-                        )}
+                      <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums font-medium text-emerald-900">
+                        {e.type === 'in' ? fmtWhole(e.amount) : 0}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                        {row.company || 'General'}
+                      <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums font-medium text-rose-900">
+                        {e.type === 'out' ? fmtWhole(e.amount) : 0}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-green-700 tabular-nums">
-                        {row.type === 'in' ? formatMoney(row.amount, 'PKR') : '—'}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-red-700 tabular-nums">
-                        {row.type === 'out' ? formatMoney(row.amount, 'PKR') : '—'}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                        {formatMoney(row.runningBalance, 'PKR')}
+                      <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {fmtWhole(row.runningBalance)}
                       </td>
                       {canManage && (
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {row.linkedInvestmentId ? (
-                            <span className="text-[11px] text-slate-400">Linked Inv.</span>
-                          ) : confirmDeleteId === row.id ? (
+                        <td className="border border-slate-500 px-2 py-1.5 text-center whitespace-nowrap print:hidden">
+                          {e.linkedInvestmentId ? (
+                            <span className="text-[10px] text-slate-400">Inv</span>
+                          ) : confirmDeleteId === e.id ? (
                             <button
                               type="button"
-                              onClick={() => handleDelete(row)}
-                              className="px-2 py-0.5 text-xs font-medium bg-red-600 text-white rounded"
+                              onClick={() => handleDelete(e)}
+                              className="px-1.5 py-0.5 text-[10px] font-semibold bg-red-600 text-white rounded"
                             >
-                              Confirm
+                              OK
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteId(row.id)}
-                              aria-label={`Delete cash entry for ${row.partyName}`}
-                              className="p-1 text-slate-400 hover:text-red-600"
+                              onClick={() => setConfirmDeleteId(e.id)}
+                              aria-label={`Delete cash entry for ${e.partyName}`}
+                              className="p-1 text-slate-400 hover:text-red-700"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1284,13 +1373,30 @@ export function CashBookView({
                         </td>
                       )}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
+                  );
+                })
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="bg-slate-100 font-bold text-slate-950">
+                <td colSpan={3} className="border border-slate-500 px-3 py-1.5 text-right uppercase text-[11px]">
+                  TOTAL / CLOSING BALANCE
+                </td>
+                <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums text-emerald-900">
+                  {fmtWhole(ledger.totalReceipts)}
+                </td>
+                <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums text-rose-900">
+                  {fmtWhole(ledger.totalPayments)}
+                </td>
+                <td className="border border-slate-500 px-2.5 py-1.5 text-right font-mono tabular-nums">
+                  {fmtWhole(ledger.closingBalance)}
+                </td>
+                {canManage && <td className="border border-slate-500 px-2 py-1.5 print:hidden" />}
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }
