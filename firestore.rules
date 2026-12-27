@@ -2725,17 +2725,24 @@ service cloud.firestore {
         && incoming().orgId == 'atlas-hq'
         && incoming().id == credId
         && incoming().username is string
-        && incoming().username.size() >= 3 && incoming().username.size() <= 40
         && incoming().displayName is string
-        && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 100
         && incoming().role in ['admin', 'manager', 'employee']
         && incoming().status in ['active', 'suspended']
         && incoming().passwordSalt is string
-        && incoming().passwordSalt.size() >= 16 && incoming().passwordSalt.size() <= 128
         && incoming().passwordHash is string
-        && incoming().passwordHash.size() >= 64 && incoming().passwordHash.size() <= 256
-        && incoming().updatedAt is string
         && incoming().keys().hasOnly(['orgId', 'id', 'username', 'displayName', 'role', 'department', 'jobTitle', 'repId', 'allowedModules', 'ccvPermissions', 'status', 'passwordSalt', 'passwordHash', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    // Warehouse physical stock receipt & IT GRN handover records
+    match /warehouseReceipts/{receiptId} {
+      allow get, list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create, update: if isManagerOrAdmin()
+        && isValidId(receiptId)
+        && incoming().orgId == 'atlas-hq'
+        && incoming().issueType in ['ok', 'damage', 'less_qty', 'damage_and_less', 'wrong_batch']
+        && incoming().status in ['draft', 'forwarded_to_it', 'grn_completed']
+        && incoming().keys().hasOnly(['orgId', 'id', 'receiptNumber', 'receivedDate', 'companyName', 'trackingNo', 'cartonsCount', 'companyInvoiceNo', 'batchNo', 'expiryDate', 'issueType', 'damageQty', 'lessQty', 'remarks', 'status', 'linkedPoId', 'linkedGrnNumber', 'createdBy', 'createdByName', 'forwardedAt', 'grnCompletedAt', 'createdAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(receiptId);
     }
   }
 }

@@ -26,6 +26,7 @@ import {
   SalesRepTarget,
   StockBatch,
   Vendor,
+  WarehouseStockReceipt,
 } from '../types/erp';
 
 export interface ErpBackupDataset {
@@ -54,6 +55,7 @@ export interface ErpBackupDataset {
   ccvInvoiceLocks?: CCVInvoiceLock[];
   ccvNotifications?: CCVNotification[];
   salesmen?: SalesmanDocument[];
+  warehouseReceipts?: WarehouseStockReceipt[];
 }
 
 export type BackupTrigger = 'auto_30m' | 'auto_15m' | 'manual' | 'pre_update';

@@ -41,6 +41,7 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   sales_offers: 'O1',
   expiry_offers: 'O2',
   short_expiry: 'O3',
+  warehouse_receipts: 'W1',
   license_alerts: 'L2',
   reorder_planner: 'P3',
   returns_hub: 'K3',

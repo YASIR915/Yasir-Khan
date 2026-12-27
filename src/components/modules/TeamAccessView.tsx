@@ -26,7 +26,13 @@ import {
   UserRole,
   UserStatus,
 } from '../../types/erp';
-import { DEFAULT_MANAGER_CCV_PERMISSIONS, PERMISSION_MATRIX, ROLE_META } from '../../lib/rbac';
+import {
+  DEFAULT_MANAGER_CCV_PERMISSIONS,
+  PERMISSION_MATRIX,
+  ROLE_META,
+  WAREHOUSE_CCV_PERMISSIONS,
+  WAREHOUSE_ONLY_MODULES,
+} from '../../lib/rbac';
 import {
   ActorContext,
   cleanWorkspaceData,
@@ -179,25 +185,31 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     loadData();
   }, []);
 
-  const openNewCredentialModal = (presetRole: UserRole = 'employee') => {
+  const openNewCredentialModal = (presetRole: UserRole | 'warehouse' = 'employee') => {
+    const isWarehouse = presetRole === 'warehouse';
+    const resolvedRole: UserRole = isWarehouse ? 'manager' : presetRole;
     setEditingCred(null);
     setErrorMsg(null);
     setCredForm({
       username: '',
       password: '',
       displayName: '',
-      role: presetRole,
-      department: presetRole === 'manager' ? 'Operations' : 'Field Sales',
-      jobTitle: presetRole === 'manager' ? 'Manager' : 'Medical Sales Rep',
+      role: resolvedRole,
+      department: isWarehouse ? 'Warehouse' : resolvedRole === 'manager' ? 'Operations' : 'Field Sales',
+      jobTitle: isWarehouse ? 'Warehouse Team' : resolvedRole === 'manager' ? 'Manager' : 'Medical Sales Rep',
       repId: '',
       status: 'active',
-      customAccess: presetRole === 'employee',
-      allowedModules:
-        presetRole === 'employee'
-          ? [...BOOKER_ONLY_MODULES]
-          : ASSIGNABLE_MODULES.map((m) => m.id),
-      ccvPermissions:
-        presetRole === 'manager' ? [...DEFAULT_MANAGER_CCV_PERMISSIONS] : [],
+      customAccess: isWarehouse || resolvedRole === 'employee',
+      allowedModules: isWarehouse
+        ? [...WAREHOUSE_ONLY_MODULES]
+        : resolvedRole === 'employee'
+        ? [...BOOKER_ONLY_MODULES]
+        : ASSIGNABLE_MODULES.map((m) => m.id),
+      ccvPermissions: isWarehouse
+        ? [...WAREHOUSE_CCV_PERMISSIONS]
+        : resolvedRole === 'manager'
+        ? [...DEFAULT_MANAGER_CCV_PERMISSIONS]
+        : [],
     });
     setShowCredModal(true);
   };
@@ -618,7 +630,15 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
               Share the published app link with anyone — when they open it, they can sign in directly with these usernames and passwords (no Gmail needed). Sales Invoices remain Admin-only.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openNewCredentialModal('warehouse')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 rounded-lg"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>+ Warehouse Login</span>
+            </button>
             <button
               type="button"
               onClick={() => openNewCredentialModal('manager')}
@@ -1573,6 +1593,22 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
                   {credForm.customAccess && (
                     <>
                       <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCredForm({
+                              ...credForm,
+                              role: 'manager',
+                              department: 'Warehouse',
+                              jobTitle: credForm.jobTitle || 'Warehouse Team',
+                              allowedModules: [...WAREHOUSE_ONLY_MODULES],
+                              ccvPermissions: [...WAREHOUSE_CCV_PERMISSIONS],
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-md hover:bg-amber-100"
+                        >
+                          Warehouse Team Only
+                        </button>
                         <button
                           type="button"
                           onClick={() => setCredForm({ ...credForm, allowedModules: [...BOOKER_ONLY_MODULES] })}

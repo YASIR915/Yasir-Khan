@@ -37,6 +37,7 @@ export type ModuleId =
   | 'ccv_reports'
   | 'ccv_unassigned'
   | 'ccv_warehouse'
+  | 'warehouse_receipts'
   | 'salesman_new'
   | 'salesman_list'
   | 'salesman_reports'
@@ -120,6 +121,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_handed_over', label: 'CCV Handed Over', category: 'Operations' },
   { id: 'ccv_unassigned', label: 'Unassigned Invoices (CCV)', category: 'Operations' },
   { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
+  { id: 'warehouse_receipts', label: 'Warehouse Stock Receipts & Expiry', category: 'Operations' },
   { id: 'salesman_new', label: 'New Salesman', category: 'Operations' },
   { id: 'salesman_list', label: 'Salesman List', category: 'Operations' },
   { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },
@@ -1646,6 +1648,42 @@ export interface AvailabilityDocument {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type WarehouseReceiptIssueType =
+  | 'ok'
+  | 'damage'
+  | 'less_qty'
+  | 'damage_and_less'
+  | 'wrong_batch';
+
+export type WarehouseReceiptStatus = 'draft' | 'forwarded_to_it' | 'grn_completed';
+
+export interface WarehouseStockReceipt {
+  id: string;
+  orgId: string;
+  receiptNumber: string;
+  receivedDate: string;
+  companyName: string;
+  trackingNo: string;
+  cartonsCount: number;
+  companyInvoiceNo?: string;
+  batchNo?: string;
+  expiryDate?: string;
+  issueType: WarehouseReceiptIssueType;
+  damageQty?: number;
+  lessQty?: number;
+  remarks: string;
+  status: WarehouseReceiptStatus;
+  forwardedAt?: string;
+  linkedPoId?: string;
+  linkedGrnNumber?: string;
+  grnCompletedAt?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 
 
 

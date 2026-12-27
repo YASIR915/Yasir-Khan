@@ -76,6 +76,7 @@ interface SidebarProps {
   pendingReturnCount?: number;
   activeRecallCount?: number;
   damageHoldCount?: number;
+  warehouseReceiptsForwardedCount?: number;
   isOnline?: boolean;
   pendingOutboxCount?: number;
   syncingOutbox?: boolean;
@@ -115,6 +116,7 @@ export function Sidebar({
   pendingReturnCount = 0,
   activeRecallCount = 0,
   damageHoldCount = 0,
+  warehouseReceiptsForwardedCount = 0,
   isOnline = true,
   syncingOutbox = false,
   onSyncNow,
@@ -180,6 +182,7 @@ export function Sidebar({
       icon: Package,
       items: [
         { id: 'inventory', label: 'Inventory', icon: Package },
+        { id: 'warehouse_receipts', label: 'Warehouse Receipts & Expiry', icon: ClipboardList },
         { id: 'procurement', label: 'Purchases & GRN', icon: Truck },
         { id: 'items', label: 'Item List (Code/TP/Cost/%)', icon: ListOrdered },
         { id: 'reorder_planner', label: 'Auto Reorder Suggestions', icon: ShoppingCart },
@@ -279,6 +282,20 @@ export function Sidebar({
     }
     if (id === 'ccv_warehouse' && unreadCcvNotifCount > 0) {
       return { count: unreadCcvNotifCount, critical: false, title: 'Unread warehouse alerts' };
+    }
+    if (id === 'warehouse_receipts' && warehouseReceiptsForwardedCount > 0) {
+      return {
+        count: warehouseReceiptsForwardedCount,
+        critical: false,
+        title: 'Forwarded receipts pending GRN',
+      };
+    }
+    if (id === 'procurement' && warehouseReceiptsForwardedCount > 0) {
+      return {
+        count: warehouseReceiptsForwardedCount,
+        critical: false,
+        title: 'Warehouse receipts ready for GRN',
+      };
     }
     if (id === 'batch_recall' && activeRecallCount > 0) {
       return { count: activeRecallCount, critical: true, title: 'Active batch recalls' };

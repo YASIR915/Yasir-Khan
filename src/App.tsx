@@ -159,6 +159,7 @@ import {
   StockBatch,
   UserRole,
   Vendor,
+  WarehouseStockReceipt,
   getEffectiveCompanies,
 } from './types/erp';
 import {
@@ -202,6 +203,8 @@ import {
   fetchCCVInvoiceLocks,
   fetchCCVNotifications,
 } from './lib/ccvService';
+import { fetchWarehouseReceipts } from './lib/warehouseReceiptService';
+import { WarehouseReceiptsView } from './components/modules/WarehouseReceiptsView';
 import {
   fetchWorkspaceFromServer,
   saveBackupToServer,
@@ -260,6 +263,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   sales_offers: 'Sales Offers & Discount / Bonus Approvals',
   expiry_offers: 'Expiry & Batch Stock Offers (Company Mail Rules)',
   short_expiry: 'Expired & Short-Expiry Stock Reminders',
+  warehouse_receipts: 'Warehouse Stock Receipts, Expiry Intimation & Physical Stock',
   license_alerts: 'Drug License & Form-9 Expiry Alerts',
   reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
   returns_hub: 'Return Pickup & Warehouse Verification (SRN / PRN)',
@@ -367,6 +371,7 @@ function ErpWorkspace() {
   const [ccvNotifications, setCcvNotifications] = useState<CCVNotification[]>([]);
   const [salesmen, setSalesmen] = useState<SalesmanDocument[]>([]);
   const [availabilities, setAvailabilities] = useState<AvailabilityDocument[]>([]);
+  const [warehouseReceipts, setWarehouseReceipts] = useState<WarehouseStockReceipt[]>([]);
   const [extensionsState, setExtensionsState] = useState<ErpExtensionsState>(() => loadExtensionsLocal());
   const [actionBanner, setActionBanner] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
 
@@ -533,6 +538,7 @@ function ErpWorkspace() {
       setCcvInvoiceLocks(restrictedMR ? [] : ds.ccvInvoiceLocks || []);
       setCcvNotifications(restrictedMR ? [] : ds.ccvNotifications || []);
       setSalesmen(ds.salesmen || []);
+      setWarehouseReceipts(restrictedMR ? [] : ds.warehouseReceipts || []);
     },
     [effectiveRole]
   );
@@ -617,6 +623,7 @@ function ErpWorkspace() {
           ccvInvoiceLocks: ws.ccvInvoiceLocks || [],
           ccvNotifications: ws.ccvNotifications || [],
           salesmen: ws.salesmen || [],
+          warehouseReceipts: ws.warehouseReceipts || [],
         };
         const remainingQueue = await getOfflineQueue();
         const patched =
@@ -744,6 +751,7 @@ function ErpWorkspace() {
         batchRecallList,
         damagedStockList,
         availabilityList,
+        warehouseReceiptList,
             ] = await Promise.all([
         safeFetch('settings', () => fetchOrgSettings(), DEFAULT_SETTINGS),
         safeFetch('customers', () => fetchCustomers(), [] as Customer[]),
@@ -802,6 +810,9 @@ function ErpWorkspace() {
         isRestrictedMR ? Promise.resolve([] as BatchRecall[]) : fetchBatchRecalls().catch(() => [] as BatchRecall[]),
         isRestrictedMR ? Promise.resolve([] as DamagedStockEntry[]) : fetchDamagedStock().catch(() => [] as DamagedStockEntry[]),
         isRestrictedMR ? Promise.resolve([] as AvailabilityDocument[]) : fetchAvailabilities().catch(() => [] as AvailabilityDocument[]),
+        isRestrictedMR
+          ? Promise.resolve([] as WarehouseStockReceipt[])
+          : safeFetch('warehouseReceipts', () => fetchWarehouseReceipts(), [] as WarehouseStockReceipt[]),
       ]);
 
       if (attemptedQueries > 0 && offlineErrorsCount === attemptedQueries) {
@@ -860,6 +871,7 @@ function ErpWorkspace() {
         ccvInvoiceLocks: ccvLockList,
         ccvNotifications: ccvNotifList,
         salesmen: salesmenList,
+        warehouseReceipts: warehouseReceiptList,
       };
       const remainingQueue = await getOfflineQueue();
       const syncedDataset =
@@ -1440,6 +1452,7 @@ function ErpWorkspace() {
       ccvs,
       ccvInvoiceLocks,
       ccvNotifications,
+      warehouseReceipts,
     };
   }, [
     settings,
@@ -1466,6 +1479,7 @@ function ErpWorkspace() {
     ccvs,
     ccvInvoiceLocks,
     ccvNotifications,
+    warehouseReceipts,
   ]);
 
   // Trigger browser alert & chime once per newly arrived unseen warehouse CCV notification
@@ -1910,6 +1924,7 @@ function ErpWorkspace() {
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
           ccvLabel={settings.ccvLabel || 'CCV'}
           unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
+          warehouseReceiptsForwardedCount={warehouseReceipts.filter((r) => r.status === 'forwarded_to_it').length}
           expiryAlertCount={expiryAlertSummary.attentionCount}
           hasExpiredStock={expiryAlertSummary.expired.length > 0}
           licenseAlertCount={licenseAlertSummary.attentionCount}
@@ -2426,6 +2441,22 @@ function ErpWorkspace() {
             />
           )}
 
+          {activeModule === 'warehouse_receipts' && canAccessModule(effectiveRole, 'warehouse_receipts', customModules) && (
+            <WarehouseReceiptsView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              companies={effectiveCompanies}
+              stockBatches={stockBatches}
+              warehouseReceipts={warehouseReceipts}
+              alertDays={expiryAlertDays}
+              onChangeAlertDays={setExpiryAlertDays}
+              unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
+              onOpenCcvWarehouse={() => setActiveModule('ccv_warehouse')}
+              onReload={loadWorkspaceData}
+            />
+          )}
+
           {activeModule === 'license_alerts' && canAccessModule(effectiveRole, 'license_alerts', customModules) && (
             <LicenseAlertsView
               customers={customers}
@@ -2924,6 +2955,8 @@ function ErpWorkspace() {
               purchaseOrders={purchaseOrders}
               cashBookEntries={cashBookEntries}
               products={products}
+              warehouseReceipts={warehouseReceipts}
+              onOpenWarehouseReceipts={() => setActiveModule('warehouse_receipts')}
               onReload={loadWorkspaceData}
             />
           )}

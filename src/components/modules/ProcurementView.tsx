@@ -32,7 +32,13 @@ import {
   PurchaseOrderStatus,
   UserRole,
   Vendor,
+  WarehouseStockReceipt,
 } from '../../types/erp';
+import {
+  ISSUE_TYPE_LABELS,
+  buildGrnRemarksFromReceipt,
+  markWarehouseReceiptGrnCompleted,
+} from '../../lib/warehouseReceiptService';
 import { VendorLedgerView } from './VendorLedgerView';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
 import {
@@ -79,6 +85,8 @@ interface ProcurementViewProps {
   purchaseOrders: PurchaseOrder[];
   cashBookEntries?: CashBookEntry[];
   products: Product[];
+  warehouseReceipts?: WarehouseStockReceipt[];
+  onOpenWarehouseReceipts?: () => void;
   onReload: () => Promise<void>;
 }
 
@@ -118,6 +126,8 @@ export function ProcurementView({
   purchaseOrders,
   cashBookEntries = [],
   products,
+  warehouseReceipts = [],
+  onOpenWarehouseReceipts,
   onReload,
 }: ProcurementViewProps) {
   const [tab, setTab] = useState<'orders' | 'tax_summary' | 'vendor_ledger' | 'vendors'>('orders');
@@ -149,7 +159,18 @@ export function ProcurementView({
   const [wht236gRate, setWht236gRate] = useState<number>(DEFAULT_WHT_236G_RATE);
   const [cartonAdjustmentReason, setCartonAdjustmentReason] = useState('');
   const [poRemarks, setPoRemarks] = useState('');
+  const [linkedReceiptId, setLinkedReceiptId] = useState('');
   const [items, setItems] = useState<DraftPoLine[]>([]);
+
+  const forwardedReceipts = useMemo(
+    () => warehouseReceipts.filter((r) => r.status === 'forwarded_to_it'),
+    [warehouseReceipts]
+  );
+
+  const selectedLinkedReceipt = useMemo(
+    () => warehouseReceipts.find((r) => r.id === linkedReceiptId) || null,
+    [warehouseReceipts, linkedReceiptId]
+  );
 
   // PO inspect / receive / edit tracking modal
   const [inspectPo, setInspectPo] = useState<PurchaseOrder | null>(null);
@@ -366,7 +387,46 @@ export function ProcurementView({
     };
   };
 
-  const openNewPoModal = () => {
+  const applyWarehouseReceiptToPoForm = (receipt: WarehouseStockReceipt | null) => {
+    if (!receipt) {
+      setLinkedReceiptId('');
+      return;
+    }
+    setLinkedReceiptId(receipt.id);
+    const normComp = receipt.companyName.trim().toLowerCase();
+    const matchedVendor =
+      vendors.find((v) => v.company.trim().toLowerCase() === normComp) ||
+      vendors.find(
+        (v) =>
+          v.company.trim().toLowerCase().includes(normComp) ||
+          normComp.includes(v.company.trim().toLowerCase())
+      );
+    if (matchedVendor) {
+      setVendorId(matchedVendor.id);
+      syncPoDualFromVendor(matchedVendor.id);
+    }
+    if (receipt.companyInvoiceNo) {
+      setCompanyInvoiceNo(receipt.companyInvoiceNo);
+    }
+    if (receipt.receivedDate) {
+      setOrderDate(receipt.receivedDate);
+    }
+    if (receipt.issueType !== 'ok') {
+      const issueLabel = ISSUE_TYPE_LABELS[receipt.issueType] || receipt.issueType;
+      const qtyParts = [
+        receipt.damageQty ? `Damage: ${receipt.damageQty}` : '',
+        receipt.lessQty ? `Less: ${receipt.lessQty}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      setCartonAdjustmentReason(
+        `${issueLabel}${qtyParts ? ` (${qtyParts})` : ''}${receipt.remarks ? ` - ${receipt.remarks}` : ''}`.slice(0, 220)
+      );
+    }
+    setPoRemarks(buildGrnRemarksFromReceipt(receipt));
+  };
+
+  const openNewPoModal = (prefillReceipt?: WarehouseStockReceipt) => {
     setErrorMsg(null);
     setNoticeMsg(null);
     const v = vendors.find((x) => x.status === 'active') || vendors[0];
@@ -384,7 +444,11 @@ export function ProcurementView({
     setWht236gRate(DEFAULT_WHT_236G_RATE);
     setCartonAdjustmentReason('');
     setPoRemarks('');
+    setLinkedReceiptId('');
     setItems(p ? [makeBlankLine(p)] : []);
+    if (prefillReceipt) {
+      applyWarehouseReceiptToPoForm(prefillReceipt);
+    }
     setShowPoModal(true);
   };
 
@@ -450,7 +514,7 @@ export function ProcurementView({
       const nextPoNum = `${settings.poPrefix || 'PO'}-${4001 + purchaseOrders.length}`;
       const enforcedStatus: PurchaseOrderStatus = rbac.canApprovePO(role) ? poStatus : 'pending_approval';
       let assignedGrn = nextGrnPreview.grnNumber;
-      await createPurchaseOrderWithItems(actor, {
+      const createdPoId = await createPurchaseOrderWithItems(actor, {
         poNumber: nextPoNum,
         grnNumber: nextGrnPreview.grnNumber,
         grnYear: nextGrnPreview.year,
@@ -479,10 +543,17 @@ export function ProcurementView({
           : undefined,
         items: validLines,
       });
+      if (selectedLinkedReceipt) {
+        await markWarehouseReceiptGrnCompleted(actor, selectedLinkedReceipt, {
+          poId: typeof createdPoId === 'string' ? createdPoId : undefined,
+          grnNumber: assignedGrn,
+        });
+      }
+      setLinkedReceiptId('');
       setShowPoModal(false);
       await onReload();
       setNoticeMsg(
-        `Purchase saved with auto-generated ${assignedGrn}${companyInvoiceNo.trim() ? ` (Comp Inv: ${companyInvoiceNo.trim()})` : ''}.`
+        `Purchase saved with auto-generated ${assignedGrn}${companyInvoiceNo.trim() ? ` (Comp Inv: ${companyInvoiceNo.trim()})` : ''}${selectedLinkedReceipt ? ` · Linked WH Receipt ${selectedLinkedReceipt.receiptNumber} marked completed` : ''}.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create purchase/GRN.');
@@ -990,7 +1061,7 @@ export function ProcurementView({
           {tab === 'orders' && (
             <button
               type="button"
-              onClick={openNewPoModal}
+              onClick={() => openNewPoModal()}
               disabled={vendors.length === 0 || products.length === 0}
               className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
@@ -1122,6 +1193,76 @@ export function ProcurementView({
 
       {/* Purchases & GRN List */}
       {tab === 'orders' && (
+        <div className="space-y-4">
+          {forwardedReceipts.length > 0 && (
+            <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-blue-950">
+                    Forwarded from Warehouse Team — Ready for GRN ({forwardedReceipts.length})
+                  </h3>
+                  <p className="text-xs text-blue-800">
+                    Click <strong>Create GRN (Pre-filled)</strong> to load company, tracking/bilty, cartons, and damage/less qty remarks directly into the GRN form.
+                  </p>
+                </div>
+                {onOpenWarehouseReceipts && (
+                  <button
+                    type="button"
+                    onClick={onOpenWarehouseReceipts}
+                    className="px-2.5 py-1 text-xs font-semibold bg-white border border-blue-300 text-blue-900 rounded-lg hover:bg-blue-100"
+                  >
+                    Open Warehouse Receipts
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {forwardedReceipts.map((r) => (
+                  <div
+                    key={r.id}
+                    className="bg-white border border-blue-200 rounded-lg p-3 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 text-xs space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-bold text-slate-900">{r.receiptNumber}</span>
+                        <span className="font-semibold text-blue-900">{r.companyName}</span>
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${
+                            r.issueType === 'ok'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {ISSUE_TYPE_LABELS[r.issueType] || r.issueType}
+                        </span>
+                      </div>
+                      <div className="text-slate-600 font-mono">
+                        Track: {r.trackingNo} · Cartons: {r.cartonsCount}
+                        {r.companyInvoiceNo ? ` · Inv: ${r.companyInvoiceNo}` : ''}
+                      </div>
+                      {(r.damageQty || r.lessQty) ? (
+                        <div className="text-rose-700 font-medium">
+                          {r.damageQty ? `Damage Qty: ${r.damageQty} ` : ''}
+                          {r.lessQty ? `Less Qty: ${r.lessQty}` : ''}
+                        </div>
+                      ) : null}
+                      {r.remarks && (
+                        <div className="text-slate-700 line-clamp-2">Remarks: {r.remarks}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={vendors.length === 0 || products.length === 0}
+                      onClick={() => openNewPoModal(r)}
+                      className="shrink-0 px-3 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white rounded-lg"
+                    >
+                      Create GRN (Pre-filled)
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -1293,6 +1434,7 @@ export function ProcurementView({
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       )}
 
@@ -1544,6 +1686,42 @@ export function ProcurementView({
             </div>
 
             <form onSubmit={handleCreatePO} className="mt-4 space-y-4">
+              {forwardedReceipts.length > 0 && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/80 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-blue-950">
+                      Load From Warehouse Receipt (Optional — Auto-Prefills Details)
+                    </label>
+                    <select
+                      value={linkedReceiptId}
+                      onChange={(e) => {
+                        const found = forwardedReceipts.find((r) => r.id === e.target.value) || null;
+                        applyWarehouseReceiptToPoForm(found);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium bg-white border border-blue-300 rounded-lg text-slate-900 min-w-[260px]"
+                    >
+                      <option value="">— Select Warehouse Receipt —</option>
+                      {forwardedReceipts.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.receiptNumber} · {r.companyName} · {r.cartonsCount} ctn ({ISSUE_TYPE_LABELS[r.issueType] || r.issueType})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {selectedLinkedReceipt && (
+                    <div className="text-xs text-blue-900 bg-white border border-blue-200 rounded-md px-3 py-2">
+                      <strong>{selectedLinkedReceipt.receiptNumber}:</strong>{' '}
+                      Track <span className="font-mono">{selectedLinkedReceipt.trackingNo}</span> · Cartons:{' '}
+                      <strong>{selectedLinkedReceipt.cartonsCount}</strong> · Check:{' '}
+                      <strong>{ISSUE_TYPE_LABELS[selectedLinkedReceipt.issueType] || selectedLinkedReceipt.issueType}</strong>
+                      {selectedLinkedReceipt.damageQty ? ` · Damage: ${selectedLinkedReceipt.damageQty}` : ''}
+                      {selectedLinkedReceipt.lessQty ? ` · Less: ${selectedLinkedReceipt.lessQty}` : ''}
+                      {selectedLinkedReceipt.remarks ? ` · Remarks: ${selectedLinkedReceipt.remarks}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Vendor, Status, Dates, Company Invoice Tracking */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 <div>

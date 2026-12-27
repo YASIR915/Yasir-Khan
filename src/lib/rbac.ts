@@ -73,6 +73,17 @@ export const MR_ONLY_ALLOWED_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(
   'returns_hub',
 ]);
 
+export const WAREHOUSE_ONLY_MODULES: ModuleId[] = [
+  'ccv_warehouse',
+  'warehouse_receipts',
+  'short_expiry',
+];
+
+export const WAREHOUSE_CCV_PERMISSIONS: CCVPermissionKey[] = [
+  'ccv_warehouse',
+  'ccv_print',
+];
+
 export function canAccessModule(
   role: UserRole,
   moduleId: ModuleId,
@@ -134,6 +145,7 @@ export function canAccessModule(
     case 'ccv_reports':
     case 'ccv_unassigned':
     case 'ccv_warehouse':
+    case 'warehouse_receipts':
     case 'salesman_new':
     case 'salesman_list':
     case 'salesman_reports':

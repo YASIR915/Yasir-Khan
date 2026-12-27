@@ -90,6 +90,23 @@ const MODULE_RICH_META: Record<
     ],
     categoryOverride: 'Reports',
   },
+  warehouse_receipts: {
+    subtitle: 'Warehouse stock receipts forwarded to IT for GRN, expiry intimation alerts & physical batch stock',
+    keywords: [
+      'warehouse',
+      'stock receipt',
+      'grn',
+      'forward to it',
+      'bilty',
+      'tracking',
+      'carton',
+      'damage',
+      'less qty',
+      'expiry intimation',
+      'physical stock',
+      'batch',
+    ],
+  },
   party_ledger: {
     subtitle: 'Complete party account history, debit/credit notes, returns & under-salesman view',
     keywords: [

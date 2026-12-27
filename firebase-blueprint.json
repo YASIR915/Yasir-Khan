@@ -44,6 +44,37 @@
       },
       "required": ["orgId", "id", "username", "displayName", "role", "status", "passwordSalt", "passwordHash", "updatedAt"]
     },
+    "WarehouseStockReceipt": {
+      "title": "WarehouseStockReceipt",
+      "description": "Physical inbound shipment check recorded by Warehouse team (company, tracking, cartons, damage/less qty remarks) and forwarded to IT for GRN entry.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "id": { "type": "string", "maxLength": 128 },
+        "receiptNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "receivedDate": { "type": "string", "maxLength": 20 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "trackingNo": { "type": "string", "maxLength": 80 },
+        "cartonsCount": { "type": "number" },
+        "companyInvoiceNo": { "type": "string", "maxLength": 60 },
+        "batchNo": { "type": "string", "maxLength": 60 },
+        "expiryDate": { "type": "string", "maxLength": 24 },
+        "issueType": { "type": "string", "enum": ["ok", "damage", "less_qty", "damage_and_less", "wrong_batch"] },
+        "damageQty": { "type": "number" },
+        "lessQty": { "type": "number" },
+        "remarks": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["draft", "forwarded_to_it", "grn_completed"] },
+        "linkedPoId": { "type": "string", "maxLength": 128 },
+        "linkedGrnNumber": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "forwardedAt": { "type": "string", "maxLength": 40 },
+        "grnCompletedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "receiptNumber", "receivedDate", "companyName", "trackingNo", "cartonsCount", "issueType", "remarks", "status", "createdBy", "createdByName"]
+    },
     "UserPrivateContact": {
       "title": "UserPrivateContact",
       "description": "Isolated PII contact information for a user (owner and admin only).",
@@ -1284,6 +1315,10 @@
     "/staffAuthVault/{credId}": {
       "schema": { "$ref": "#/entities/StaffAuthVaultRecord" },
       "description": "Admin-only scrypt-hashed backup vault for staff username/password accounts."
+    },
+    "/warehouseReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/WarehouseStockReceipt" },
+      "description": "Physical inbound goods receipts checked by Warehouse team and forwarded to IT for GRN pre-fill."
     }
   }
 }

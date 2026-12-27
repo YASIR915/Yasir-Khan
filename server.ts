@@ -106,7 +106,7 @@ export interface StoredStaffCredential {
 
 export interface PendingMutation {
   id: string;
-  collection: 'bookerOrders' | 'attendanceLogs' | 'repLocations' | 'itemRates' | 'investments' | 'salesReps' | 'salesRepTargets';
+  collection: 'bookerOrders' | 'attendanceLogs' | 'repLocations' | 'itemRates' | 'investments' | 'salesReps' | 'salesRepTargets' | 'warehouseReceipts';
   docId: string;
   op: 'set' | 'update';
   data: Record<string, unknown>;
@@ -144,6 +144,7 @@ interface PersistedServerState {
     ccvCounters?: Record<string, number>;
     ccvNotifications?: CCVNotification[];
     salesmen?: SalesmanDocument[];
+    warehouseReceipts?: unknown[];
     lastSyncedAt?: string;
     syncedBy?: string;
   };
@@ -1020,6 +1021,9 @@ async function createServer() {
       ccvCounters: state.workspace.ccvCounters || {},
       ccvNotifications: Array.isArray(ds.ccvNotifications) ? ds.ccvNotifications : state.workspace.ccvNotifications || [],
       salesmen: Array.isArray(ds.salesmen) ? ds.salesmen : state.workspace.salesmen || [],
+      warehouseReceipts: Array.isArray(ds.warehouseReceipts)
+        ? ds.warehouseReceipts
+        : state.workspace.warehouseReceipts || [],
       lastSyncedAt: new Date().toISOString(),
       syncedBy: caller.uid,
     };
@@ -1118,6 +1122,7 @@ async function createServer() {
         ccvInvoiceLocks: isMrEmployee ? [] : ws.ccvInvoiceLocks || [],
         ccvNotifications: isMrEmployee ? [] : ws.ccvNotifications || [],
         salesmen: isMrEmployee ? [] : ws.salesmen || [],
+        warehouseReceipts: isMrEmployee ? [] : ws.warehouseReceipts || [],
       },
       lastSyncedAt: ws.lastSyncedAt || null,
     });
@@ -1331,6 +1336,56 @@ async function createServer() {
     });
 
     res.json({ ok: true, mutationId: mutation.id });
+  });
+
+  // Warehouse Team / Manager / Admin: Save or Forward Stock Receipt to IT
+  app.post('/api/erp/warehouse-receipts', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Warehouse, Manager, or Administrator access required.' });
+      return;
+    }
+
+    const receipt = req.body?.receipt as Record<string, unknown> | undefined;
+    const docId = receipt && typeof receipt.id === 'string' ? receipt.id.trim() : '';
+    if (!receipt || !docId || !/^[a-zA-Z0-9_-]{3,80}$/.test(docId)) {
+      res.status(400).json({ error: 'Valid warehouse receipt payload with id is required.' });
+      return;
+    }
+
+    const state = loadState();
+    state.workspace.warehouseReceipts = upsertWorkspaceArrayItem(
+      state.workspace.warehouseReceipts,
+      'id',
+      docId,
+      { ...receipt, orgId: 'atlas-hq' },
+      'set'
+    );
+
+    // Queue for Firestore flush when saved by a username/password staff session
+    if (caller.kind === 'staff') {
+      const mutation: PendingMutation = {
+        id: `mut_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        collection: 'warehouseReceipts',
+        docId,
+        op: 'set',
+        data: { ...receipt, orgId: 'atlas-hq' },
+        actorUid: caller.uid,
+        actorName: caller.displayName,
+        createdAt: new Date().toISOString(),
+      };
+      state.pendingMutations.push(mutation);
+    }
+
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'warehouse',
+      action: 'warehouse_receipt.save',
+      targetId: docId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ ok: true, id: docId });
   });
 
   // Transactional CCV Actions for Staff Username/Password sessions (enforces 1-Invoice = 1-CCV & Handover locks)
