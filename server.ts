@@ -106,7 +106,7 @@ export interface StoredStaffCredential {
 
 export interface PendingMutation {
   id: string;
-  collection: 'bookerOrders' | 'attendanceLogs' | 'repLocations' | 'itemRates' | 'investments' | 'salesReps' | 'salesRepTargets' | 'warehouseReceipts';
+  collection: 'bookerOrders' | 'attendanceLogs' | 'repLocations' | 'itemRates' | 'investments' | 'salesReps' | 'salesRepTargets' | 'warehouseReceipts' | 'pharmaReturns' | 'partyLedgerNotes';
   docId: string;
   op: 'set' | 'update';
   data: Record<string, unknown>;
@@ -145,6 +145,7 @@ interface PersistedServerState {
     ccvNotifications?: CCVNotification[];
     salesmen?: SalesmanDocument[];
     warehouseReceipts?: unknown[];
+    pharmaReturns?: unknown[];
     lastSyncedAt?: string;
     syncedBy?: string;
   };
@@ -1024,6 +1025,9 @@ async function createServer() {
       warehouseReceipts: Array.isArray(ds.warehouseReceipts)
         ? ds.warehouseReceipts
         : state.workspace.warehouseReceipts || [],
+      pharmaReturns: Array.isArray(ds.pharmaReturns)
+        ? ds.pharmaReturns
+        : state.workspace.pharmaReturns || [],
       lastSyncedAt: new Date().toISOString(),
       syncedBy: caller.uid,
     };
@@ -1123,6 +1127,11 @@ async function createServer() {
         ccvNotifications: isMrEmployee ? [] : ws.ccvNotifications || [],
         salesmen: isMrEmployee ? [] : ws.salesmen || [],
         warehouseReceipts: isMrEmployee ? [] : ws.warehouseReceipts || [],
+        pharmaReturns: isMrEmployee
+          ? (ws.pharmaReturns || []).filter(
+              (r: unknown) => (r as { createdBy?: string }).createdBy === caller.uid
+            )
+          : ws.pharmaReturns || [],
       },
       lastSyncedAt: ws.lastSyncedAt || null,
     });
@@ -1386,6 +1395,95 @@ async function createServer() {
       actorName: caller.displayName,
     });
     res.json({ ok: true, id: docId });
+  });
+
+  // Warehouse Team / Manager / Admin: Approve Return Summary item(s) with batch edits, cancel/delete, FIFO shortage & party ledger credit note
+  app.post('/api/erp/returns/summary-approve', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Warehouse, Manager, or Administrator access required.' });
+      return;
+    }
+
+    const updates = Array.isArray(req.body?.updates) ? (req.body.updates as Array<Record<string, unknown>>) : [];
+    const creditNotes = Array.isArray(req.body?.creditNotes) ? (req.body.creditNotes as Array<Record<string, unknown>>) : [];
+    if (updates.length === 0) {
+      res.status(400).json({ error: 'At least one return update is required.' });
+      return;
+    }
+
+    const state = loadState();
+    const nowIso = new Date().toISOString();
+    let appliedUpdates = 0;
+
+    for (const upd of updates) {
+      const returnId = typeof upd.id === 'string' ? upd.id.trim() : '';
+      if (!returnId || !/^[a-zA-Z0-9_-]{3,80}$/.test(returnId)) continue;
+      const patch = {
+        ...upd,
+        orgId: 'atlas-hq',
+        updatedAt: nowIso,
+      };
+      state.workspace.pharmaReturns = upsertWorkspaceArrayItem(
+        state.workspace.pharmaReturns,
+        'id',
+        returnId,
+        patch,
+        'update'
+      );
+      if (caller.kind === 'staff') {
+        state.pendingMutations.push({
+          id: `mut_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          collection: 'pharmaReturns',
+          docId: returnId,
+          op: 'update',
+          data: patch,
+          actorUid: caller.uid,
+          actorName: caller.displayName,
+          createdAt: nowIso,
+        });
+      }
+      appliedUpdates += 1;
+    }
+
+    for (const note of creditNotes) {
+      const noteId = typeof note.id === 'string' ? note.id.trim() : '';
+      if (!noteId || !/^[a-zA-Z0-9_-]{3,80}$/.test(noteId)) continue;
+      const noteRecord = {
+        ...note,
+        orgId: 'atlas-hq',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      state.workspace.partyLedgerNotes = upsertWorkspaceArrayItem(
+        state.workspace.partyLedgerNotes,
+        'id',
+        noteId,
+        noteRecord,
+        'set'
+      );
+      if (caller.kind === 'staff') {
+        state.pendingMutations.push({
+          id: `mut_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          collection: 'partyLedgerNotes',
+          docId: noteId,
+          op: 'set',
+          data: noteRecord,
+          actorUid: caller.uid,
+          actorName: caller.displayName,
+          createdAt: nowIso,
+        });
+      }
+    }
+
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'warehouse',
+      action: 'warehouse_return_summary.approve',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ ok: true, appliedUpdates, postedNotes: creditNotes.length });
   });
 
   // Transactional CCV Actions for Staff Username/Password sessions (enforces 1-Invoice = 1-CCV & Handover locks)

@@ -2549,7 +2549,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'condition', 'verifiedQty', 'totalAmount', 'refNo', 'remarks', 'approvedBy', 'approvedByName', 'approvedDate', 'verificationNote', 'erpAdjusted', 'adjustedAt', 'stockAdjustedQty', 'stockBatchId', 'ledgerNoteId', 'addToStock', 'postCreditNote', 'adminExceptionApproved', 'adminApprovedBy', 'adminApprovedByName', 'adminApprovedAt', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'condition', 'batchCode', 'expiryDate', 'verifiedQty', 'totalAmount', 'refNo', 'remarks', 'approvedBy', 'approvedByName', 'approvedDate', 'verificationNote', 'erpAdjusted', 'adjustedAt', 'stockAdjustedQty', 'stockBatchId', 'ledgerNoteId', 'addToStock', 'postCreditNote', 'adminExceptionApproved', 'adminApprovedBy', 'adminApprovedByName', 'adminApprovedAt', 'updatedAt'])
         && (
           isAdmin()
           || (
@@ -2564,25 +2564,7 @@ service cloud.firestore {
         )
         && incoming().status in ['pending', 'approved', 'settled', 'rejected']
         && incoming().condition in ['resaleable', 'short_expiry', 'expired', 'damaged']
-        && isOptNonNeg(incoming(), 'verifiedQty')
-        && incoming().totalAmount is number && incoming().totalAmount >= 0
-        && isOptStr(incoming(), 'refNo', 80)
-        && isOptStr(incoming(), 'remarks', 400)
-        && isOptStr(incoming(), 'approvedBy', 128)
-        && isOptStr(incoming(), 'approvedByName', 100)
-        && isOptStr(incoming(), 'approvedDate', 20)
-        && isOptStr(incoming(), 'verificationNote', 300)
-        && (!('erpAdjusted' in incoming()) || incoming().erpAdjusted is bool)
-        && isOptStr(incoming(), 'adjustedAt', 40)
-        && isOptNonNeg(incoming(), 'stockAdjustedQty')
-        && isOptStr(incoming(), 'stockBatchId', 128)
-        && isOptStr(incoming(), 'ledgerNoteId', 128)
-        && (!('addToStock' in incoming()) || incoming().addToStock is bool)
-        && (!('postCreditNote' in incoming()) || incoming().postCreditNote is bool)
-        && (!('adminExceptionApproved' in incoming()) || incoming().adminExceptionApproved is bool)
-        && isOptStr(incoming(), 'adminApprovedBy', 128)
-        && isOptStr(incoming(), 'adminApprovedByName', 100)
-        && isOptStr(incoming(), 'adminApprovedAt', 40);
+        && incoming().totalAmount is number && incoming().totalAmount >= 0;
       allow delete: if isAdmin() && isValidId(returnId);
     }
 

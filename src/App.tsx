@@ -539,6 +539,9 @@ function ErpWorkspace() {
       setCcvNotifications(restrictedMR ? [] : ds.ccvNotifications || []);
       setSalesmen(ds.salesmen || []);
       setWarehouseReceipts(restrictedMR ? [] : ds.warehouseReceipts || []);
+      if (!restrictedMR && Array.isArray(ds.pharmaReturns)) {
+        setPharmaReturns(ds.pharmaReturns);
+      }
     },
     [effectiveRole]
   );
@@ -624,6 +627,7 @@ function ErpWorkspace() {
           ccvNotifications: ws.ccvNotifications || [],
           salesmen: ws.salesmen || [],
           warehouseReceipts: ws.warehouseReceipts || [],
+          pharmaReturns: ws.pharmaReturns || [],
         };
         const remainingQueue = await getOfflineQueue();
         const patched =
@@ -872,6 +876,7 @@ function ErpWorkspace() {
         ccvNotifications: ccvNotifList,
         salesmen: salesmenList,
         warehouseReceipts: warehouseReceiptList,
+        pharmaReturns: pharmaReturnList,
       };
       const remainingQueue = await getOfflineQueue();
       const syncedDataset =
@@ -1453,6 +1458,7 @@ function ErpWorkspace() {
       ccvInvoiceLocks,
       ccvNotifications,
       warehouseReceipts,
+      pharmaReturns,
     };
   }, [
     settings,
@@ -1480,6 +1486,7 @@ function ErpWorkspace() {
     ccvInvoiceLocks,
     ccvNotifications,
     warehouseReceipts,
+    pharmaReturns,
   ]);
 
   // Trigger browser alert & chime once per newly arrived unseen warehouse CCV notification
@@ -2454,6 +2461,9 @@ function ErpWorkspace() {
               companies={effectiveCompanies}
               stockBatches={stockBatches}
               warehouseReceipts={warehouseReceipts}
+              customers={customers}
+              distributionSales={distributionSales}
+              pharmaReturns={pharmaReturns}
               alertDays={expiryAlertDays}
               onChangeAlertDays={setExpiryAlertDays}
               unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}

@@ -9,6 +9,7 @@ import {
   Package,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Send,
   Trash2,
@@ -16,13 +17,17 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  Customer,
+  DistributionSale,
   ModuleId,
+  PharmaReturn,
   StockBatch,
   UserRole,
   WarehouseReceiptIssueType,
   WarehouseReceiptStatus,
   WarehouseStockReceipt,
 } from '../../types/erp';
+import { WarehouseReturnSummaryTab } from './WarehouseReturnSummaryTab';
 import { canAccessModule } from '../../lib/rbac';
 import type { ActorContext } from '../../lib/erpService';
 import {
@@ -45,6 +50,9 @@ interface WarehouseReceiptsViewProps {
   companies: string[];
   stockBatches: StockBatch[];
   warehouseReceipts: WarehouseStockReceipt[];
+  customers?: Customer[];
+  distributionSales?: DistributionSale[];
+  pharmaReturns?: PharmaReturn[];
   alertDays: number;
   onChangeAlertDays: (days: number) => void;
   unreadCcvNotifCount?: number;
@@ -96,6 +104,9 @@ export function WarehouseReceiptsView({
   companies,
   stockBatches,
   warehouseReceipts,
+  customers = [],
+  distributionSales = [],
+  pharmaReturns = [],
   alertDays,
   onChangeAlertDays,
   unreadCcvNotifCount = 0,
@@ -108,7 +119,14 @@ export function WarehouseReceiptsView({
   onNavigateModule,
   onReload,
 }: WarehouseReceiptsViewProps) {
-  const [activeTab, setActiveTab] = useState<'receipts' | 'expiry' | 'stock'>('receipts');
+  const [activeTab, setActiveTab] = useState<'receipts' | 'returns' | 'expiry' | 'stock'>('receipts');
+  const pendingSalesReturnCount = useMemo(
+    () =>
+      pharmaReturns.filter(
+        (r) => r.returnType === 'sales_return' && r.status === 'pending' && !r.erpAdjusted
+      ).length,
+    [pharmaReturns]
+  );
 
   // Receipt form state
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
@@ -469,6 +487,21 @@ export function WarehouseReceiptsView({
             {receiptStats.forwarded > 0 && (
               <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-blue-600 text-white">
                 {receiptStats.forwarded}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('returns')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              activeTab === 'returns' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Return Summary</span>
+            {pendingSalesReturnCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-amber-500 text-white">
+                {pendingSalesReturnCount}
               </span>
             )}
           </button>
@@ -1210,6 +1243,20 @@ export function WarehouseReceiptsView({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 4: RETURN SUMMARY & APPROVAL (SALESMAN / AREA GROUPED + FIFO SHORTAGE) */}
+      {activeTab === 'returns' && (
+        <WarehouseReturnSummaryTab
+          role={role}
+          actor={actor}
+          companyName={companyName}
+          customers={customers}
+          distributionSales={distributionSales}
+          pharmaReturns={pharmaReturns}
+          stockBatches={stockBatches}
+          onReload={onReload}
+        />
       )}
     </div>
   );

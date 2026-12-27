@@ -7833,8 +7833,10 @@ export async function flushServerPendingMutationsToFirestore(): Promise<number> 
     'salesReps',
     'salesRepTargets',
     'warehouseReceipts',
+    'pharmaReturns',
+    'partyLedgerNotes',
   ]);
-  const colsWithCreatedAt = new Set(['bookerOrders', 'attendanceLogs', 'investments', 'salesReps', 'warehouseReceipts']);
+  const colsWithCreatedAt = new Set(['bookerOrders', 'attendanceLogs', 'investments', 'salesReps', 'warehouseReceipts', 'pharmaReturns', 'partyLedgerNotes']);
   const ackIds: string[] = [];
 
   for (const mut of mutations) {

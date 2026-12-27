@@ -17,6 +17,7 @@ import {
   ORG_ID,
   OrgSettings,
   PartyLedgerNote,
+  PharmaReturn,
   Product,
   PurchaseOrder,
   RecoveryVoucher,
@@ -56,6 +57,7 @@ export interface ErpBackupDataset {
   ccvNotifications?: CCVNotification[];
   salesmen?: SalesmanDocument[];
   warehouseReceipts?: WarehouseStockReceipt[];
+  pharmaReturns?: PharmaReturn[];
 }
 
 export type BackupTrigger = 'auto_30m' | 'auto_15m' | 'manual' | 'pre_update';
