@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Globe,
   Keyboard,
   RefreshCw,
@@ -15,6 +16,7 @@ import { AuditLog, CCVMenuLabel, CurrencyCode, OrgSettings } from '../../types/e
 import { formatShortDate } from '../../lib/rbac';
 import { ActorContext, fetchAuditLogs, saveOrgSettings } from '../../lib/erpService';
 import { buildDomainOrigin, isValidDomain, normalizeDomainInput } from '../../lib/domainUtils';
+import { getFirebaseAuthorizedDomainsUrl } from '../../lib/firebase';
 import { resolveBrandIdentity } from '../../lib/version';
 import { useAuth } from '../../context/AuthContext';
 import { PWAInstallButton } from '../PWAInstallButton';
@@ -163,12 +165,13 @@ export function OrgSettingsView({
   const [savedNotice, setSavedNotice] = useState(false);
   const [domainNotice, setDomainNotice] = useState<string | null>(null);
   const [domainError, setDomainError] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<'origin' | 'custom' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'origin' | 'host' | 'custom' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const canSaveCloudSettings = isOnline && !isOfflineSession && authMode === 'google';
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const authorizedDomainsUrl = getFirebaseAuthorizedDomainsUrl();
   const normalizedDomainPreview = normalizeDomainInput(domainInput);
   const isDomainPreviewValid = !normalizedDomainPreview || isValidDomain(normalizedDomainPreview);
   const savedDomain = normalizeDomainInput(settings.customDomain);
@@ -189,14 +192,33 @@ export function OrgSettingsView({
     setDomainInput(settings.customDomain || '');
   }, [settings]);
 
-  const handleCopy = async (value: string, key: 'origin' | 'custom') => {
+  const handleCopy = async (value: string, key: 'origin' | 'host' | 'custom') => {
     if (!value) return;
+    let copied = false;
     try {
       await navigator.clipboard.writeText(value);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      // ignore clipboard errors in restricted contexts
     }
   };
 
@@ -536,7 +558,21 @@ export function OrgSettingsView({
           </div>
         </form>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-500">Current Hostname</div>
+              <div className="text-xs font-mono text-slate-800 truncate">{currentHost || '—'}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopy(currentHost, 'host')}
+              className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/70 shrink-0"
+              aria-label="Copy current hostname for Firebase Authorized Domains"
+            >
+              {copiedKey === 'host' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+          </div>
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-slate-500">Current App Origin</div>
@@ -570,7 +606,18 @@ export function OrgSettingsView({
         </div>
 
         <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs text-slate-700">
-          <div className="font-semibold text-slate-900">DNS &amp; Go-Live Checklist</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900">DNS &amp; Authorized Domain Checklist</span>
+            <a
+              href={authorizedDomainsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 underline"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>Open Firebase Authorized Domains</span>
+            </a>
+          </div>
           <ol className="list-decimal list-inside space-y-1 text-slate-600">
             <li>
               In your domain registrar DNS (Cloudflare / Namecheap / GoDaddy), point a{' '}
@@ -582,9 +629,15 @@ export function OrgSettingsView({
               Connect the same domain in your hosting / Publish panel so SSL (HTTPS) is issued automatically.
             </li>
             <li>
-              Add <span className="font-mono text-slate-800">{savedDomain || 'erp.yourdomain.com'}</span> under{' '}
+              Add <span className="font-mono text-slate-800">{currentHost || 'current-app-host'}</span>
+              {savedDomain ? (
+                <>
+                  {' '}and <span className="font-mono text-slate-800">{savedDomain}</span>
+                </>
+              ) : null}{' '}
+              under{' '}
               <span className="font-medium text-slate-800">Firebase Console → Authentication → Settings → Authorized domains</span>{' '}
-              so Google Admin Sign-In works on your domain.
+              so Google Admin Sign-In works without <span className="font-mono">auth/unauthorized-domain</span>.
             </li>
           </ol>
         </div>

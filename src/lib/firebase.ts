@@ -62,6 +62,15 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export const firebaseProjectId = firebaseConfig.projectId || '';
+export const firebaseAuthDomain = firebaseConfig.authDomain || '';
+
+export function getFirebaseAuthorizedDomainsUrl(): string {
+  return firebaseProjectId
+    ? `https://console.firebase.google.com/project/${encodeURIComponent(firebaseProjectId)}/authentication/settings`
+    : 'https://console.firebase.google.com/';
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',

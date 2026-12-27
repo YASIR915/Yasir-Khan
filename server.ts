@@ -115,6 +115,31 @@ export interface PendingMutation {
   createdAt: string;
 }
 
+export interface BookerRecoveryRequest {
+  id: string;
+  requestNo: string;
+  requestDate: string;
+  bookerUid: string;
+  bookerName: string;
+  repId?: string;
+  custCode: string;
+  custName: string;
+  area?: string;
+  linkedInvoiceNo?: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'Cheque' | 'Online Transfer' | 'Bank Deposit' | 'JazzCash / EasyPaisa';
+  referenceNo?: string;
+  remarks?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  postedVoucherNo?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface PersistedServerState {
   credentials: StoredStaffCredential[];
   workspace: {
@@ -151,6 +176,7 @@ interface PersistedServerState {
   };
   extensions?: Record<string, unknown>;
   pendingMutations: PendingMutation[];
+  recoveryRequests?: BookerRecoveryRequest[];
 }
 
 function ensureDataDir() {
@@ -173,6 +199,7 @@ function loadState(): PersistedServerState {
       credentials: [],
       workspace: {},
       pendingMutations: [],
+      recoveryRequests: [],
     };
   }
   try {
@@ -182,12 +209,14 @@ function loadState(): PersistedServerState {
       workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : {},
       extensions: parsed.extensions && typeof parsed.extensions === 'object' ? parsed.extensions : undefined,
       pendingMutations: Array.isArray(parsed.pendingMutations) ? parsed.pendingMutations : [],
+      recoveryRequests: Array.isArray(parsed.recoveryRequests) ? parsed.recoveryRequests : [],
     };
   } catch {
     return {
       credentials: [],
       workspace: {},
       pendingMutations: [],
+      recoveryRequests: [],
     };
   }
 }
@@ -1119,8 +1148,65 @@ async function createServer() {
         repLocations: canSeeRates
           ? ws.repLocations || []
           : (ws.repLocations || []).filter((l: unknown) => (l as { uid?: string }).uid === caller.uid),
-        recoveryVouchers: isMrEmployee ? [] : ws.recoveryVouchers || [],
-        partyLedgerNotes: isMrEmployee ? [] : ws.partyLedgerNotes || [],
+        recoveryVouchers: isMrEmployee
+          ? (ws.recoveryVouchers || [])
+              .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+              .map((v) => ({
+                id: v.id,
+                orgId: v.orgId,
+                voucherNo: v.voucherNo,
+                voucherType: v.voucherType,
+                voucherDate: v.voucherDate,
+                salesmanName: v.salesmanName,
+                accountType: v.accountType,
+                accountName: v.paymentMethod === 'Cash' ? 'Cash' : '',
+                paymentMethod: v.paymentMethod,
+                referenceNo: v.referenceNo || '',
+                remarks: v.remarks || '',
+                allowAdvance: Boolean(v.allowAdvance),
+                totalAmount: v.totalAmount,
+                partyCount: v.partyCount,
+                invoiceCount: v.invoiceCount,
+                cashBookEntryId: '',
+                allocations: Array.isArray(v.allocations) ? v.allocations : [],
+                partyBreakdowns: Array.isArray(v.partyBreakdowns) ? v.partyBreakdowns : [],
+                status: v.status,
+                idempotencyKey: '',
+                createdBy: v.createdBy || '',
+                createdByName: v.createdByName || '',
+              }))
+          : ws.recoveryVouchers || [],
+        partyLedgerNotes: isMrEmployee
+          ? (ws.partyLedgerNotes || [])
+              .filter((entry): entry is Record<string, unknown> => {
+                if (!entry || typeof entry !== 'object') return false;
+                const n = entry as Record<string, unknown>;
+                return (
+                  n.noteType === 'sales_return' ||
+                  n.noteType === 'credit_note' ||
+                  n.direction === 'credit'
+                );
+              })
+              .map((n) => ({
+                id: n.id,
+                orgId: n.orgId,
+                voucherNo: n.voucherNo,
+                noteDate: n.noteDate,
+                noteType: n.noteType,
+                custCode: n.custCode,
+                custName: n.custName,
+                salesmanName: n.salesmanName || '',
+                area: n.area || '',
+                city: n.city || '',
+                amount: n.amount,
+                direction: n.direction,
+                linkedInvoiceNo: n.linkedInvoiceNo || '',
+                remarks: n.remarks || '',
+                status: n.status,
+                createdBy: n.createdBy || '',
+                createdByName: n.createdByName || '',
+              }))
+          : ws.partyLedgerNotes || [],
         salarySlips: isMrEmployee ? [] : ws.salarySlips || [],
         ccvs: isMrEmployee ? [] : ws.ccvs || [],
         ccvInvoiceLocks: isMrEmployee ? [] : ws.ccvInvoiceLocks || [],
@@ -1128,13 +1214,185 @@ async function createServer() {
         salesmen: isMrEmployee ? [] : ws.salesmen || [],
         warehouseReceipts: isMrEmployee ? [] : ws.warehouseReceipts || [],
         pharmaReturns: isMrEmployee
-          ? (ws.pharmaReturns || []).filter(
-              (r: unknown) => (r as { createdBy?: string }).createdBy === caller.uid
-            )
+          ? (ws.pharmaReturns || []).filter((r: unknown) => {
+              if (!r || typeof r !== 'object') return false;
+              const rec = r as { returnType?: string; createdBy?: string };
+              return rec.returnType === 'sales_return' || rec.createdBy === caller.uid;
+            })
           : ws.pharmaReturns || [],
       },
       lastSyncedAt: ws.lastSyncedAt || null,
     });
+  });
+
+  // Booker Cash Recovery Requests (Booker submits as pending; Computer Operator / Admin approves or rejects)
+  const ALLOWED_RECOVERY_METHODS = new Set<BookerRecoveryRequest['paymentMethod']>([
+    'Cash',
+    'Cheque',
+    'Online Transfer',
+    'Bank Deposit',
+    'JazzCash / EasyPaisa',
+  ]);
+
+  const sortRecoveryRequests = (list: BookerRecoveryRequest[]): BookerRecoveryRequest[] =>
+    [...list].sort((a, b) => {
+      if (a.status === 'pending' && b.status !== 'pending') return -1;
+      if (b.status === 'pending' && a.status !== 'pending') return 1;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+  app.get('/api/erp/recovery-requests', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const all = Array.isArray(state.recoveryRequests) ? state.recoveryRequests : [];
+    const scoped =
+      caller.role === 'employee'
+        ? all.filter((r) => r.bookerUid === caller.uid)
+        : all;
+    res.json({ requests: sortRecoveryRequests(scoped) });
+  });
+
+  app.post('/api/erp/recovery-requests', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const custName = typeof body.custName === 'string' ? body.custName.trim().slice(0, 120) : '';
+    const custCode = typeof body.custCode === 'string' ? body.custCode.trim().slice(0, 60) : '';
+    const area = typeof body.area === 'string' ? body.area.trim().slice(0, 80) : '';
+    const linkedInvoiceNo =
+      typeof body.linkedInvoiceNo === 'string' ? body.linkedInvoiceNo.trim().slice(0, 60) : '';
+    const referenceNo =
+      typeof body.referenceNo === 'string' ? body.referenceNo.trim().slice(0, 80) : '';
+    const remarks = typeof body.remarks === 'string' ? body.remarks.trim().slice(0, 300) : '';
+    const rawAmount = Number(body.amount);
+    const rawMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim() : '';
+    const rawDate = typeof body.requestDate === 'string' ? body.requestDate.trim() : '';
+
+    if (!custName) {
+      res.status(400).json({ error: 'Party name is required.' });
+      return;
+    }
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
+      res.status(400).json({ error: 'Please enter a valid positive recovery amount.' });
+      return;
+    }
+    if (!ALLOWED_RECOVERY_METHODS.has(rawMethod as BookerRecoveryRequest['paymentMethod'])) {
+      res.status(400).json({ error: 'Invalid payment method selected.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const requestDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : nowIso.slice(0, 10);
+    const year = requestDate.slice(0, 4);
+
+    const state = loadState();
+    const list = Array.isArray(state.recoveryRequests) ? state.recoveryRequests : [];
+    const seq = String(list.length + 1).padStart(4, '0');
+    const created: BookerRecoveryRequest = {
+      id: `brr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      requestNo: `BRR-${year}-${seq}`,
+      requestDate,
+      bookerUid: caller.uid,
+      bookerName: caller.displayName,
+      repId: caller.repId,
+      custCode,
+      custName,
+      area: area || undefined,
+      linkedInvoiceNo: linkedInvoiceNo || undefined,
+      amount: Math.round(rawAmount * 100) / 100,
+      paymentMethod: rawMethod as BookerRecoveryRequest['paymentMethod'],
+      referenceNo: referenceNo || undefined,
+      remarks: remarks || undefined,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    state.recoveryRequests = [created, ...list];
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'recovery_requests',
+      action: 'recovery.submitted',
+      targetId: created.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+
+    res.status(201).json({ request: created });
+  });
+
+  app.post('/api/erp/recovery-requests/:id/review', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Computer Operator (Manager) or Administrator can approve cash recovery.' });
+      return;
+    }
+
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{3,80}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid recovery request id.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const action = body.action === 'approve' || body.action === 'reject' ? body.action : null;
+    if (!action) {
+      res.status(400).json({ error: 'Review action must be "approve" or "reject".' });
+      return;
+    }
+
+    const reviewNote = typeof body.reviewNote === 'string' ? body.reviewNote.trim().slice(0, 300) : '';
+    const postedVoucherNo =
+      typeof body.postedVoucherNo === 'string' ? body.postedVoucherNo.trim().slice(0, 60) : '';
+
+    const state = loadState();
+    const list = Array.isArray(state.recoveryRequests) ? state.recoveryRequests : [];
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Recovery request not found.' });
+      return;
+    }
+    if (list[idx].status !== 'pending') {
+      res.status(409).json({ error: 'This recovery request has already been reviewed.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: BookerRecoveryRequest = {
+      ...list[idx],
+      status: action === 'approve' ? 'approved' : 'rejected',
+      reviewedByUid: caller.uid,
+      reviewedByName: caller.displayName,
+      reviewedAt: nowIso,
+      reviewNote: reviewNote || undefined,
+      postedVoucherNo: action === 'approve' && postedVoucherNo ? postedVoucherNo : undefined,
+      updatedAt: nowIso,
+    };
+
+    state.recoveryRequests = list.map((r, i) => (i === idx ? updated : r));
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'recovery_requests',
+      action: 'recovery.reviewed',
+      targetId: updated.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+
+    res.json({ request: updated });
   });
 
   // Manager / Admin: Save 30-minute auto-backup or manual backup bundle onto local server disk (.data/backups/)

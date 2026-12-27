@@ -31,6 +31,8 @@ import {
   TrendingUp,
   Users,
   X,
+  RotateCcw,
+  Layers,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -42,8 +44,11 @@ import {
   ItemNetRate,
   ORG_ID,
   OrgSettings,
+  PartyLedgerNote,
+  PharmaReturn,
   PRINCIPAL_COMPANIES,
   Product,
+  RecoveryVoucher,
   RepLocationPing,
   SalesRep,
   SalesRepTarget,
@@ -105,6 +110,10 @@ import {
   formatAssignedGroupsLabel,
   resolveItemGroup,
 } from '../../lib/itemGroups';
+import {
+  BookerMultipleReceiptsTab,
+  BookerReturnsCreditNotesTab,
+} from './BookerReadOnlyViews';
 
 interface MobileBookerViewProps {
   role: UserRole;
@@ -121,6 +130,9 @@ interface MobileBookerViewProps {
   bookerOrders: BookerOrder[];
   attendanceLogs: AttendanceLog[];
   repLocations: RepLocationPing[];
+  partyLedgerNotes?: PartyLedgerNote[];
+  recoveryVouchers?: RecoveryVoucher[];
+  pharmaReturns?: PharmaReturn[];
   onReload: () => Promise<void>;
   onOpenMrSales?: () => void;
 }
@@ -140,7 +152,7 @@ interface CatalogOption {
   tpRate: number;
 }
 
-type BookerTab = 'dashboard' | 'order' | 'queue';
+type BookerTab = 'dashboard' | 'order' | 'queue' | 'returns' | 'receipts';
 
 function getMonthPacing(monthKey: string) {
   const [yStr, mStr] = (monthKey || new Date().toISOString().slice(0, 7)).split('-');
@@ -226,6 +238,9 @@ export function MobileBookerView({
   bookerOrders,
   attendanceLogs,
   repLocations,
+  partyLedgerNotes = [],
+  recoveryVouchers = [],
+  pharmaReturns = [],
   onReload,
   onOpenMrSales,
 }: MobileBookerViewProps) {
@@ -1774,8 +1789,8 @@ export function MobileBookerView({
         </div>
       </section>
 
-      {/* Desktop / Tablet Segmented Tab Bar (Bookers see Targets + QTY-Only Order Entry; Queue is Operator/Admin only) */}
-      <div className="hidden md:flex items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl w-fit">
+      {/* Desktop / Tablet Segmented Tab Bar (Bookers see Targets + QTY-Only Order Entry + Read-Only Returns/Credit Notes & Multiple Receipts) */}
+      <div className="hidden md:flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl w-fit max-w-full">
         <button
           type="button"
           onClick={() => setActiveTab('dashboard')}
@@ -1795,6 +1810,26 @@ export function MobileBookerView({
         >
           <ShoppingBag className="w-4 h-4" />
           <span>{isTargetOnlyMode ? 'Book Order (QTY Only)' : 'Book New Order (TP)'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('returns')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'returns' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Sales Return / Credit Note</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('receipts')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'receipts' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>Payment Receipt (Multiple)</span>
         </button>
         {!isTargetOnlyMode && (
           <button
@@ -2786,9 +2821,9 @@ export function MobileBookerView({
             <span className="text-xs font-mono text-slate-500">{actor.displayName}</span>
           </div>
           {isTargetOnlyMode && (
-            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              Select Party, Item, and QTY only. Batch, Bonus &amp; Disc % will be assigned by Computer Operator when generating the official invoice.
-            </p>
+            <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
+              <strong>Order Booking Only:</strong> Invoice yahan se nahi banegi. Computer Operator aapka order approve karke official invoice banayega (Batch, Bonus &amp; Disc % ke saath).
+            </div>
           )}
 
           <form onSubmit={handleSubmitOrder} className="space-y-4">
@@ -3196,9 +3231,79 @@ export function MobileBookerView({
               disabled={busy || lines.length === 0}
               className="w-full min-h-[48px] py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-xl disabled:opacity-50 transition-colors"
             >
-              {busy ? 'Submitting Order...' : 'Submit Mobile Booking Order'}
+              {busy
+                ? 'Submitting Order...'
+                : isTargetOnlyMode
+                ? 'Submit Order for Operator Approval'
+                : 'Submit Mobile Booking Order'}
             </button>
           </form>
+
+          {isTargetOnlyMode && (
+            <div className="pt-4 border-t border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-900">
+                  My Submitted Orders — Approval Status ({bookerOrders.length})
+                </h4>
+                <span className="text-[11px] text-slate-500">
+                  Invoice sirf Computer Operator banayega
+                </span>
+              </div>
+              {bookerOrders.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs text-slate-500">
+                  Abhi aapka koi order submit nahi hua.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {[...bookerOrders]
+                    .sort((a, b) => (b.orderDate || '').localeCompare(a.orderDate || ''))
+                    .slice(0, 25)
+                    .map((ord) => {
+                      const badgeClass =
+                        ord.status === 'converted'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : ord.status === 'cancelled'
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : 'bg-amber-50 text-amber-900 border-amber-200';
+                      const badgeLabel =
+                        ord.status === 'converted'
+                          ? 'Approved & Invoiced'
+                          : ord.status === 'cancelled'
+                          ? 'Cancelled'
+                          : 'Pending Operator Approval';
+                      return (
+                        <div
+                          key={ord.id}
+                          className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono font-bold text-slate-900">
+                                {ord.orderNumber}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500">
+                                {ord.orderDate}
+                              </span>
+                            </div>
+                            <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
+                              {ord.custName}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              {ord.totalPacks} Qty ({ord.items.length} items)
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex px-2.5 py-1 rounded-md text-[10px] font-semibold border shrink-0 ${badgeClass}`}
+                          >
+                            {badgeLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -3209,10 +3314,10 @@ export function MobileBookerView({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Field Booker Orders Queue ({filteredOrders.length})
+                  Booker Order Approvals (Convert to Invoice) — {filteredOrders.length}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Managers &amp; Admins convert submitted orders into issued Distribution Invoices in 1 tap.
+                  Bookers cannot issue invoices. Only Computer Operator (Manager) or Admin approves orders to generate official invoices.
                 </p>
               </div>
 
@@ -3384,7 +3489,7 @@ export function MobileBookerView({
                           className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl disabled:opacity-50"
                         >
                           <FileCheck2 className="w-4 h-4" />
-                          <span>Convert to Invoice</span>
+                          <span>Approve &amp; Create Invoice</span>
                         </button>
                       )}
 
@@ -3420,43 +3525,80 @@ export function MobileBookerView({
         </section>
       )}
 
+      {activeTab === 'returns' && (
+        <BookerReturnsCreditNotesTab
+          currency={settings.currency}
+          partyLedgerNotes={partyLedgerNotes}
+          pharmaReturns={pharmaReturns}
+        />
+      )}
+
+      {activeTab === 'receipts' && (
+        <BookerMultipleReceiptsTab
+          currency={settings.currency}
+          recoveryVouchers={recoveryVouchers}
+          customers={customers}
+          role={role}
+        />
+      )}
+
       {/* Mobile Sticky Bottom Thumb Bar */}
       <nav
         aria-label="Mobile Booker navigation"
         className={`md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid ${
-          isTargetOnlyMode ? 'grid-cols-2' : 'grid-cols-3'
+          isTargetOnlyMode ? 'grid-cols-4' : 'grid-cols-5'
         } h-16`}
       >
         <button
           type="button"
           onClick={() => setActiveTab('dashboard')}
-          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
             activeTab === 'dashboard' ? 'text-blue-700 font-semibold' : 'text-slate-500'
           }`}
         >
-          <BarChart2 className="w-5 h-5" />
+          <BarChart2 className="w-4 h-4" />
           <span>Target %</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('order')}
-          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
             activeTab === 'order' ? 'text-blue-700 font-semibold' : 'text-slate-500'
           }`}
         >
-          <ShoppingBag className="w-5 h-5" />
-          <span>Book Order</span>
+          <ShoppingBag className="w-4 h-4" />
+          <span>Order</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('returns')}
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
+            activeTab === 'returns' ? 'text-blue-700 font-semibold' : 'text-slate-500'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Returns</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('receipts')}
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
+            activeTab === 'receipts' ? 'text-blue-700 font-semibold' : 'text-slate-500'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>Receipts</span>
         </button>
         {!isTargetOnlyMode && (
           <button
             type="button"
             onClick={() => setActiveTab('queue')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
               activeTab === 'queue' ? 'text-blue-700 font-semibold' : 'text-slate-500'
             }`}
           >
-            <ClipboardList className="w-5 h-5" />
-            <span>Orders ({pendingOrdersCount})</span>
+            <ClipboardList className="w-4 h-4" />
+            <span>Queue ({pendingOrdersCount})</span>
           </button>
         )}
       </nav>
