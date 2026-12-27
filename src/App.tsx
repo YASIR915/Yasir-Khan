@@ -208,6 +208,7 @@ import {
   syncErpWorkspaceToServer,
 } from './lib/serverAuthClient';
 import { startLiveSyncSubscription } from './lib/liveSyncClient';
+import { reconcileStaffVaultWithServer } from './lib/staffVaultService';
 import {
   BACKUP_INTERVAL_MS,
   BackupPreferences,
@@ -537,9 +538,15 @@ function ErpWorkspace() {
 
   const reloadInFlightRef = useRef(false);
   const queuedSilentReloadRef = useRef(false);
+  const lastServerMirrorAtRef = useRef(0);
+  const vaultReconciledUidRef = useRef<string | null>(null);
 
-  const executeWorkspaceLoad = useCallback(async (options?: { silent?: boolean }) => {
+  const executeWorkspaceLoad = useCallback(async (options?: {
+    silent?: boolean;
+    reason?: 'init' | 'manual' | 'remote_sync' | 'remote_reconnect';
+  }) => {
     const isSilent = Boolean(options?.silent);
+    const reason = options?.reason || (isSilent ? 'remote_sync' : 'init');
     if (!authReady || !profile || profile.status !== 'active') return;
     if (isSilent && reloadInFlightRef.current) {
       queuedSilentReloadRef.current = true;
@@ -574,6 +581,7 @@ function ErpWorkspace() {
         );
         applyDatasetState(patched);
       }
+      reloadInFlightRef.current = false;
       setLoadingData(false);
       return;
     }
@@ -666,6 +674,10 @@ function ErpWorkspace() {
     try {
       if (profile.role === 'admin') {
         await flushServerPendingMutationsToFirestore().catch(() => 0);
+        if (vaultReconciledUidRef.current !== profile.uid) {
+          vaultReconciledUidRef.current = profile.uid;
+          void reconcileStaffVaultWithServer().catch(() => null);
+        }
       }
       const canReadRates = rbac.canViewProfit(profile.role);
       const isAdminUser = profile.role === 'admin';
@@ -870,10 +882,14 @@ function ErpWorkspace() {
         });
       } else {
         void saveOfflineDatasetCache(profile.uid, syncedDataset);
-        if (profile.role === 'admin' || profile.role === 'manager') {
-          if (typeof navigator === 'undefined' || navigator.onLine) {
-            void syncErpWorkspaceToServer(syncedDataset).catch(() => false);
-          }
+        const shouldMirrorToServer =
+          (profile.role === 'admin' || profile.role === 'manager') &&
+          reason !== 'remote_sync' &&
+          reason !== 'remote_reconnect' &&
+          (reason === 'manual' || Date.now() - lastServerMirrorAtRef.current > 30000);
+        if (shouldMirrorToServer && (typeof navigator === 'undefined' || navigator.onLine)) {
+          lastServerMirrorAtRef.current = Date.now();
+          void syncErpWorkspaceToServer(syncedDataset).catch(() => false);
         }
       }
     } catch (error) {
@@ -906,13 +922,13 @@ function ErpWorkspace() {
       }
       if (queuedSilentReloadRef.current) {
         queuedSilentReloadRef.current = false;
-        void executeWorkspaceLoad({ silent: true });
+        void executeWorkspaceLoad({ silent: true, reason: 'remote_sync' });
       }
     }
   }, [authReady, authMode, isOfflineSession, firebaseUser, profile, applyDatasetState, recordSyncTimestamp]);
 
   const loadWorkspaceData = useCallback(async () => {
-    await executeWorkspaceLoad({ silent: false });
+    await executeWorkspaceLoad({ silent: false, reason: 'manual' });
   }, [executeWorkspaceLoad]);
 
   const executeWorkspaceLoadRef = useRef(executeWorkspaceLoad);
@@ -932,17 +948,27 @@ function ErpWorkspace() {
       return;
     }
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleSilentRefresh = () => {
+    const scheduleSilentRefresh = (reason: 'remote_sync' | 'remote_reconnect') => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
-        void executeWorkspaceLoadRef.current({ silent: true });
-      }, 120);
+        void executeWorkspaceLoadRef.current({ silent: true, reason });
+      }, 800);
     };
 
     const unsubscribe = startLiveSyncSubscription({
-      onRemoteChange: scheduleSilentRefresh,
-      onReconnect: scheduleSilentRefresh,
+      onRemoteChange: (evt) => {
+        // Google sessions read directly from Firestore; ignore mirror-upload workspace.sync pings
+        if (authMode === 'google' && evt.module === 'workspace' && evt.action === 'workspace.sync') {
+          return;
+        }
+        scheduleSilentRefresh('remote_sync');
+      },
+      onReconnect: () => {
+        if (authMode === 'staff') {
+          scheduleSilentRefresh('remote_reconnect');
+        }
+      },
     });
 
     return () => {
@@ -972,9 +998,9 @@ function ErpWorkspace() {
 
   useEffect(() => {
     if (authReady && profile?.status === 'active') {
-      loadWorkspaceData();
+      void executeWorkspaceLoadRef.current({ silent: false, reason: 'init' });
     }
-  }, [authReady, profile?.status, profile?.uid, authMode, isOfflineSession, loadWorkspaceData]);
+  }, [authReady, profile?.status, profile?.uid, authMode, isOfflineSession]);
 
   const handleSyncOfflineQueue = useCallback(
     async (options?: { interactive?: boolean }) => {

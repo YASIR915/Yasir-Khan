@@ -20,6 +20,30 @@
       },
       "required": ["uid", "displayName", "role", "department", "jobTitle", "status", "createdAt", "updatedAt"]
     },
+    "StaffAuthVaultRecord": {
+      "title": "StaffAuthVaultRecord",
+      "description": "Admin-only scrypt-hashed backup record for staff username/password logins so accounts survive server restarts.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "department": { "type": "string", "maxLength": 60 },
+        "jobTitle": { "type": "string", "maxLength": 80 },
+        "repId": { "type": "string", "maxLength": 128 },
+        "allowedModules": { "type": "array" },
+        "ccvPermissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "passwordSalt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "passwordHash": { "type": "string", "minLength": 64, "maxLength": 256 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "id", "username", "displayName", "role", "status", "passwordSalt", "passwordHash", "updatedAt"]
+    },
     "UserPrivateContact": {
       "title": "UserPrivateContact",
       "description": "Isolated PII contact information for a user (owner and admin only).",
@@ -1256,6 +1280,10 @@
     "/dailyCashClosings/{closingId}": {
       "schema": { "$ref": "#/entities/DailyCashClosing" },
       "description": "Daily cash reconciliation and denomination count locks."
+    },
+    "/staffAuthVault/{credId}": {
+      "schema": { "$ref": "#/entities/StaffAuthVaultRecord" },
+      "description": "Admin-only scrypt-hashed backup vault for staff username/password accounts."
     }
   }
 }

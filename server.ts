@@ -492,6 +492,7 @@ async function createServer() {
   const MAX_LIVE_SSE_CLIENTS = 250;
   const liveClients = new Set<LiveSseClient>();
   let liveServerSeq = 0;
+  let lastWorkspaceSyncBroadcastAt = 0;
 
   const broadcastLiveEvent = (params: {
     id?: string;
@@ -706,6 +707,112 @@ async function createServer() {
     res.json({ credentials: state.credentials.map(sanitizeCredential) });
   });
 
+  // Admin-only: Export scrypt-hashed credential records for cloud vault backup (Firestore staffAuthVault)
+  app.get('/api/auth/credentials/vault', async (req: Request, res: Response) => {
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
+      return;
+    }
+    const state = loadState();
+    res.json({ records: state.credentials });
+  });
+
+  // Admin-only: Restore scrypt-hashed credential records from cloud vault after server restart/redeploy
+  app.post('/api/auth/credentials/restore', async (req: Request, res: Response) => {
+    const authResult = await resolveCallerDetailed(req);
+    if (!authResult.caller || authResult.caller.role !== 'admin') {
+      sendAdminAuthError(res, authResult);
+      return;
+    }
+    const incomingList = Array.isArray(req.body?.records) ? req.body.records.slice(0, 200) : [];
+    const state = loadState();
+    let restoredCount = 0;
+    const hexRe = /^[0-9a-f]+$/i;
+    const validCcvPerms = new Set([
+      'ccv_create',
+      'ccv_edit',
+      'ccv_cancel',
+      'ccv_print',
+      'ccv_handover',
+      'ccv_reopen',
+      'ccv_warehouse',
+    ]);
+
+    for (const raw of incomingList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const id = typeof r.id === 'string' ? r.id.trim().slice(0, 128) : '';
+      const username = typeof r.username === 'string' ? r.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') : '';
+      const displayName = typeof r.displayName === 'string' ? r.displayName.trim().slice(0, 100) : '';
+      const passwordSalt = typeof r.passwordSalt === 'string' ? r.passwordSalt.trim() : '';
+      const passwordHash = typeof r.passwordHash === 'string' ? r.passwordHash.trim() : '';
+      const role: 'admin' | 'manager' | 'employee' =
+        r.role === 'admin' || r.role === 'manager' || r.role === 'employee' ? r.role : 'employee';
+      const status: 'active' | 'suspended' = r.status === 'suspended' ? 'suspended' : 'active';
+      if (
+        !id ||
+        !/^[a-zA-Z0-9_-]{3,128}$/.test(id) ||
+        username.length < 3 ||
+        username.length > 40 ||
+        !displayName ||
+        passwordSalt.length < 16 ||
+        passwordSalt.length > 128 ||
+        !hexRe.test(passwordSalt) ||
+        passwordHash.length < 64 ||
+        passwordHash.length > 256 ||
+        !hexRe.test(passwordHash)
+      ) {
+        continue;
+      }
+
+      const incomingUpdatedAt = typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : new Date().toISOString();
+      const cleaned: StoredStaffCredential = {
+        id,
+        username,
+        displayName,
+        role,
+        department: typeof r.department === 'string' ? r.department.trim().slice(0, 60) || 'Operations' : 'Operations',
+        jobTitle: typeof r.jobTitle === 'string' ? r.jobTitle.trim().slice(0, 80) || 'Field Staff' : 'Field Staff',
+        repId: typeof r.repId === 'string' && r.repId.trim() ? r.repId.trim().slice(0, 128) : undefined,
+        allowedModules:
+          role !== 'admin' && Array.isArray(r.allowedModules)
+            ? (r.allowedModules as unknown[])
+                .filter((m): m is string => typeof m === 'string' && m !== 'sales' && m !== 'team' && m !== 'settings')
+                .slice(0, 40)
+            : undefined,
+        ccvPermissions:
+          role !== 'admin' && Array.isArray(r.ccvPermissions)
+            ? (r.ccvPermissions as unknown[])
+                .filter((p): p is string => typeof p === 'string' && validCcvPerms.has(p))
+                .slice(0, 15)
+            : undefined,
+        status,
+        passwordSalt,
+        passwordHash,
+        createdBy: typeof r.createdBy === 'string' ? r.createdBy.trim().slice(0, 128) : authResult.caller.uid,
+        createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : incomingUpdatedAt,
+        updatedAt: incomingUpdatedAt,
+      };
+
+      const existingIdx = state.credentials.findIndex(
+        (c) => c.id === id || c.username.toLowerCase() === username
+      );
+      if (existingIdx < 0) {
+        state.credentials.push(cleaned);
+        restoredCount += 1;
+      } else if (String(incomingUpdatedAt) > String(state.credentials[existingIdx].updatedAt || '')) {
+        state.credentials[existingIdx] = cleaned;
+        restoredCount += 1;
+      }
+    }
+
+    if (restoredCount > 0) {
+      saveState(state);
+    }
+    res.json({ restoredCount, credentials: state.credentials.map(sanitizeCredential) });
+  });
+
   // Admin: Create or update staff username & password account
   app.post('/api/auth/credentials', async (req: Request, res: Response) => {
     const authResult = await resolveCallerDetailed(req);
@@ -807,7 +914,7 @@ async function createServer() {
         });
         return;
       }
-      res.json({ credential: sanitizeCredential(updated) });
+      res.json({ credential: sanitizeCredential(updated), vaultRecord: updated });
       return;
     }
 
@@ -843,7 +950,7 @@ async function createServer() {
       });
       return;
     }
-    res.status(201).json({ credential: sanitizeCredential(created) });
+    res.status(201).json({ credential: sanitizeCredential(created), vaultRecord: created });
   });
 
   // Admin: Delete a staff credential
@@ -916,13 +1023,22 @@ async function createServer() {
       lastSyncedAt: new Date().toISOString(),
       syncedBy: caller.uid,
     };
+    const sourceClientId =
+      typeof req.body?.sourceClientId === 'string' && /^[a-z0-9_-]{6,40}$/i.test(req.body.sourceClientId)
+        ? req.body.sourceClientId
+        : undefined;
     saveState(state);
-    broadcastLiveEvent({
-      module: 'workspace',
-      action: 'workspace.sync',
-      actorUid: caller.uid,
-      actorName: caller.displayName,
-    });
+    const nowMs = Date.now();
+    if (nowMs - lastWorkspaceSyncBroadcastAt > 5000) {
+      lastWorkspaceSyncBroadcastAt = nowMs;
+      broadcastLiveEvent({
+        module: 'workspace',
+        action: 'workspace.sync',
+        actorUid: caller.uid,
+        actorName: caller.displayName,
+        sourceClientId,
+      });
+    }
     res.json({ synced: true, pendingCount: state.pendingMutations.length });
   });
 

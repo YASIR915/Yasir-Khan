@@ -49,6 +49,11 @@ import {
   removeOfflineStaffVerifier,
   saveOfflineStaffVerifier,
 } from '../../lib/offlineQueue';
+import {
+  deleteStaffVaultRecordFromCloud,
+  reconcileStaffVaultWithServer,
+  saveStaffVaultRecordToCloud,
+} from '../../lib/staffVaultService';
 
 interface TeamAccessViewProps {
   actor: ActorContext;
@@ -145,6 +150,9 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     try {
       const canListUsers = Boolean(auth.currentUser && (actor.role === 'admin' || actor.role === 'manager'));
       const canListInvites = Boolean(auth.currentUser && actor.role === 'admin');
+      if (canListInvites && (typeof navigator === 'undefined' || navigator.onLine)) {
+        await reconcileStaffVaultWithServer().catch(() => null);
+      }
       let credsError: string | null = null;
       const [usersList, invitesList, credsList] = await Promise.all([
         canListUsers ? fetchTeamMembers() : Promise.resolve([] as UserProfile[]),
@@ -263,6 +271,11 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
           credForm.role === 'manager' ? credForm.ccvPermissions : undefined,
         status: credForm.status,
       });
+      if (savedCred.vaultRecord && auth.currentUser) {
+        await saveStaffVaultRecordToCloud(savedCred.vaultRecord).catch((vaultErr) => {
+          console.warn('Cloud staff vault backup warning:', vaultErr);
+        });
+      }
       if (credForm.password) {
         try {
           await saveOfflineStaffVerifier(
@@ -308,6 +321,9 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     setSuccessMsg(null);
     try {
       await deleteStaffCredential(cred.id);
+      if (auth.currentUser) {
+        await deleteStaffVaultRecordFromCloud(cred.id).catch(() => null);
+      }
       await removeOfflineStaffVerifier(cred.username);
       void refreshOfflineVaultAccounts();
       setSuccessMsg(`Deleted login "${cred.username}".`);

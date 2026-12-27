@@ -2716,5 +2716,26 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['openingCash', 'cashIn', 'cashOut', 'expectedClosingCash', 'countedCash', 'variance', 'denominations', 'status', 'notes', 'closedBy', 'closedByName', 'closedAt', 'reopenedBy', 'reopenedByName', 'reopenedAt', 'updatedAt']);
       allow delete: if false;
     }
+
+    // Admin-only scrypt-hashed staff credential vault (survives server restarts/redeploys)
+    match /staffAuthVault/{credId} {
+      allow get, list, delete: if isAdmin() && isValidId(credId);
+      allow create, update: if isAdmin()
+        && isValidId(credId)
+        && incoming().orgId == 'atlas-hq'
+        && incoming().id == credId
+        && incoming().username is string
+        && incoming().username.size() >= 3 && incoming().username.size() <= 40
+        && incoming().displayName is string
+        && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 100
+        && incoming().role in ['admin', 'manager', 'employee']
+        && incoming().status in ['active', 'suspended']
+        && incoming().passwordSalt is string
+        && incoming().passwordSalt.size() >= 16 && incoming().passwordSalt.size() <= 128
+        && incoming().passwordHash is string
+        && incoming().passwordHash.size() >= 64 && incoming().passwordHash.size() <= 256
+        && incoming().updatedAt is string
+        && incoming().keys().hasOnly(['orgId', 'id', 'username', 'displayName', 'role', 'department', 'jobTitle', 'repId', 'allowedModules', 'ccvPermissions', 'status', 'passwordSalt', 'passwordHash', 'createdBy', 'createdAt', 'updatedAt']);
+    }
   }
 }

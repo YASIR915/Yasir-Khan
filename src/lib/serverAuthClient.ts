@@ -1,9 +1,15 @@
 import type { CCVPermissionKey, ModuleId, UserRole } from '../types/erp';
+import { getLiveClientId } from './liveSyncEngine';
 import {
   APP_COMPANY_NAME,
   APP_SOFTWARE_NAME,
   type ReleaseHistoryEntry,
 } from './version';
+
+export interface StaffVaultRecord extends StaffCredentialView {
+  passwordSalt: string;
+  passwordHash: string;
+}
 
 export interface StaffCredentialView {
   id: string;
@@ -345,6 +351,27 @@ export async function fetchStaffCredentials(): Promise<StaffCredentialView[]> {
   return data.credentials || [];
 }
 
+export async function fetchStaffVaultRecords(): Promise<StaffVaultRecord[]> {
+  const data = await apiFetch<{ records?: StaffVaultRecord[] }>('/api/auth/credentials/vault');
+  return Array.isArray(data.records) ? data.records : [];
+}
+
+export async function restoreStaffVaultRecords(
+  records: StaffVaultRecord[]
+): Promise<{ restoredCount: number; credentials: StaffCredentialView[] }> {
+  const data = await apiFetch<{ restoredCount?: number; credentials?: StaffCredentialView[] }>(
+    '/api/auth/credentials/restore',
+    {
+      method: 'POST',
+      body: JSON.stringify({ records }),
+    }
+  );
+  return {
+    restoredCount: typeof data.restoredCount === 'number' ? data.restoredCount : 0,
+    credentials: Array.isArray(data.credentials) ? data.credentials : [],
+  };
+}
+
 export async function saveStaffCredential(input: {
   id?: string;
   username: string;
@@ -357,15 +384,18 @@ export async function saveStaffCredential(input: {
   allowedModules?: ModuleId[];
   ccvPermissions?: CCVPermissionKey[];
   status: 'active' | 'suspended';
-}): Promise<StaffCredentialView> {
-  const data = await apiFetch<{ credential?: StaffCredentialView }>('/api/auth/credentials', {
+}): Promise<StaffCredentialView & { vaultRecord?: StaffVaultRecord }> {
+  const data = await apiFetch<{
+    credential?: StaffCredentialView;
+    vaultRecord?: StaffVaultRecord;
+  }>('/api/auth/credentials', {
     method: 'POST',
     body: JSON.stringify(input),
   });
   if (!data.credential || !data.credential.id) {
     throw new Error('Server did not return the saved staff account.');
   }
-  return data.credential;
+  return Object.assign({}, data.credential, data.vaultRecord ? { vaultRecord: data.vaultRecord } : {});
 }
 
 export async function deleteStaffCredential(id: string): Promise<void> {
@@ -387,7 +417,7 @@ export async function syncErpWorkspaceToServer(dataset: unknown): Promise<boolea
   try {
     await apiFetch('/api/erp/sync', {
       method: 'POST',
-      body: JSON.stringify({ dataset }),
+      body: JSON.stringify({ dataset, sourceClientId: getLiveClientId() }),
       ...(controller ? { signal: controller.signal } : {}),
     });
     return true;
