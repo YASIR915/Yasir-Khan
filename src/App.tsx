@@ -1576,8 +1576,13 @@ function ErpWorkspace() {
 
   useEffect(() => {
     if (!canAccessModule(effectiveRole, activeModule, customModules)) {
+      const preferredWarehouse = canAccessModule(effectiveRole, 'warehouse_receipts', customModules)
+        ? 'warehouse_receipts'
+        : null;
       const firstAllowed =
-        ALL_MODULES_META.find((m) => canAccessModule(effectiveRole, m.id, customModules))?.id || 'booker';
+        preferredWarehouse ||
+        ALL_MODULES_META.find((m) => canAccessModule(effectiveRole, m.id, customModules))?.id ||
+        'booker';
       setActiveModule(firstAllowed);
     }
   }, [effectiveRole, activeModule, customModules]);
@@ -2452,7 +2457,13 @@ function ErpWorkspace() {
               alertDays={expiryAlertDays}
               onChangeAlertDays={setExpiryAlertDays}
               unreadCcvNotifCount={ccvNotifications.filter((n) => n.status !== 'seen').length}
+              pendingCcvCount={ccvs.filter((c) => c.status !== 'Handed Over' && c.status !== 'Cancelled' && c.status !== 'Draft').length}
+              handedOverCcvCount={ccvs.filter((c) => c.status === 'Handed Over').length}
+              totalCcvCount={ccvs.length}
+              ccvLabel={settings.ccvLabel || 'CCV'}
+              allowedModules={customModules}
               onOpenCcvWarehouse={() => setActiveModule('ccv_warehouse')}
+              onNavigateModule={setActiveModule}
               onReload={loadWorkspaceData}
             />
           )}
@@ -2664,6 +2675,7 @@ function ErpWorkspace() {
                 role={effectiveRole}
                 actor={actor}
                 ccvPermissions={profile.ccvPermissions}
+                allowedModules={customModules}
                 ccvLabel={settings.ccvLabel || 'CCV'}
                 companyName={companyDisplayName}
                 currency={settings.currency}
@@ -2703,6 +2715,8 @@ function ErpWorkspace() {
               salesmen={salesmen}
               ccvs={ccvs}
               notifications={ccvNotifications}
+              allowedModules={customModules}
+              onNavigate={setActiveModule}
               onReload={loadWorkspaceData}
             />
           )}

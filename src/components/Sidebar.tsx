@@ -182,7 +182,7 @@ export function Sidebar({
       icon: Package,
       items: [
         { id: 'inventory', label: 'Inventory', icon: Package },
-        { id: 'warehouse_receipts', label: 'Warehouse Receipts & Expiry', icon: ClipboardList },
+        { id: 'warehouse_receipts', label: 'Warehouse GRN Receipts & Expiry', icon: ClipboardList },
         { id: 'procurement', label: 'Purchases & GRN', icon: Truck },
         { id: 'items', label: 'Item List (Code/TP/Cost/%)', icon: ListOrdered },
         { id: 'reorder_planner', label: 'Auto Reorder Suggestions', icon: ShoppingCart },

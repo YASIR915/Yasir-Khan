@@ -16,12 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ModuleId,
   StockBatch,
   UserRole,
   WarehouseReceiptIssueType,
   WarehouseReceiptStatus,
   WarehouseStockReceipt,
 } from '../../types/erp';
+import { canAccessModule } from '../../lib/rbac';
 import type { ActorContext } from '../../lib/erpService';
 import {
   EXPIRY_ALERT_PRESETS,
@@ -46,7 +48,13 @@ interface WarehouseReceiptsViewProps {
   alertDays: number;
   onChangeAlertDays: (days: number) => void;
   unreadCcvNotifCount?: number;
+  pendingCcvCount?: number;
+  handedOverCcvCount?: number;
+  totalCcvCount?: number;
+  ccvLabel?: string;
+  allowedModules?: ModuleId[];
   onOpenCcvWarehouse?: () => void;
+  onNavigateModule?: (mod: ModuleId) => void;
   onReload: () => Promise<void>;
 }
 
@@ -91,7 +99,13 @@ export function WarehouseReceiptsView({
   alertDays,
   onChangeAlertDays,
   unreadCcvNotifCount = 0,
+  pendingCcvCount = 0,
+  handedOverCcvCount = 0,
+  totalCcvCount = 0,
+  ccvLabel = 'CCV',
+  allowedModules,
   onOpenCcvWarehouse,
+  onNavigateModule,
   onReload,
 }: WarehouseReceiptsViewProps) {
   const [activeTab, setActiveTab] = useState<'receipts' | 'expiry' | 'stock'>('receipts');
@@ -489,6 +503,42 @@ export function WarehouseReceiptsView({
           </button>
         </div>
       </div>
+
+      {/* Quick CCV Handover, Pending & Reports Strip (Warehouse Portal Hub) */}
+      {onNavigateModule && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex flex-wrap items-center gap-1.5 print:hidden">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 px-2">
+            {ccvLabel} Handover &amp; Reports:
+          </span>
+          {([
+            { id: 'ccv_warehouse' as ModuleId, label: 'Warehouse Queue', count: unreadCcvNotifCount, warn: true },
+            { id: 'ccv_pending' as ModuleId, label: 'Pending Handover', count: pendingCcvCount },
+            { id: 'ccv_handed_over' as ModuleId, label: 'Handed Over', count: handedOverCcvCount },
+            { id: 'ccv_list' as ModuleId, label: `${ccvLabel} List`, count: totalCcvCount },
+            { id: 'ccv_reports' as ModuleId, label: `${ccvLabel} Reports` },
+          ] as Array<{ id: ModuleId; label: string; count?: number; warn?: boolean }>)
+            .filter((item) => canAccessModule(role, item.id, allowedModules))
+            .map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigateModule(item.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white text-slate-800 border border-slate-300 hover:bg-slate-100 rounded-lg"
+              >
+                <span>{item.label}</span>
+                {typeof item.count === 'number' && item.count > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded ${
+                      item.warn ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            ))}
+        </div>
+      )}
 
       {notice && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-800 flex items-center justify-between gap-2 print:hidden">

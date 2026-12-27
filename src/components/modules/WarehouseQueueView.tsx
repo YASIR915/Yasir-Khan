@@ -19,6 +19,7 @@ import {
   CCVPermissionKey,
   CCVStatus,
   CurrencyCode,
+  ModuleId,
   Product,
   SalesmanDocument,
   SalesRep,
@@ -28,7 +29,7 @@ import {
 import { ActorContext } from '../../lib/erpService';
 import { buildConsolidatedStockSummary, CCV_PENDING_HANDOVER_STATUSES, getCcvPrintStats } from '../../lib/ccvEngine';
 import { getLocalCcvPrintMeta, markCCVNotificationSeen, updateCCVWarehouseStatus } from '../../lib/ccvService';
-import { formatMoney, hasCcvPermission } from '../../lib/rbac';
+import { canAccessModule, formatMoney, hasCcvPermission } from '../../lib/rbac';
 import { CCVPrintPreviewModal } from './ccv/CCVPrintPreviewModal';
 import { CCVHandoverModal } from './ccv/CCVHandoverModal';
 import { ReceivingProofModal, ReceivingProofViewerData } from '../ReceivingProofCapture';
@@ -47,6 +48,8 @@ interface WarehouseQueueViewProps {
   salesmen?: SalesmanDocument[];
   ccvs: CCVDocument[];
   notifications: CCVNotification[];
+  allowedModules?: ModuleId[];
+  onNavigate?: (mod: ModuleId) => void;
   onReload: () => Promise<void>;
 }
 
@@ -87,6 +90,8 @@ export function WarehouseQueueView({
   salesmen = [],
   ccvs,
   notifications,
+  allowedModules,
+  onNavigate,
   onReload,
 }: WarehouseQueueViewProps) {
   const canWarehouse = hasCcvPermission(role, 'ccv_warehouse', ccvPermissions);
@@ -190,6 +195,35 @@ export function WarehouseQueueView({
           </label>
         </div>
       </div>
+
+      {onNavigate && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 px-2">Warehouse &amp; {ccvLabel} Views:</span>
+          {([
+            { id: 'warehouse_receipts' as ModuleId, label: 'GRN Stock Receipts & Expiry' },
+            { id: 'ccv_pending' as ModuleId, label: 'Pending Handover' },
+            { id: 'ccv_handed_over' as ModuleId, label: 'Handed Over' },
+            { id: 'ccv_list' as ModuleId, label: `${ccvLabel} List` },
+            { id: 'ccv_reports' as ModuleId, label: `${ccvLabel} Reports` },
+            { id: 'short_expiry' as ModuleId, label: 'Expiry Intimation' },
+          ] as Array<{ id: ModuleId; label: string }>)
+            .filter((item) => canAccessModule(role, item.id, allowedModules))
+            .map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigate(item.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                  item.id === 'warehouse_receipts'
+                    ? 'bg-blue-700 text-white border-blue-700 hover:bg-blue-800'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-center justify-between">

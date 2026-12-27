@@ -74,13 +74,18 @@ export const MR_ONLY_ALLOWED_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(
 ]);
 
 export const WAREHOUSE_ONLY_MODULES: ModuleId[] = [
-  'ccv_warehouse',
   'warehouse_receipts',
+  'ccv_warehouse',
+  'ccv_pending',
+  'ccv_handed_over',
+  'ccv_list',
+  'ccv_reports',
   'short_expiry',
 ];
 
 export const WAREHOUSE_CCV_PERMISSIONS: CCVPermissionKey[] = [
   'ccv_warehouse',
+  'ccv_handover',
   'ccv_print',
 ];
 

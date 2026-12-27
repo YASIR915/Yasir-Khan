@@ -69,7 +69,7 @@ import {
   exportCcvReportExcel,
   exportCcvReportPdf,
 } from '../../lib/ccvExport';
-import { formatMoney, hasCcvPermission } from '../../lib/rbac';
+import { canAccessModule, formatMoney, hasCcvPermission } from '../../lib/rbac';
 import { CCVPrintPreviewModal } from './ccv/CCVPrintPreviewModal';
 import { CCVHandoverModal } from './ccv/CCVHandoverModal';
 import { ReceivingProofModal, ReceivingProofViewerData } from '../ReceivingProofCapture';
@@ -79,6 +79,7 @@ interface CCVModuleViewProps {
   role: UserRole;
   actor: ActorContext;
   ccvPermissions?: CCVPermissionKey[];
+  allowedModules?: ModuleId[];
   ccvLabel?: CCVMenuLabel;
   companyName: string;
   currency: CurrencyCode;
@@ -133,6 +134,7 @@ export function CCVModuleView({
   role,
   actor,
   ccvPermissions,
+  allowedModules,
   ccvLabel = 'CCV',
   companyName,
   currency,
@@ -587,7 +589,7 @@ export function CCVModuleView({
     onNavigate('ccv_new');
   };
 
-  const subTabs: Array<{ id: ModuleId; label: string; count?: number }> = [
+  const allSubTabs: Array<{ id: ModuleId; label: string; count?: number }> = [
     { id: 'ccv_new', label: editingCcv ? `Edit ${editingCcv.ccvNumber}` : `New ${ccvLabel}` },
     { id: 'ccv_list', label: `${ccvLabel} List`, count: ccvs.length },
     { id: 'ccv_pending', label: 'Pending Handover', count: pendingCcvCount },
@@ -596,6 +598,11 @@ export function CCVModuleView({
     { id: 'ccv_reports', label: 'Reports' },
     { id: 'ccv_warehouse', label: 'Warehouse Queue' },
   ];
+  const subTabs = allSubTabs.filter((tab) => {
+    if ((tab.id === 'ccv_new' || tab.id === 'ccv_unassigned') && !canCreate) return false;
+    return canAccessModule(role, tab.id, allowedModules);
+  });
+  const canOpenWarehouseReceipts = canAccessModule(role, 'warehouse_receipts', allowedModules);
 
   return (
     <div>
@@ -631,9 +638,20 @@ export function CCVModuleView({
           })}
         </div>
 
-        <div className="text-[11px] text-slate-500 font-medium flex items-center gap-2">
-          <Lock className="w-3.5 h-3.5 text-emerald-700" />
-          <span>Strict Rule Active: 1 Invoice = 1 Active {ccvLabel}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {canOpenWarehouseReceipts && (
+            <button
+              type="button"
+              onClick={() => onNavigate('warehouse_receipts')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-50 text-blue-900 border border-blue-200 hover:bg-blue-100 rounded-lg"
+            >
+              <span>Warehouse GRN Receipts &amp; Expiry</span>
+            </button>
+          )}
+          <div className="text-[11px] text-slate-500 font-medium flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-emerald-700" />
+            <span>{canCreate ? `Strict Rule Active: 1 Invoice = 1 Active ${ccvLabel}` : `View / Handover / Reports Only (Create Blocked)`}</span>
+          </div>
         </div>
       </div>
 
@@ -662,7 +680,16 @@ export function CCVModuleView({
       )}
 
       {/* ==================== 1. NEW / EDIT CCV SCREEN ==================== */}
-      {activeModule === 'ccv_new' && (
+      {activeModule === 'ccv_new' && !canCreate && (
+        <section className="bg-amber-50 border border-amber-200 rounded-xl p-6 text-center space-y-2">
+          <Lock className="w-6 h-6 text-amber-700 mx-auto" />
+          <h2 className="text-sm font-bold text-amber-950">Creating New {ccvLabel} is Restricted</h2>
+          <p className="text-xs text-amber-900 max-w-md mx-auto">
+            Your Warehouse account can view Queue, Pending Handover, Handed Over, {ccvLabel} List, and all Reports (plus Handover &amp; Print), but cannot create new {ccvLabel}s.
+          </p>
+        </section>
+      )}
+      {activeModule === 'ccv_new' && canCreate && (
         <div className="space-y-5">
           {/* Header Fields Card */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">

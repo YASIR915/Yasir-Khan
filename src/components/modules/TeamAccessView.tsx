@@ -1605,9 +1605,10 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
                               ccvPermissions: [...WAREHOUSE_CCV_PERMISSIONS],
                             })
                           }
+                          title="Includes Warehouse GRN Receipts, Expiry Intimation, Physical Stock, CCV Queue, Pending Handover, Handed Over, List & Reports. Blocks New CCV creation."
                           className="px-2 py-1 text-[11px] font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-md hover:bg-amber-100"
                         >
-                          Warehouse Team Only
+                          Warehouse Portal (No CCV Create)
                         </button>
                         <button
                           type="button"
