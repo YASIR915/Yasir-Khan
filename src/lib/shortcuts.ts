@@ -27,6 +27,7 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   ccv_reports: 'C5',
   ccv_unassigned: 'C6',
   ccv_warehouse: 'C7',
+  salesman_booker: 'M0',
   salesman_new: 'M1',
   salesman_list: 'M2',
   salesman_reports: 'M3',

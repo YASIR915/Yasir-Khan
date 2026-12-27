@@ -75,6 +75,7 @@ import { MRSalarySlipView } from './components/modules/MRSalarySlipView';
 import { CCVModuleView } from './components/modules/CCVModuleView';
 import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
 import { SalesmanView } from './components/modules/SalesmanView';
+import { SalesmanBookerHubView } from './components/modules/SalesmanBookerHubView';
 import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
 import { SalesOffersView } from './components/modules/SalesOffersView';
@@ -264,6 +265,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   expiry_offers: 'Expiry & Batch Stock Offers (Company Mail Rules)',
   short_expiry: 'Expired & Short-Expiry Stock Reminders',
   warehouse_receipts: 'Warehouse Stock Receipts, Expiry Intimation & Physical Stock',
+  salesman_booker: 'Salesman + Booker Hub (Roster, Sales & Returns)',
   license_alerts: 'Drug License & Form-9 Expiry Alerts',
   reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
   returns_hub: 'Return Pickup & Warehouse Verification (SRN / PRN)',
@@ -2515,6 +2517,8 @@ function ErpWorkspace() {
               products={products}
               stockBatches={stockBatches}
               returnsList={pharmaReturns}
+              salesmen={salesmen}
+              salesReps={salesReps}
               onReload={loadWorkspaceData}
             />
           )}
@@ -2798,6 +2802,36 @@ function ErpWorkspace() {
               companyName={companyDisplayName}
             />
           )}
+
+          {activeModule === 'salesman_booker' &&
+            canAccessModule(effectiveRole, 'salesman_booker', customModules) && (
+              <SalesmanBookerHubView
+                profile={profile}
+                currency={settings.currency}
+                companies={effectiveCompanies}
+                salesmen={salesmen}
+                salesReps={salesReps}
+                invoices={invoices}
+                invoiceItemsById={invoiceItemsById}
+                distributionSales={distributionSales}
+                stockBatches={stockBatches}
+                ccvs={ccvs}
+                recoveryVouchers={recoveryVouchers}
+                partyLedgerNotes={partyLedgerNotes}
+                bookerOrders={bookerOrders}
+                salarySlips={salarySlips}
+                expenses={expenses}
+                pharmaReturns={pharmaReturns}
+                onNavigateModule={(mod) => setActiveModule(mod)}
+                onRefresh={loadWorkspaceData}
+                notify={(msg, tone) =>
+                  setActionBanner({
+                    tone: tone === 'error' ? 'error' : 'info',
+                    message: msg,
+                  })
+                }
+              />
+            )}
 
           {(activeModule === 'salesman_new' ||
             activeModule === 'salesman_list' ||

@@ -151,6 +151,7 @@ export function canAccessModule(
     case 'ccv_unassigned':
     case 'ccv_warehouse':
     case 'warehouse_receipts':
+    case 'salesman_booker':
     case 'salesman_new':
     case 'salesman_list':
     case 'salesman_reports':

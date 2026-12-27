@@ -38,6 +38,7 @@ export type ModuleId =
   | 'ccv_unassigned'
   | 'ccv_warehouse'
   | 'warehouse_receipts'
+  | 'salesman_booker'
   | 'salesman_new'
   | 'salesman_list'
   | 'salesman_reports'
@@ -122,6 +123,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_unassigned', label: 'Unassigned Invoices (CCV)', category: 'Operations' },
   { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
   { id: 'warehouse_receipts', label: 'Warehouse Stock Receipts & Expiry', category: 'Operations' },
+  { id: 'salesman_booker', label: 'Salesman + Booker Hub', category: 'Operations' },
   { id: 'salesman_new', label: 'New Salesman', category: 'Operations' },
   { id: 'salesman_list', label: 'Salesman List', category: 'Operations' },
   { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },

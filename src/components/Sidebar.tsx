@@ -142,6 +142,7 @@ export function Sidebar({
         { id: 'claim_settlements', label: 'Claim Settlement / Stock', icon: PackageCheck, subGroup: 'Sales & Claims' },
         { id: 'returns_hub', label: 'Sales & Company Returns', icon: RotateCcw, subGroup: 'Sales & Claims' },
         { id: 'damage_stock', label: 'Damage Stock & Transfer Out', icon: PackageX, subGroup: 'Sales & Claims' },
+        { id: 'salesman_booker', label: 'Salesman + Booker Hub', icon: Users, subGroup: 'Salesman' },
         { id: 'salesman_new', label: 'New Salesman', icon: UserCheck, subGroup: 'Salesman' },
         { id: 'salesman_list', label: 'Salesman List', icon: Users, subGroup: 'Salesman' },
         { id: 'salesman_reports', label: 'Salesman Reports', icon: BarChart3, subGroup: 'Salesman' },

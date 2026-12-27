@@ -107,6 +107,21 @@ const MODULE_RICH_META: Record<
       'batch',
     ],
   },
+  salesman_booker: {
+    subtitle: 'Unified Salesman & Booker hub: roster, invoice-wise sales, orders, recovery & returns',
+    keywords: [
+      'salesman',
+      'booker',
+      'order booker',
+      'salesman booker',
+      'mr',
+      'combined roster',
+      'invoice wise return',
+      'sales return',
+      'recovery',
+      'performance',
+    ],
+  },
   party_ledger: {
     subtitle: 'Complete party account history, debit/credit notes, returns & under-salesman view',
     keywords: [

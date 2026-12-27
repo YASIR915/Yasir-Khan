@@ -24,9 +24,12 @@ import type {
   PharmaReturnStatus,
   PharmaReturnType,
   Product,
+  SalesmanDocument,
+  SalesRep,
   StockBatch,
   UserRole,
 } from '../../types/erp';
+import { InvoiceWiseReturnModal } from './InvoiceWiseReturnModal';
 import { formatMoney } from '../../lib/rbac';
 import {
   adminApproveReturnException,
@@ -56,6 +59,8 @@ interface ReturnsHubViewProps {
   products: Product[];
   stockBatches?: StockBatch[];
   returnsList: PharmaReturn[];
+  salesmen?: SalesmanDocument[];
+  salesReps?: SalesRep[];
   onReload: () => Promise<void>;
 }
 
@@ -107,6 +112,8 @@ export function ReturnsHubView({
   products,
   stockBatches = [],
   returnsList,
+  salesmen = [],
+  salesReps = [],
   onReload,
 }: ReturnsHubViewProps) {
   const canManage = role === 'admin' || role === 'manager';
@@ -123,6 +130,7 @@ export function ReturnsHubView({
 
   // New Pickup Modal state
   const [modalOpen, setModalOpen] = useState(false);
+  const [invReturnOpen, setInvReturnOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [returnType, setReturnType] = useState<PharmaReturnType>('sales_return');
@@ -551,6 +559,14 @@ export function ReturnsHubView({
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print Report</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setInvReturnOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>+ Invoice-Wise Return</span>
           </button>
           <button
             type="button"
@@ -1415,6 +1431,25 @@ export function ReturnsHubView({
           </div>
         </div>
       )}
+
+      <InvoiceWiseReturnModal
+        open={invReturnOpen}
+        onClose={() => setInvReturnOpen(false)}
+        actor={actor}
+        currency={currency}
+        distributionSales={distributionSales}
+        invoices={invoices}
+        invoiceItemsById={invoiceItemsById}
+        stockBatches={stockBatches}
+        existingReturns={returnsList}
+        salesmen={salesmen}
+        salesReps={salesReps}
+        onSaved={async (msg) => {
+          await onReload();
+          setWorkflowTab('pending');
+          setNotice(msg);
+        }}
+      />
     </div>
   );
 }

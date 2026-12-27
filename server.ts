@@ -1397,6 +1397,70 @@ async function createServer() {
     res.json({ ok: true, id: docId });
   });
 
+  // Staff / Manager / Admin / MR: Submit pending invoice-wise sales returns (queued for Firestore flush)
+  app.post('/api/erp/returns/create-batch', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const incoming = Array.isArray(req.body?.records) ? (req.body.records as Array<Record<string, unknown>>).slice(0, 80) : [];
+    if (incoming.length === 0) {
+      res.status(400).json({ error: 'At least one return record is required.' });
+      return;
+    }
+
+    const state = loadState();
+    const nowIso = new Date().toISOString();
+    let createdCount = 0;
+
+    for (const raw of incoming) {
+      const id = typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(raw.id.trim())
+        ? raw.id.trim()
+        : `ret_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const record = {
+        ...raw,
+        id,
+        orgId: 'atlas-hq',
+        status: 'pending',
+        erpAdjusted: false,
+        createdBy: caller.uid,
+        createdByName: caller.displayName,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      state.workspace.pharmaReturns = upsertWorkspaceArrayItem(
+        state.workspace.pharmaReturns,
+        'id',
+        id,
+        record,
+        'set'
+      );
+      if (caller.kind === 'staff') {
+        state.pendingMutations.push({
+          id: `mut_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          collection: 'pharmaReturns',
+          docId: id,
+          op: 'set',
+          data: record,
+          actorUid: caller.uid,
+          actorName: caller.displayName,
+          createdAt: nowIso,
+        });
+      }
+      createdCount += 1;
+    }
+
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'warehouse',
+      action: 'sales_return.invoice_wise_create',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(201).json({ ok: true, createdCount });
+  });
+
   // Warehouse Team / Manager / Admin: Approve Return Summary item(s) with batch edits, cancel/delete, FIFO shortage & party ledger credit note
   app.post('/api/erp/returns/summary-approve', async (req: Request, res: Response) => {
     const caller = await resolveCaller(req);

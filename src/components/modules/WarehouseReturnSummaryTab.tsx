@@ -26,6 +26,7 @@ import {
   type ReturnSummaryItemGroup,
 } from '../../lib/warehouseReturnSummaryEngine';
 import { applyWarehouseReturnSummaryLine } from '../../lib/warehouseReturnApprovalService';
+import { InvoiceWiseReturnModal } from './InvoiceWiseReturnModal';
 
 interface WarehouseReturnSummaryTabProps {
   role: UserRole;
@@ -55,6 +56,7 @@ export function WarehouseReturnSummaryTab({
   onReload,
 }: WarehouseReturnSummaryTabProps) {
   const [combineAll, setCombineAll] = useState(false);
+  const [invReturnOpen, setInvReturnOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [activeGroup, setActiveGroup] = useState<{
@@ -237,14 +239,24 @@ export function WarehouseReturnSummaryTab({
             <span>Combine All Invoices into One Summary</span>
           </label>
         </div>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800"
-        >
-          <Printer className="w-3.5 h-3.5" />
-          <span>Print Return Summary</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setInvReturnOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-indigo-700 text-white rounded-lg hover:bg-indigo-800"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>+ Invoice-Wise Return</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print Return Summary</span>
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -622,6 +634,20 @@ export function WarehouseReturnSummaryTab({
           </div>
         </div>
       )}
+
+      <InvoiceWiseReturnModal
+        open={invReturnOpen}
+        onClose={() => setInvReturnOpen(false)}
+        actor={actor}
+        currency="PKR"
+        distributionSales={distributionSales}
+        stockBatches={stockBatches}
+        existingReturns={pharmaReturns}
+        onSaved={async (msg) => {
+          await onReload();
+          setNotice(msg);
+        }}
+      />
     </div>
   );
 }
