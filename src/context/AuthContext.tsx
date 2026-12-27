@@ -73,6 +73,7 @@ interface AuthContextValue {
   clearOfflineAdminPin: () => Promise<void>;
   refreshOfflineVaultAccounts: () => Promise<void>;
   retryProvisioning: () => Promise<void>;
+  forceAuthReady: () => void;
   logout: () => Promise<void>;
   updateOwnProfile: (updates: { displayName: string; department: string; jobTitle: string }) => Promise<void>;
 }
@@ -309,12 +310,35 @@ function buildStaffProfile(user: StaffCredentialView): UserProfile {
   };
 }
 
+function isNativeCapacitorRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+    )
+  );
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [authReady, setAuthReady] = useState(false);
+  const initialOfflineSession = React.useMemo(() => {
+    const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+    if (!offlineNow && !isNativeCapacitorRuntime()) return null;
+    return loadActiveOfflineSession();
+  }, []);
+  const [authReady, setAuthReady] = useState<boolean>(() => {
+    const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+    return offlineNow || Boolean(initialOfflineSession);
+  });
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [staffSession, setStaffSession] = useState<StaffCredentialView | null>(null);
-  const [offlineAdminEmail, setOfflineAdminEmail] = useState<string | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [staffSession, setStaffSession] = useState<StaffCredentialView | null>(() =>
+    initialOfflineSession?.mode === 'staff' ? initialOfflineSession.staffView : null
+  );
+  const [offlineAdminEmail, setOfflineAdminEmail] = useState<string | null>(() =>
+    initialOfflineSession?.mode === 'offline_admin' ? initialOfflineSession.email : null
+  );
+  const [profile, setProfile] = useState<UserProfile | null>(() =>
+    initialOfflineSession?.profile || null
+  );
   const [simulatedRole, setSimulatedRole] = useState<UserRole | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -433,7 +457,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const offlineBootTimer = window.setTimeout(() => {
       restoreOfflineIfIdle();
-    }, 2500);
+    }, 1200);
 
     const attachUserSession = async (user: User) => {
       window.clearTimeout(offlineBootTimer);
@@ -444,9 +468,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setAuthError(null);
 
+      const attachSafetyTimer = window.setTimeout(() => {
+        if (runId === activeRun) {
+          setAuthReady(true);
+        }
+      }, 1500);
+
       if (!user.emailVerified) {
         setAuthError('A verified Google account is required for Administrator login.');
-        await signOut(auth);
+        try {
+          await signOut(auth);
+        } catch {
+          // ignore offline signOut errors
+        }
+        window.clearTimeout(attachSafetyTimer);
         setFirebaseUser(null);
         if (!getMemoryStaffToken()) {
           setProfile(null);
@@ -464,21 +499,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
       const cachedProfile = await loadOfflineProfile(user.uid).catch(() => null);
-      if (runId !== activeRun) return;
+      if (runId !== activeRun) {
+        window.clearTimeout(attachSafetyTimer);
+        return;
+      }
       if (cachedProfile) {
         setProfile(cachedProfile);
         void persistGoogleOfflineAccount(user, cachedProfile).catch(() => {});
       }
       if (isCurrentlyOffline) {
+        window.clearTimeout(attachSafetyTimer);
         setAuthReady(true);
         return;
       }
-
-      const attachSafetyTimer = window.setTimeout(() => {
-        if (runId === activeRun) {
-          setAuthReady(true);
-        }
-      }, 4000);
 
       try {
         await ensureUserProvisionedOnce(user);
@@ -910,6 +943,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         clearOfflineAdminPin,
         refreshOfflineVaultAccounts,
         retryProvisioning,
+        forceAuthReady: () => setAuthReady(true),
         logout,
         updateOwnProfile,
       }}

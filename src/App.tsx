@@ -308,6 +308,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
 function ErpWorkspace() {
   const {
     authReady,
+    forceAuthReady,
     authMode,
     isOfflineSession,
     offlineAdminEmail,
@@ -1569,8 +1570,18 @@ function ErpWorkspace() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm font-medium text-slate-600">Initializing secure session...</div>
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="text-sm font-medium text-slate-700">Initializing secure session...</div>
+          <div className="text-[11px] text-slate-400">Offline-Ready Boot</div>
+          <button
+            type="button"
+            onClick={forceAuthReady}
+            className="mt-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors"
+          >
+            Open Login Screen
+          </button>
+        </div>
       </div>
     );
   }
