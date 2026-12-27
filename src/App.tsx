@@ -2979,6 +2979,9 @@ function ErpWorkspace() {
               partyLedgerNotes={partyLedgerNotes}
               recoveryVouchers={recoveryVouchers}
               pharmaReturns={pharmaReturns}
+              invoices={effectiveRole === 'employee' ? [] : invoices}
+              ccvs={effectiveRole === 'employee' ? [] : ccvs}
+              ccvInvoiceLocks={effectiveRole === 'employee' ? [] : ccvInvoiceLocks}
               onReload={loadWorkspaceData}
               onOpenMrSales={() => setActiveModule('mr_sales')}
             />

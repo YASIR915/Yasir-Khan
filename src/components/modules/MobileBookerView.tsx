@@ -33,14 +33,19 @@ import {
   X,
   RotateCcw,
   Layers,
+  GitMerge,
+  Lock,
 } from 'lucide-react';
 import {
   AccountOnMode,
   AttendanceLog,
   BookerOrder,
   BookerOrderLine,
+  CCVDocument,
+  CCVInvoiceLock,
   Customer,
   DistributionSale,
+  Invoice,
   ItemNetRate,
   ORG_ID,
   OrgSettings,
@@ -69,11 +74,14 @@ import {
   createBookerOrder,
   deleteBookerOrder,
   evaluateHomeVsField,
+  evaluateOrdersMergeEligibility,
+  getBookerOrderClosedCcv,
   getLocalDateKey,
   getScheduledAreaForDate,
   getWeekdayKeyForDate,
   markDailyWorkOrOff,
   markRepEmailDispatched,
+  mergeBookerOrders,
   recordEveningCpAttendance,
   recordFingerprintAttendance,
   updateBookerOrderStatus,
@@ -133,6 +141,9 @@ interface MobileBookerViewProps {
   partyLedgerNotes?: PartyLedgerNote[];
   recoveryVouchers?: RecoveryVoucher[];
   pharmaReturns?: PharmaReturn[];
+  invoices?: Invoice[];
+  ccvs?: CCVDocument[];
+  ccvInvoiceLocks?: CCVInvoiceLock[];
   onReload: () => Promise<void>;
   onOpenMrSales?: () => void;
 }
@@ -241,6 +252,9 @@ export function MobileBookerView({
   partyLedgerNotes = [],
   recoveryVouchers = [],
   pharmaReturns = [],
+  invoices = [],
+  ccvs = [],
+  ccvInvoiceLocks = [],
   onReload,
   onOpenMrSales,
 }: MobileBookerViewProps) {
@@ -250,6 +264,8 @@ export function MobileBookerView({
   const isTargetOnlyMode = role === 'employee';
   const isOnline = useOnlineStatus();
   const menuPeers = useMenuPresence('booker', actor.displayName);
+  const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
+  const [confirmingMerge, setConfirmingMerge] = useState(false);
   const [convertModalOrder, setConvertModalOrder] = useState<BookerOrder | null>(null);
   const [convertSalesman, setConvertSalesman] = useState('');
   const [convertLines, setConvertLines] = useState<
@@ -1674,6 +1690,58 @@ export function MobileBookerView({
     () => bookerOrders.filter((o) => o.status === 'submitted').length,
     [bookerOrders]
   );
+
+  const selectedMergeOrders = useMemo(
+    () => bookerOrders.filter((o) => selectedMergeIds.includes(o.id)),
+    [bookerOrders, selectedMergeIds]
+  );
+
+  const mergeEligibility = useMemo(
+    () => evaluateOrdersMergeEligibility(selectedMergeOrders, invoices, ccvs, ccvInvoiceLocks),
+    [selectedMergeOrders, invoices, ccvs, ccvInvoiceLocks]
+  );
+
+  const toggleMergeSelect = (orderId: string) => {
+    setConfirmingMerge(false);
+    setSelectedMergeIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
+
+  const handleConfirmMerge = async () => {
+    if (!mergeEligibility.eligible) {
+      setFeedback({
+        kind: 'error',
+        text: mergeEligibility.reason || 'Selected orders merge nahi ho sakte.',
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const result = await mergeBookerOrders(
+        actor,
+        selectedMergeOrders,
+        invoices,
+        ccvs,
+        ccvInvoiceLocks
+      );
+      setSelectedMergeIds([]);
+      setConfirmingMerge(false);
+      setFeedback({
+        kind: 'success',
+        text: `Successfully merged ${result.mergedFromNumbers.join(', ')} into 1 order (Customer Code: ${mergeEligibility.custCode}). Source orders cancelled — ab merged order ko Approve & Create Invoice karein.`,
+      });
+      await onReload();
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Orders merge nahi ho sake.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const recipientEmail = dashboardEval.rep?.email || userEmail || '';
   const mailtoHref = `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(
@@ -3317,7 +3385,7 @@ export function MobileBookerView({
                   Booker Order Approvals (Convert to Invoice) — {filteredOrders.length}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Bookers cannot issue invoices. Only Computer Operator (Manager) or Admin approves orders to generate official invoices.
+                  Bookers cannot issue invoices. Only Computer Operator approves orders to create invoices. Same Customer Code wale orders select karke merge bhi kar sakte hain (CCV mein closed invoices merge nahi hongi).
                 </p>
               </div>
 
@@ -3374,6 +3442,99 @@ export function MobileBookerView({
                 className="px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
               />
             </div>
+            {canConvert && selectedMergeOrders.length > 0 && (
+              <div
+                className={`p-3.5 rounded-xl border space-y-2.5 ${
+                  mergeEligibility.eligible
+                    ? 'bg-blue-50 border-blue-200'
+                    : 'bg-rose-50 border-rose-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <GitMerge
+                      className={`w-4 h-4 shrink-0 ${
+                        mergeEligibility.eligible ? 'text-blue-700' : 'text-rose-700'
+                      }`}
+                    />
+                    <span className="font-semibold text-slate-900">
+                      {selectedMergeOrders.length} Orders Selected
+                      {mergeEligibility.custCode ? (
+                        <span className="font-mono text-slate-600 ml-1.5">
+                          ({mergeEligibility.custCode})
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedMergeIds([]);
+                        setConfirmingMerge(false);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                    {!confirmingMerge ? (
+                      <button
+                        type="button"
+                        disabled={!mergeEligibility.eligible || busy}
+                        onClick={() => setConfirmingMerge(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50"
+                      >
+                        <GitMerge className="w-3.5 h-3.5" />
+                        <span>Merge {selectedMergeOrders.length} Orders → 1 Order</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleConfirmMerge()}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{busy ? 'Merging...' : 'Confirm Merge'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingMerge(false)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {!mergeEligibility.eligible && mergeEligibility.reason && (
+                  <div className="text-xs text-rose-800 font-medium">
+                    {mergeEligibility.reason}
+                  </div>
+                )}
+
+                {mergeEligibility.eligible && (
+                  <div className="text-xs text-blue-900 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      Merged Preview: <strong>{mergeEligibility.mergedLineCount} items</strong> ·{' '}
+                      <strong className="font-mono">{mergeEligibility.totalPacks} Qty</strong>
+                      {mergeEligibility.totalBonus > 0 ? ` + ${mergeEligibility.totalBonus} Bon` : ''} ·{' '}
+                      <strong className="font-mono">
+                        {formatMoney(mergeEligibility.totalTpValue, 'PKR')}
+                      </strong>
+                    </span>
+                    {mergeEligibility.hasConvertedOrders && (
+                      <span className="text-amber-900 font-medium">
+                        Note: Selected order(s) already converted hain (CCV mein closed nahi) — source orders cancel ho jayenge; purani unclosed invoice khud review kar lein.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {filteredOrders.length === 0 ? (
@@ -3398,11 +3559,35 @@ export function MobileBookerView({
                     ? 'text-slate-500'
                     : 'text-amber-700';
                 const canOwnerCancel = order.status === 'submitted' && (canConvert || order.bookerUid === actor.uid);
+                const ccvBlocker = getBookerOrderClosedCcv(order, invoices, ccvs, ccvInvoiceLocks);
+                const isSelectedForMerge = selectedMergeIds.includes(order.id);
+                const canCheckForMerge = canConvert && order.status !== 'cancelled' && !ccvBlocker;
 
                 return (
-                  <div key={order.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/70">
+                  <div
+                    key={order.id}
+                    className={`p-4 sm:p-5 space-y-3 transition-colors ${
+                      isSelectedForMerge ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'
+                    }`}
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
+                      <div className="flex items-start gap-2.5">
+                        {canConvert && order.status !== 'cancelled' && (
+                          <input
+                            type="checkbox"
+                            checked={isSelectedForMerge}
+                            disabled={!canCheckForMerge}
+                            onChange={() => toggleMergeSelect(order.id)}
+                            aria-label={`Select order ${order.orderNumber} to merge`}
+                            title={
+                              ccvBlocker
+                                ? `Locked in ${ccvBlocker.ccvNumber} (${ccvBlocker.ccvStatus}) — merge disabled`
+                                : 'Select to merge orders with same Customer Code'
+                            }
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                          />
+                        )}
+                        <div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                           <span className="font-mono font-bold text-slate-900">{order.orderNumber}</span>
                           <span aria-hidden="true">·</span>
@@ -3411,6 +3596,14 @@ export function MobileBookerView({
                           <span className="font-mono">{order.orderDate}</span>
                           <span aria-hidden="true">·</span>
                           <span>{order.companies.join(', ')}</span>
+                          {ccvBlocker && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-800 border border-rose-200">
+                              <Lock className="w-3 h-3" />
+                              <span>
+                                CCV Closed: {ccvBlocker.ccvNumber}
+                              </span>
+                            </span>
+                          )}
                         </div>
                         <div className="text-sm font-semibold text-slate-900 mt-1">
                           {order.custName}{' '}
@@ -3427,6 +3620,7 @@ export function MobileBookerView({
                         <div className="text-xs text-slate-500">
                           Booker: <strong className="text-slate-700">{order.bookerName}</strong>
                           {order.partyAddress ? ` · ${order.partyAddress}` : ''}
+                        </div>
                         </div>
                       </div>
 

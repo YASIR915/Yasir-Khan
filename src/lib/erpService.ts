@@ -27,6 +27,8 @@ import {
   CashBookCategory,
   CashBookEntry,
   PaymentMethod,
+  CCVDocument,
+  CCVInvoiceLock,
   CCVMenuLabel,
   CCVPermissionKey,
   Customer,
@@ -107,7 +109,7 @@ import {
   reserveNextDeviceOfflineSequence,
 } from './multiUserSafetyEngine';
 import { emitLiveSyncEvent } from './liveSyncClient';
-import { makeCcvLockDocId } from './ccvEngine';
+import { makeCcvLockDocId, resolveInvoiceClosedCcv } from './ccvEngine';
 import {
   resolveInvoiceEffectiveNtn,
   resolveWhtRateForParty,
@@ -5913,6 +5915,276 @@ export async function deleteBookerOrder(actor: ActorContext, order: BookerOrder)
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export interface OrderMergeCcvBlocker {
+  orderId: string;
+  orderNumber: string;
+  invoiceNumber: string;
+  ccvNumber: string;
+  ccvStatus: string;
+}
+
+export interface OrderMergeEligibility {
+  eligible: boolean;
+  reason?: string;
+  custCode: string;
+  custName: string;
+  hasConvertedOrders: boolean;
+  blockedByCcv: OrderMergeCcvBlocker[];
+  mergedLineCount: number;
+  totalPacks: number;
+  totalBonus: number;
+  totalTpValue: number;
+}
+
+export function getBookerOrderClosedCcv(
+  order: BookerOrder,
+  invoices: Invoice[] = [],
+  ccvs: CCVDocument[] = [],
+  ccvInvoiceLocks: CCVInvoiceLock[] = []
+): OrderMergeCcvBlocker | null {
+  if (!order.convertedInvoiceId) return null;
+  const inv = invoices.find((i) => i.id === order.convertedInvoiceId);
+  const status = resolveInvoiceClosedCcv(
+    {
+      id: order.convertedInvoiceId,
+      invoiceNumber: inv?.invoiceNumber || order.convertedInvoiceId,
+      ccv: inv?.ccv,
+    },
+    ccvs,
+    ccvInvoiceLocks
+  );
+  if (!status.isClosed) return null;
+  return {
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    invoiceNumber: inv?.invoiceNumber || order.convertedInvoiceId,
+    ccvNumber: status.ccvNumber || status.label,
+    ccvStatus: status.ccvStatus || 'Handed Over',
+  };
+}
+
+export function evaluateOrdersMergeEligibility(
+  selectedOrders: BookerOrder[],
+  invoices: Invoice[] = [],
+  ccvs: CCVDocument[] = [],
+  ccvInvoiceLocks: CCVInvoiceLock[] = []
+): OrderMergeEligibility {
+  const empty: OrderMergeEligibility = {
+    eligible: false,
+    custCode: '',
+    custName: '',
+    hasConvertedOrders: false,
+    blockedByCcv: [],
+    mergedLineCount: 0,
+    totalPacks: 0,
+    totalBonus: 0,
+    totalTpValue: 0,
+  };
+
+  if (selectedOrders.length < 2) {
+    return {
+      ...empty,
+      custCode: selectedOrders[0]?.custCode || '',
+      custName: selectedOrders[0]?.custName || '',
+      reason: 'Merge karne ke liye kam az kam 2 orders select karein.',
+    };
+  }
+
+  const cancelled = selectedOrders.filter((o) => o.status === 'cancelled');
+  if (cancelled.length > 0) {
+    return {
+      ...empty,
+      reason: `Cancelled orders merge nahi ho sakte (${cancelled.map((o) => o.orderNumber).join(', ')}).`,
+    };
+  }
+
+  const normCodes = selectedOrders.map((o) => (o.custCode || '').trim().toUpperCase());
+  const firstCode = normCodes[0];
+  if (!firstCode || normCodes.some((c) => !c || c !== firstCode)) {
+    const uniqueCodes = Array.from(new Set(normCodes.map((c) => c || 'NO-CODE')));
+    return {
+      ...empty,
+      reason: `Merge sirf same Customer Code wale orders ka ho sakta hai (selected: ${uniqueCodes.join(', ')}).`,
+    };
+  }
+
+  const blockedByCcv: OrderMergeCcvBlocker[] = [];
+  for (const ord of selectedOrders) {
+    const blocker = getBookerOrderClosedCcv(ord, invoices, ccvs, ccvInvoiceLocks);
+    if (blocker) blockedByCcv.push(blocker);
+  }
+  if (blockedByCcv.length > 0) {
+    const summary = blockedByCcv
+      .map((b) => `${b.orderNumber} (Inv ${b.invoiceNumber} → ${b.ccvNumber} [${b.ccvStatus}])`)
+      .join(', ');
+    return {
+      ...empty,
+      custCode: selectedOrders[0].custCode,
+      custName: selectedOrders[0].custName,
+      hasConvertedOrders: selectedOrders.some((o) => o.status === 'converted'),
+      blockedByCcv,
+      reason: `Merge blocked: Ye invoice CCV mein closed/locked hai — ${summary}.`,
+    };
+  }
+
+  // Validate consistent dual-account settlement party if any order uses fake/dual mode
+  const fakeOrders = selectedOrders.filter((o) => o.accountOn === 'fake' && o.settlementPartyName?.trim());
+  if (fakeOrders.length > 0 && fakeOrders.length < selectedOrders.length) {
+    return {
+      ...empty,
+      custCode: selectedOrders[0].custCode,
+      custName: selectedOrders[0].custName,
+      reason: 'Merge blocked: Normal aur Dual-Account (Fake) orders ek saath merge nahi ho sakte.',
+    };
+  }
+  if (fakeOrders.length > 1) {
+    const settlements = new Set(
+      fakeOrders.map((o) => (o.settlementPartyCode || o.settlementPartyName || '').trim().toUpperCase())
+    );
+    if (settlements.size > 1) {
+      return {
+        ...empty,
+        custCode: selectedOrders[0].custCode,
+        custName: selectedOrders[0].custName,
+        reason: 'Merge blocked: Selected orders ki settlement party alag alag hai.',
+      };
+    }
+  }
+
+  // Compute merged line summary
+  const lineMap = new Map<string, BookerOrderLine>();
+  for (const ord of selectedOrders) {
+    for (const it of ord.items) {
+      const key = `${(it.prodCode || '').trim().toUpperCase()}__${Number(it.tpRate || 0).toFixed(2)}`;
+      const existing = lineMap.get(key);
+      if (existing) {
+        const qty = existing.qty + (Number(it.qty) || 0);
+        const bonus = existing.bonus + (Number(it.bonus) || 0);
+        lineMap.set(key, {
+          ...existing,
+          qty,
+          bonus,
+          lineTotalTp: Number((qty * existing.tpRate).toFixed(2)),
+        });
+      } else {
+        const qty = Number(it.qty) || 0;
+        const tpRate = Number(it.tpRate) || 0;
+        lineMap.set(key, {
+          ...it,
+          qty,
+          bonus: Number(it.bonus) || 0,
+          lineTotalTp: Number((qty * tpRate).toFixed(2)),
+        });
+      }
+    }
+  }
+  const mergedItems = Array.from(lineMap.values());
+  return {
+    eligible: true,
+    custCode: selectedOrders[0].custCode,
+    custName: selectedOrders[0].custName,
+    hasConvertedOrders: selectedOrders.some((o) => o.status === 'converted'),
+    blockedByCcv: [],
+    mergedLineCount: mergedItems.length,
+    totalPacks: mergedItems.reduce((s, l) => s + l.qty, 0),
+    totalBonus: mergedItems.reduce((s, l) => s + l.bonus, 0),
+    totalTpValue: Number(mergedItems.reduce((s, l) => s + l.lineTotalTp, 0).toFixed(2)),
+  };
+}
+
+export async function mergeBookerOrders(
+  actor: ActorContext,
+  selectedOrders: BookerOrder[],
+  invoices: Invoice[] = [],
+  ccvs: CCVDocument[] = [],
+  ccvInvoiceLocks: CCVInvoiceLock[] = []
+): Promise<{ mergedOrderId: string; mergedFromNumbers: string[] }> {
+  const check = evaluateOrdersMergeEligibility(selectedOrders, invoices, ccvs, ccvInvoiceLocks);
+  if (!check.eligible) {
+    throw new Error(check.reason || 'Selected orders cannot be merged.');
+  }
+
+  const lineMap = new Map<string, BookerOrderLine>();
+  const companiesSet = new Set<string>();
+  const noteParts: string[] = [];
+
+  for (const ord of selectedOrders) {
+    for (const c of ord.companies || []) {
+      if (c && c.trim()) companiesSet.add(c.trim().toUpperCase());
+    }
+    if (ord.notes?.trim()) noteParts.push(`${ord.orderNumber}: ${ord.notes.trim()}`);
+    for (const it of ord.items) {
+      const key = `${(it.prodCode || '').trim().toUpperCase()}__${Number(it.tpRate || 0).toFixed(2)}`;
+      const existing = lineMap.get(key);
+      if (existing) {
+        const qty = existing.qty + (Number(it.qty) || 0);
+        const bonus = existing.bonus + (Number(it.bonus) || 0);
+        lineMap.set(key, {
+          ...existing,
+          qty,
+          bonus,
+          lineTotalTp: Number((qty * existing.tpRate).toFixed(2)),
+        });
+      } else {
+        const qty = Number(it.qty) || 0;
+        const tpRate = Number(it.tpRate) || 0;
+        lineMap.set(key, {
+          ...it,
+          qty,
+          bonus: Number(it.bonus) || 0,
+          lineTotalTp: Number((qty * tpRate).toFixed(2)),
+        });
+      }
+    }
+  }
+
+  const first = selectedOrders[0];
+  const mergedFromNumbers = selectedOrders.map((o) => o.orderNumber);
+  const mergedNote = clampText(
+    `Merged from ${mergedFromNumbers.join(', ')}${noteParts.length ? ` | ${noteParts.join(' ; ')}` : ''}`,
+    300
+  );
+  const latestOrderDate = selectedOrders
+    .map((o) => o.orderDate || '')
+    .filter(Boolean)
+    .sort()
+    .pop() || new Date().toISOString().slice(0, 10);
+
+  const mergedOrderId = await createBookerOrder(actor, {
+    repId: first.repId,
+    custCode: first.custCode,
+    custName: first.custName,
+    partyAddress: first.partyAddress,
+    companies: Array.from(companiesSet),
+    orderDate: latestOrderDate,
+    items: Array.from(lineMap.values()),
+    notes: mergedNote,
+    accountOn: first.accountOn,
+    settlementPartyId: first.settlementPartyId,
+    settlementPartyCode: first.settlementPartyCode,
+    settlementPartyName: first.settlementPartyName,
+  });
+
+  // Cancel source orders so they cannot be double-converted into duplicate invoices
+  for (const src of selectedOrders) {
+    await updateBookerOrderStatus(actor, src, 'cancelled', src.convertedInvoiceId);
+  }
+
+  try {
+    await logAudit(
+      actor,
+      'MERGE_BOOKER_ORDERS',
+      'Mobile Booker',
+      mergedOrderId,
+      `Merged ${mergedFromNumbers.join(', ')} for ${first.custCode} (${first.custName}) -> ${mergedOrderId}`
+    );
+  } catch {
+    // Non-fatal if audit write fails offline
+  }
+
+  return { mergedOrderId, mergedFromNumbers };
 }
 
 // ---------------------------------------------------------------------------
