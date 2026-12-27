@@ -12,6 +12,9 @@ on:
         required: false
         default: ''
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -102,3 +105,17 @@ jobs:
           name: AlHarram-ERP-offline-apk
           path: AlHarram-ERP-offline-debug.apk
           retention-days: 30
+
+      - name: Publish direct-download APK to GitHub Release (latest-apk)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk AlHarram-ERP-offline-debug.apk --clobber
+          else
+            gh release create latest-apk AlHarram-ERP-offline-debug.apk \
+              --title "Al-Harram ERP Offline APK (Latest)" \
+              --notes "Direct download Android APK connected to ${{ github.event.inputs.api_base_url }}" \
+              --latest
+          fi
+          echo "Direct APK download URL: https://github.com/${{ github.repository }}/releases/download/latest-apk/AlHarram-ERP-offline-debug.apk"
