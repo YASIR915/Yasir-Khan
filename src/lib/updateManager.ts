@@ -98,7 +98,7 @@ class SafeUpdateManager {
   private preUpdateBackupHandler: PreUpdateBackupHandler | null = null;
   private dirtyScopes = new Map<string, string>();
   private pollTimer: number | null = null;
-  private autoApplyTimer: number | null = null;
+  private dismissedBuildKey: string | null = null;
 
   private state: UpdateManagerState = {
     status: 'idle',
@@ -145,8 +145,26 @@ class SafeUpdateManager {
     this.swRegistration = reg;
   }
 
+  dismissUpdateBanner(): void {
+    this.dismissedBuildKey =
+      this.state.remoteBuildId || `${this.state.latestVersion}-${this.state.latestBuildNumber}`;
+    this.emit({
+      updateAvailable: false,
+      statusMessage: 'Update reminder dismissed for this session.',
+    });
+  }
+
   notifySwNeedRefresh(updater: SwUpdaterFn): void {
     this.swUpdater = updater;
+    // Do not nag continuously in local dev mode where Vite/dev-dist SW rewrites frequently
+    if (import.meta.env.DEV) {
+      return;
+    }
+    const dismissKey =
+      this.state.remoteBuildId || `${this.state.latestVersion}-${this.state.latestBuildNumber}`;
+    if (this.dismissedBuildKey && this.dismissedBuildKey === dismissKey) {
+      return;
+    }
     const dirty = this.dirtyScopes.size > 0;
     this.emit({
       hasSwWaiting: true,
@@ -296,10 +314,14 @@ class SafeUpdateManager {
         return;
       }
 
-      const serverChanged =
-        info.buildId !== this.state.initialBuildId || latestVersion !== APP_VERSION;
+      const serverChanged = import.meta.env.DEV
+        ? latestVersion !== APP_VERSION
+        : info.buildId !== this.state.initialBuildId || latestVersion !== APP_VERSION;
+      const shouldShowUpdate =
+        (serverChanged || (!import.meta.env.DEV && this.state.hasSwWaiting)) &&
+        (manual || this.dismissedBuildKey !== info.buildId);
 
-      if (serverChanged || this.state.hasSwWaiting) {
+      if (shouldShowUpdate) {
         const { dirty, reasons } = this.hasActiveUnsavedWork();
         this.emit({
           remoteBuildId: info.buildId,
@@ -403,6 +425,14 @@ class SafeUpdateManager {
       }
     }
 
+    if (this.swRegistration?.waiting) {
+      try {
+        this.swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      } catch {
+        // ignore postMessage errors
+      }
+    }
+
     if (typeof window !== 'undefined') {
       window.location.reload();
     }
@@ -414,18 +444,13 @@ class SafeUpdateManager {
     if (this.pollTimer !== null) return;
 
     void this.checkForUpdates(false);
+    // Check every 10 minutes instead of every 60s to avoid interrupting work
     this.pollTimer = window.setInterval(() => {
       void this.checkForUpdates(false);
-    }, 60 * 1000);
+    }, 10 * 60 * 1000);
 
     window.addEventListener('online', () => {
       void this.checkForUpdates(false);
-    });
-
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        void this.checkForUpdates(false);
-      }
     });
   }
 }

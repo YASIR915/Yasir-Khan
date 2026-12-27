@@ -2051,6 +2051,13 @@ function ErpWorkspace() {
                   Backup &amp; Apply Update
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => updateManager.dismissUpdateBanner()}
+                className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 rounded-md"
+              >
+                Later
+              </button>
             </div>
           </div>
         )}

@@ -39,7 +39,25 @@ const ROOT_DIR = process.cwd();
 const DATA_DIR = path.join(ROOT_DIR, '.data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const STATE_FILE = path.join(DATA_DIR, 'erp-state.json');
-const APP_BUILD_ID = crypto.randomUUID();
+function resolveAppBuildId(): string {
+  const base = `${APP_VERSION}-${APP_BUILD_NUMBER}`;
+  try {
+    const distIndex = path.join(ROOT_DIR, 'dist', 'index.html');
+    if (process.env.NODE_ENV === 'production' && fs.existsSync(distIndex)) {
+      const hash = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(distIndex))
+        .digest('hex')
+        .slice(0, 12);
+      return `${base}-${hash}`;
+    }
+  } catch {
+    // fallback to version + build number
+  }
+  return base;
+}
+
+const APP_BUILD_ID = resolveAppBuildId();
 const APP_STARTED_AT = new Date().toISOString();
 
 const BOOTSTRAP_ADMINS = new Set<string>([

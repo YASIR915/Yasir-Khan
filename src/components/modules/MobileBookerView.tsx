@@ -953,7 +953,7 @@ export function MobileBookerView({
   const [lines, setLines] = useState<BookerOrderLine[]>([]);
 
   // Queue filter state
-  const [statusFilter, setStatusFilter] = useState<'all' | 'submitted' | 'converted' | 'cancelled'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'submitted' | 'merged' | 'converted' | 'cancelled'>('all');
   const [queueSearch, setQueueSearch] = useState('');
   const [queueAccountOnFilter, setQueueAccountOnFilter] = useState<'ALL' | 'normal' | 'fake'>('ALL');
   const [queueOriginalFilter, setQueueOriginalFilter] = useState('');
@@ -1650,7 +1650,11 @@ export function MobileBookerView({
       Boolean(queueOriginalFilter.trim()) ||
       Boolean(queueSettlementFilter.trim());
     return bookerOrders.filter((o) => {
-      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (statusFilter === 'merged') {
+        if (!o.notes?.startsWith('Merged from ')) return false;
+      } else if (statusFilter !== 'all' && o.status !== statusFilter) {
+        return false;
+      }
       if (hasDualFilter) {
         const isFake = o.accountOn === 'fake' && Boolean(o.settlementPartyName);
         if (
@@ -1673,7 +1677,7 @@ export function MobileBookerView({
         }
       }
       if (!q) return true;
-      return `${o.orderNumber} ${o.custName} ${o.custCode} ${o.settlementPartyName || ''} ${o.bookerName} ${o.companies.join(' ')}`
+      return `${o.orderNumber} ${o.custName} ${o.custCode} ${o.settlementPartyName || ''} ${o.bookerName} ${o.companies.join(' ')} ${o.notes || ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -1728,6 +1732,7 @@ export function MobileBookerView({
       );
       setSelectedMergeIds([]);
       setConfirmingMerge(false);
+      setStatusFilter('merged');
       setFeedback({
         kind: 'success',
         text: `Successfully merged ${result.mergedFromNumbers.join(', ')} into 1 order (Customer Code: ${mergeEligibility.custCode}). Source orders cancelled — ab merged order ko Approve & Create Invoice karein.`,
@@ -3349,6 +3354,12 @@ export function MobileBookerView({
                               <span className="font-mono font-bold text-slate-900">
                                 {ord.orderNumber}
                               </span>
+                              {ord.notes?.startsWith('Merged from ') && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  <GitMerge className="w-2.5 h-2.5" />
+                                  <span>Merged</span>
+                                </span>
+                              )}
                               <span className="font-mono text-[11px] text-slate-500">
                                 {ord.orderDate}
                               </span>
@@ -3403,13 +3414,16 @@ export function MobileBookerView({
                 <select
                   value={statusFilter}
                   onChange={(e) =>
-                    setStatusFilter(e.target.value as 'all' | 'submitted' | 'converted' | 'cancelled')
+                    setStatusFilter(e.target.value as 'all' | 'submitted' | 'merged' | 'converted' | 'cancelled')
                   }
                   aria-label="Filter order status"
                   className="min-h-[40px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
                 >
                   <option value="all">All Status</option>
                   <option value="submitted">Submitted</option>
+                  <option value="merged">
+                    Merged Orders ({bookerOrders.filter((o) => o.notes?.startsWith('Merged from ')).length})
+                  </option>
                   <option value="converted">Converted</option>
                   <option value="cancelled">Cancelled</option>
                 </select>
@@ -3590,6 +3604,12 @@ export function MobileBookerView({
                         <div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                           <span className="font-mono font-bold text-slate-900">{order.orderNumber}</span>
+                          {order.notes?.startsWith('Merged from ') && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              <GitMerge className="w-3 h-3" />
+                              <span>Merged Order</span>
+                            </span>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span className={`font-semibold uppercase ${statusColor}`}>{order.status}</span>
                           <span aria-hidden="true">·</span>
