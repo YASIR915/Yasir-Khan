@@ -15,13 +15,20 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 
 function createFirestoreClient(): Firestore {
+  const isNativeCapacitor =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+    );
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: isNativeCapacitor
+          ? persistentLocalCache()
+          : persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
       },
       firebaseConfig.firestoreDatabaseId
     );

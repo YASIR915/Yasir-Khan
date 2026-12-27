@@ -229,7 +229,11 @@ async function ensureUserProvisioned(user: User): Promise<void> {
       if (msg.includes('permission')) {
         try {
           await user.getIdToken(true);
-          const recheck = await getDocFromServer(userRef);
+          const recheck = await withTimeout(
+            getDocFromServer(userRef),
+            8000,
+            'Firestore profile recheck'
+          );
           if (!recheck.exists()) {
             await setDoc(userRef, profilePayload);
           }
@@ -259,7 +263,11 @@ async function ensureUserProvisioned(user: User): Promise<void> {
     try {
       let privSnap;
       try {
-        privSnap = await getDocFromServer(privateRef);
+        privSnap = await withTimeout(
+          getDocFromServer(privateRef),
+          8000,
+          'Firestore private contact lookup'
+        );
       } catch (serverErr) {
         if (isLikelyOfflineError(serverErr)) {
           privSnap = await getDoc(privateRef);
@@ -400,7 +408,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void refreshOfflineVaultAccounts();
     };
 
+    // Safety fallback: never stay stuck on "Initializing secure session..." when offline (especially in APK WebView)
+    const restoreOfflineIfIdle = () => {
+      if (getMemoryStaffToken() || auth.currentUser) {
+        setAuthReady(true);
+        return;
+      }
+      const activeOffline = loadActiveOfflineSession();
+      if (activeOffline && activeOffline.profile.status === 'active') {
+        if (activeOffline.mode === 'staff') {
+          setStaffSession(activeOffline.staffView);
+          setOfflineAdminEmail(null);
+          setProfile(activeOffline.profile);
+          setSimulatedRole(null);
+        } else if (activeOffline.mode === 'offline_admin') {
+          setStaffSession(null);
+          setOfflineAdminEmail(activeOffline.email);
+          setProfile(activeOffline.profile);
+          setSimulatedRole(null);
+        }
+      }
+      setAuthReady(true);
+    };
+
+    const offlineBootTimer = window.setTimeout(() => {
+      restoreOfflineIfIdle();
+    }, 2500);
+
     const attachUserSession = async (user: User) => {
+      window.clearTimeout(offlineBootTimer);
       const runId = ++activeRun;
       if (unsubProfile) {
         unsubProfile();
@@ -426,29 +462,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setOfflineAdminEmail(null);
       setFirebaseUser(user);
 
-      const cachedProfile = await loadOfflineProfile(user.uid);
+      const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      const cachedProfile = await loadOfflineProfile(user.uid).catch(() => null);
       if (runId !== activeRun) return;
       if (cachedProfile) {
         setProfile(cachedProfile);
-        void persistGoogleOfflineAccount(user, cachedProfile);
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        void persistGoogleOfflineAccount(user, cachedProfile).catch(() => {});
+      }
+      if (isCurrentlyOffline) {
+        setAuthReady(true);
+        return;
+      }
+
+      const attachSafetyTimer = window.setTimeout(() => {
+        if (runId === activeRun) {
           setAuthReady(true);
         }
-      }
+      }, 4000);
 
       try {
         await ensureUserProvisionedOnce(user);
-        if (runId !== activeRun) return;
+        if (runId !== activeRun) {
+          window.clearTimeout(attachSafetyTimer);
+          return;
+        }
         const userRef = doc(db, 'users', user.uid);
         unsubProfile = onSnapshot(
           userRef,
           (snapshot) => {
+            window.clearTimeout(attachSafetyTimer);
             if (snapshot.exists()) {
               const nextProfile = snapshot.data() as UserProfile;
               setAuthError(null);
               setProfile(nextProfile);
-              void saveOfflineProfile(nextProfile);
-              void persistGoogleOfflineAccount(user, nextProfile);
+              void saveOfflineProfile(nextProfile).catch(() => {});
+              void persistGoogleOfflineAccount(user, nextProfile).catch(() => {});
             } else if (!cachedProfile) {
               setAuthError(
                 `Signed in as ${user.email || 'Google user'}, but your profile record was not found in the database. Click "Retry Profile Setup" to finish signing in.`
@@ -457,6 +505,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setAuthReady(true);
           },
           (error) => {
+            window.clearTimeout(attachSafetyTimer);
             if (isLikelyOfflineError(error) && cachedProfile) {
               setProfile(cachedProfile);
               setAuthReady(true);
@@ -471,6 +520,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         );
       } catch (err) {
+        window.clearTimeout(attachSafetyTimer);
         if (runId !== activeRun) return;
         if (cachedProfile && isLikelyOfflineError(err)) {
           setProfile(cachedProfile);
@@ -483,6 +533,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      window.clearTimeout(offlineBootTimer);
       if (!user) {
         activeRun++;
         if (unsubProfile) {
@@ -525,6 +576,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      window.clearTimeout(offlineBootTimer);
       activeRun++;
       unsubAuth();
       if (unsubProfile) unsubProfile();
