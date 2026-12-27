@@ -2701,7 +2701,8 @@ service cloud.firestore {
 
     // Admin-only scrypt-hashed staff credential vault (survives server restarts/redeploys)
     match /staffAuthVault/{credId} {
-      allow get, list, delete: if isAdmin() && isValidId(credId);
+      allow get, delete: if isAdmin() && isValidId(credId);
+      allow list: if isAdmin() && resource.data.orgId == 'atlas-hq';
       allow create, update: if isAdmin()
         && isValidId(credId)
         && incoming().orgId == 'atlas-hq'

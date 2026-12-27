@@ -13,6 +13,7 @@ import {
   Sliders,
   KeyRound,
   Edit3,
+  RefreshCw,
 } from 'lucide-react';
 import {
   ALL_CCV_PERMISSIONS_META,
@@ -156,8 +157,18 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     try {
       const canListUsers = Boolean(auth.currentUser && (actor.role === 'admin' || actor.role === 'manager'));
       const canListInvites = Boolean(auth.currentUser && actor.role === 'admin');
+      let vaultWarning: string | null = null;
+      let restoredMsg: string | null = null;
       if (canListInvites && (typeof navigator === 'undefined' || navigator.onLine)) {
-        await reconcileStaffVaultWithServer().catch(() => null);
+        try {
+          const syncRes = await reconcileStaffVaultWithServer();
+          if (syncRes.restoredToServer > 0) {
+            restoredMsg = `Restored ${syncRes.restoredToServer} staff login(s) from Cloud Vault.`;
+          }
+        } catch (vaultErr) {
+          vaultWarning = `Cloud vault sync failed: ${vaultErr instanceof Error ? vaultErr.message : 'permission denied'}`;
+          console.warn(vaultWarning, vaultErr);
+        }
       }
       let credsError: string | null = null;
       const [usersList, invitesList, credsList] = await Promise.all([
@@ -171,8 +182,11 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
       setMembers(usersList);
       setInvites(invitesList);
       setStaffCredentials(credsList);
-      if (credsError) {
-        setErrorMsg(credsError);
+      if (restoredMsg) {
+        setSuccessMsg(restoredMsg);
+      }
+      if (credsError || vaultWarning) {
+        setErrorMsg([credsError, vaultWarning].filter(Boolean).join(' • '));
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load team directory.');
@@ -283,8 +297,10 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
           credForm.role === 'manager' ? credForm.ccvPermissions : undefined,
         status: credForm.status,
       });
+      let cloudBackupWarn = '';
       if (savedCred.vaultRecord && auth.currentUser) {
         await saveStaffVaultRecordToCloud(savedCred.vaultRecord).catch((vaultErr) => {
+          cloudBackupWarn = ` (Cloud backup warning: ${vaultErr instanceof Error ? vaultErr.message : 'failed'})`;
           console.warn('Cloud staff vault backup warning:', vaultErr);
         });
       }
@@ -317,7 +333,7 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
       }
       setShowCredModal(false);
       setSuccessMsg(
-        `${editingCred ? 'Updated' : 'Created'} login "${savedCred.username}" (${ROLE_META[savedCred.role].label}). Share the published app URL with them!`
+        `${editingCred ? 'Updated' : 'Created'} login "${savedCred.username}" (${ROLE_META[savedCred.role].label}). Share the published app URL with them!${cloudBackupWarn}`
       );
       await loadData();
     } catch (err) {
@@ -631,6 +647,18 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {actor.role === 'admin' && auth.currentUser && (
+              <button
+                type="button"
+                disabled={loading || busy}
+                onClick={() => void loadData()}
+                title="Restore old staff logins from Cloud Vault and back up current server accounts"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 text-emerald-900 rounded-lg disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Sync Cloud Users</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openNewCredentialModal('warehouse')}

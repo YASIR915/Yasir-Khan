@@ -1,4 +1,4 @@
-import { collection, deleteDoc, doc, getDocs, limit, query, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDocs, limit, query, setDoc, where } from 'firebase/firestore';
 import { db } from './firebase';
 import {
   fetchStaffVaultRecords,
@@ -68,9 +68,11 @@ function isValidVaultRecord(raw: unknown): raw is StaffVaultRecord {
 export async function reconcileStaffVaultWithServer(): Promise<{
   restoredToServer: number;
   backedUpToCloud: number;
+  cloudTotal: number;
+  serverTotal: number;
 }> {
   const [cloudSnap, serverRecords] = await Promise.all([
-    getDocs(query(collection(db, COLLECTION), limit(200))),
+    getDocs(query(collection(db, COLLECTION), where('orgId', '==', 'atlas-hq'), limit(200))),
     fetchStaffVaultRecords(),
   ]);
 
@@ -117,5 +119,10 @@ export async function reconcileStaffVaultWithServer(): Promise<{
     backedUpToCloud += 1;
   }
 
-  return { restoredToServer, backedUpToCloud };
+  return {
+    restoredToServer,
+    backedUpToCloud,
+    cloudTotal: cloudById.size,
+    serverTotal: serverById.size,
+  };
 }

@@ -687,8 +687,13 @@ function ErpWorkspace() {
       if (profile.role === 'admin') {
         await flushServerPendingMutationsToFirestore().catch(() => 0);
         if (vaultReconciledUidRef.current !== profile.uid) {
-          vaultReconciledUidRef.current = profile.uid;
-          void reconcileStaffVaultWithServer().catch(() => null);
+          void reconcileStaffVaultWithServer()
+            .then(() => {
+              vaultReconciledUidRef.current = profile.uid;
+            })
+            .catch((err) => {
+              console.warn('Staff cloud vault reconcile failed:', err);
+            });
         }
       }
       const canReadRates = rbac.canViewProfit(profile.role);
