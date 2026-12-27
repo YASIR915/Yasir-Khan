@@ -1,6 +1,9 @@
 name: Build Offline Android APK (Capacitor)
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       api_base_url:
@@ -15,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-offline-apk
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -25,7 +32,7 @@ jobs:
 
       - name: Validate Published ERP URL
         env:
-          API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+          API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://al-harram-erp.ai.studio' }}
         run: |
           if [ -z "$API_BASE_URL" ]; then
             echo "::error::api_base_url is required. Paste your Published public .run.app HTTPS URL."
@@ -80,8 +87,8 @@ jobs:
 
       - name: Build offline web bundle (dist/)
         env:
-          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url }}
-          VITE_GOOGLE_MAPS_API_KEY: ${{ github.event.inputs.google_maps_api_key }}
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://al-harram-erp.ai.studio' }}
+          VITE_GOOGLE_MAPS_API_KEY: ${{ github.event.inputs.google_maps_api_key || '' }}
         run: npm run build
 
       - name: Initialize & sync Capacitor Android project
@@ -115,7 +122,7 @@ jobs:
           else
             gh release create latest-apk AlHarram-ERP-offline-debug.apk \
               --title "Al-Harram ERP Offline APK (Latest)" \
-              --notes "Direct download Android APK connected to ${{ github.event.inputs.api_base_url }}" \
+              --notes "Direct download Android APK connected to ${{ github.event.inputs.api_base_url || 'https://al-harram-erp.ai.studio' }}" \
               --latest
           fi
           echo "Direct APK download URL: https://github.com/${{ github.repository }}/releases/download/latest-apk/AlHarram-ERP-offline-debug.apk"
