@@ -143,6 +143,7 @@ export function Sidebar({
         { id: 'returns_hub', label: 'Sales & Company Returns', icon: RotateCcw, subGroup: 'Sales & Claims' },
         { id: 'damage_stock', label: 'Damage Stock & Transfer Out', icon: PackageX, subGroup: 'Sales & Claims' },
         { id: 'salesman_booker', label: 'Salesman + Booker Hub', icon: Users, subGroup: 'Salesman' },
+        { id: 'salesman_portal', label: 'Booker / Salesman Portal', icon: Smartphone, subGroup: 'Salesman' },
         { id: 'salesman_new', label: 'New Salesman', icon: UserCheck, subGroup: 'Salesman' },
         { id: 'salesman_list', label: 'Salesman List', icon: Users, subGroup: 'Salesman' },
         { id: 'salesman_reports', label: 'Salesman Reports', icon: BarChart3, subGroup: 'Salesman' },
@@ -212,7 +213,7 @@ export function Sidebar({
       items: [
         { id: 'targets', label: 'Customer Targets', icon: Target },
         { id: 'mr_targets', label: 'MR & Rep Targets', icon: UserCheck },
-        { id: 'booker', label: 'My Targets & CP Hazri', icon: Smartphone },
+        { id: 'booker', label: 'MR Portal (Targets & Hazri)', icon: Smartphone },
         { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3 },
         { id: 'field_recovery', label: 'Field Recovery & Approvals', icon: Receipt },
         { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin },

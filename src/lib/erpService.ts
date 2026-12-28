@@ -92,6 +92,11 @@ import { parseCsvText, ParsedSaleRow, ParsedStockRow } from './importExport';
 import { resolveInvoiceParties, UnifiedParty } from './dualAccount';
 import { calcMrpFromTp, calcTpFromMrp, numberToWordsPKR } from './rbac';
 import { normalizeBatchNo, normalizeExpiry, resolveBatchPricing } from './batchLock';
+import {
+  assertValidBatchExpiryLines,
+  isValidBatchNo,
+  parseExpiryDate,
+} from './batchExpiryGuard';
 import { isValidDomain, normalizeDomainInput } from './domainUtils';
 import {
   assertInvoiceNumberMandatory,
@@ -998,6 +1003,12 @@ export async function saveProduct(
   const cleanLoc = input.warehouseLocation?.trim() ? clampText(input.warehouseLocation, 60) : undefined;
   const cleanBatchNo = normalizeBatchNo(input.batchNo) || undefined;
   const cleanExpiry = normalizeExpiry(input.expiryDate) || undefined;
+  if (cleanBatchNo && !isValidBatchNo(cleanBatchNo)) {
+    throw new Error(`Invalid Batch No "${cleanBatchNo}" — NIL / N/A / 0 / DEFAULT allowed nahi.`);
+  }
+  if (cleanExpiry && !parseExpiryDate(cleanExpiry).valid) {
+    throw new Error(`Invalid Expiry "${cleanExpiry}" — sahih date likhein (maslan 09/27 ya 2027-09).`);
+  }
 
   const enqueueProductOffline = async () => {
     await enqueueOfflineAction({
@@ -1324,6 +1335,15 @@ export async function createInvoiceWithItems(
   if (!input.salesmanName || !input.salesmanName.trim()) {
     throw new Error('Salesman selection is required. An invoice cannot proceed without a selected Salesman.');
   }
+  // Mandatory Batch & Expiry check on every invoice line (blocks blank, NIL, N/A, 0, DEFAULT)
+  assertValidBatchExpiryLines(
+    'SALES_INVOICE',
+    input.items.map((item) => ({
+      itemName: item.product.name,
+      batchExp: item.batchExp,
+      qty: item.quantity,
+    })),
+  );
   const invoiceId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('inv');
   const path = `invoices/${invoiceId}`;
   const taxRate = Math.max(0, Math.min(100, Number(input.taxRate) || 0));
@@ -2246,6 +2266,16 @@ export async function createPurchaseOrderWithItems(
 ): Promise<string> {
   const poId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('po');
   const path = `purchaseOrders/${poId}`;
+  // Mandatory Batch & Expiry check on every Purchase / GRN line (blocks blank, NIL, N/A, 0, DEFAULT)
+  assertValidBatchExpiryLines(
+    'PURCHASE',
+    input.items.map((item) => ({
+      itemName: item.product.name,
+      batchNo: item.batchNo,
+      expiryDate: item.expiryDate,
+      qty: item.quantity,
+    })),
+  );
   const cleanLines = input.items.map((item) => {
     const computed = computePurchaseLine({
       unitsPerCarton: item.unitsPerCarton,
@@ -2571,6 +2601,17 @@ async function applyReceivedPoItemsToStock(
   }>,
   products: Product[]
 ): Promise<void> {
+  // Mandatory Batch & Expiry check before any stock-in mutation
+  assertValidBatchExpiryLines(
+    'GRN_RECEIVE',
+    items.map((item) => ({
+      itemName: item.productName || item.sku || item.productId,
+      batchNo: item.batchNo,
+      expiryDate: item.expiryDate,
+      qty: item.quantity + (Number(item.bonusQty) || 0),
+    })),
+    { skipZeroQty: true },
+  );
   for (const item of items) {
     const prod = products.find((p) => p.id === item.productId);
     const cleanBatch = normalizeBatchNo(item.batchNo);
@@ -2712,6 +2753,12 @@ export async function updatePurchaseOrderItemBatches(
     for (const u of updates) {
       const cleanBatch = normalizeBatchNo(u.batchNo);
       const cleanExp = normalizeExpiry(u.expiryDate);
+      if (cleanBatch && !isValidBatchNo(cleanBatch)) {
+        throw new Error(`Invalid Batch No "${cleanBatch}" — NIL / N/A / 0 / DEFAULT allowed nahi.`);
+      }
+      if (cleanExp && !parseExpiryDate(cleanExp).valid) {
+        throw new Error(`Invalid Expiry "${cleanExp}" — sahih date likhein (maslan 09/27 ya 2027-09).`);
+      }
       const pricing = resolveBatchPricing({ mrp: u.mrp, tp: u.tp });
       const payload: Record<string, unknown> = {
         updatedAt: serverTimestamp(),
@@ -2801,6 +2848,37 @@ export async function updatePurchaseOrderStatus(
   }
 
   try {
+    // Pre-validate batches & expiry BEFORE flipping PO status to 'received'
+    let preloadedReceiveItems: Array<{
+      productId: string;
+      sku?: string;
+      productName?: string;
+      company?: string;
+      unitCost?: number;
+      batchNo?: string;
+      expiryDate?: string;
+      mrp?: number;
+      tp?: number;
+      bonusQty?: number;
+      quantity: number;
+    }> | null = null;
+    if (newStatus === 'received' && po.status !== 'received') {
+      preloadedReceiveItems =
+        offlineItemsOverride && offlineItemsOverride.length > 0
+          ? offlineItemsOverride
+          : await fetchPurchaseOrderItems(po.id);
+      assertValidBatchExpiryLines(
+        'GRN_RECEIVE',
+        preloadedReceiveItems.map((it) => ({
+          itemName: it.productName || it.sku || it.productId,
+          batchNo: it.batchNo,
+          expiryDate: it.expiryDate,
+          qty: it.quantity + (Number(it.bonusQty) || 0),
+        })),
+        { skipZeroQty: true },
+      );
+    }
+
     await updateDoc(doc(db, 'purchaseOrders', po.id), {
       status: newStatus,
       approvedBy: actor.uid,
@@ -2808,10 +2886,7 @@ export async function updatePurchaseOrderStatus(
     });
 
     if (newStatus === 'received' && po.status !== 'received') {
-      const items =
-        offlineItemsOverride && offlineItemsOverride.length > 0
-          ? offlineItemsOverride
-          : await fetchPurchaseOrderItems(po.id);
+      const items = preloadedReceiveItems || [];
       await applyReceivedPoItemsToStock(actor, po, items, products);
     }
 

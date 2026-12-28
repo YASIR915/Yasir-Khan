@@ -308,6 +308,10 @@ const MODULE_RICH_META: Record<
     keywords: ['mr sales', 'area sales', 'party sales', 'custom date sales', 'salesman report', 'a9'],
     categoryOverride: 'Reports',
   },
+  salesman_portal: {
+    subtitle: 'Separate Booker / Salesman Portal — Selected areas only: Monthly & Last Month Sales/Recovery, Party Balances, Ledger, Mobile Booking, Return & Recovery',
+    keywords: ['booker portal', 'salesman portal', 'salesman', 'booker', 'area wise', 'thall', 'hangu', 'gumbat', 'doaba', 'jahangir', 'ateeq', 'monthly sales', 'last month sales', 'recovery', 'party balance', 'party ledger', 'mobile booking', 'mobile return', 's2'],
+  },
   investments: {
     subtitle: 'Doctor & Pharmacy percentage investment tracking and payouts',
     keywords: ['investments', 'doctor investment', 'pharmacy investment', 'percentage', 'commission', 'v1'],

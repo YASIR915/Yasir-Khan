@@ -41,6 +41,7 @@ export type ModuleId =
   | 'ccv_warehouse'
   | 'warehouse_receipts'
   | 'salesman_booker'
+  | 'salesman_portal'
   | 'salesman_new'
   | 'salesman_list'
   | 'salesman_reports'
@@ -127,6 +128,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
   { id: 'warehouse_receipts', label: 'Warehouse Stock Receipts & Expiry', category: 'Operations' },
   { id: 'salesman_booker', label: 'Salesman + Booker Hub', category: 'Operations' },
+  { id: 'salesman_portal', label: 'Booker / Salesman Portal (Area-Wise)', category: 'Operations' },
   { id: 'salesman_new', label: 'New Salesman', category: 'Operations' },
   { id: 'salesman_list', label: 'Salesman List', category: 'Operations' },
   { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },

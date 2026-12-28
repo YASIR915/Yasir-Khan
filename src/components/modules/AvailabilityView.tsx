@@ -42,6 +42,7 @@ import {
 import { resolveLockedBatchForProduct } from '../../lib/batchLock';
 import { checkBillSummaryDeleteProtection, resolveAvailabilityClosedCcv } from '../../lib/ccvEngine';
 import { checkNarcoticsSaleLock, isItemNarcotic } from '../../lib/narcoticsEngine';
+import { checkStockBatchExpiryLines, validateStockLine } from '../../lib/batchExpiryGuard';
 import { SearchableSelect } from '../SearchableSelect';
 
 interface DraftAvailLine {
@@ -289,6 +290,23 @@ export function AvailabilityView({
       return;
     }
 
+    const batchCheck = checkStockBatchExpiryLines(
+      'AVAILABILITY',
+      validItems.map((it) => ({
+        itemName: it.product.name,
+        batchNo: it.batchNo,
+        expiryDate: it.expiryDate,
+        batchExp: it.batchExp,
+        qty: it.quantity,
+      })),
+    );
+    if (!batchCheck.valid) {
+      setErrorMsg(
+        batchCheck.firstError || 'Valid Batch No & Expiry Date zaroori hai (NIL / 0 allowed nahi).'
+      );
+      return;
+    }
+
     const narcoticsCheck = checkNarcoticsSaleLock({
       customer,
       lineProducts: validItems.map((it) => it.product),
@@ -471,6 +489,21 @@ export function AvailabilityView({
     });
     if (!narcoticsCheck.allowed) {
       setErrorMsg(`BLOCKED BY NARCOTICS LOCK — ${narcoticsCheck.reason}`);
+      return;
+    }
+
+    const convBatchCheck = checkStockBatchExpiryLines(
+      'SALES_INVOICE',
+      invItems.map((it) => ({
+        itemName: it.product.name,
+        batchExp: it.batchExp,
+        qty: it.quantity,
+      })),
+    );
+    if (!convBatchCheck.valid) {
+      setErrorMsg(
+        convBatchCheck.firstError || 'Invoice block — valid Batch No & Expiry Date zaroori hai (NIL / 0 allowed nahi).'
+      );
       return;
     }
 
@@ -1041,7 +1074,7 @@ export function AvailabilityView({
                 <div className="space-y-2 overflow-x-auto">
                   <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[700px]">
                     <div className="col-span-4">ITEM</div>
-                    <div className="col-span-2">BATCH &amp; EXP</div>
+                    <div className="col-span-2">BATCH &amp; EXP <span className="text-rose-600">*</span></div>
                     <div className="col-span-2 text-right">RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
                     <div className="col-span-1 text-right">BON</div>
@@ -1062,13 +1095,28 @@ export function AvailabilityView({
                       </div>
                       <input
                         type="text"
+                        required
                         value={li.batchExp}
                         onChange={(e) => {
                           const v = e.target.value;
-                          setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, batchExp: v } : x)));
+                          setLines((prev) =>
+                            prev.map((x, i) =>
+                              i === idx ? { ...x, batchExp: v, batchNo: '', expiryDate: '' } : x
+                            )
+                          );
                         }}
-                        placeholder="Batch / Exp"
-                        className="col-span-2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                        placeholder="B-102 09/27 *"
+                        title="Mandatory — valid Batch No & Expiry Date likhein (NIL / 0 allowed nahi)"
+                        className={`col-span-2 px-2 py-1.5 text-xs font-mono border rounded-lg ${
+                          validateStockLine({
+                            itemName: 'Item',
+                            batchNo: li.batchNo,
+                            expiryDate: li.expiryDate,
+                            batchExp: li.batchExp,
+                          }).valid
+                            ? 'border-emerald-300 bg-emerald-50/30'
+                            : 'border-rose-400 bg-rose-50/40'
+                        }`}
                       />
                       <input
                         type="number"

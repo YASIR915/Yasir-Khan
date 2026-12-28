@@ -71,7 +71,7 @@ interface TeamAccessViewProps {
 
 const SHARED_APP_URL = 'https://al-harram-erp.ai.studio';
 const REPORT_ONLY_MODULES: ModuleId[] = ['dashboard', 'distribution', 'sales_drops', 'targets', 'mr_targets'];
-const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales', 'returns_hub', 'field_recovery'];
+const BOOKER_ONLY_MODULES: ModuleId[] = ['salesman_portal', 'booker', 'mr_sales', 'returns_hub', 'field_recovery'];
 const OPERATOR_APPROVAL_MODULES: ModuleId[] = [
   'field_recovery',
   'booker',

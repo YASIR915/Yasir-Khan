@@ -28,6 +28,7 @@ import {
   formatAvailNumber,
 } from './availabilityEngine';
 import { makeCcvLockDocId } from './ccvEngine';
+import { assertValidBatchExpiryLines } from './batchExpiryGuard';
 
 function clampStr(val: string | undefined, maxLen: number): string {
   return (val ?? '').trim().slice(0, maxLen);
@@ -111,6 +112,18 @@ export async function createAvailabilityDoc(
   if (!input.items.length) {
     throw new Error('Add at least one item.');
   }
+
+  // Mandatory Batch & Expiry guard — rejects blank, NIL, N/A, 0, DEFAULT, and missing expiry
+  assertValidBatchExpiryLines(
+    'AVAILABILITY',
+    input.items.map((it) => ({
+      itemName: it.product.name,
+      batchNo: it.batchNo,
+      expiryDate: it.expiryDate,
+      batchExp: it.batchExp,
+      qty: it.quantity,
+    })),
+  );
 
   const lines: AvailabilityLineItem[] = input.items.map((it) => {
     const qty = Math.max(1, Number(it.quantity) || 1);

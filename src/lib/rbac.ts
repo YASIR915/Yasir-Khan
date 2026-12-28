@@ -68,6 +68,7 @@ export const PERMISSION_MATRIX: PermissionMatrixRow[] = [
 ];
 
 export const MR_ONLY_ALLOWED_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>([
+  'salesman_portal',
   'booker',
   'mr_sales',
   'returns_hub',
@@ -154,6 +155,7 @@ export function canAccessModule(
     case 'ccv_warehouse':
     case 'warehouse_receipts':
     case 'salesman_booker':
+    case 'salesman_portal':
     case 'salesman_new':
     case 'salesman_list':
     case 'salesman_reports':

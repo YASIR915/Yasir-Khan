@@ -3,6 +3,7 @@ import { Plus, Search, Trash2, X, AlertTriangle, PackageCheck, Lock } from 'luci
 import { CurrencyCode, Product, UserRole } from '../../types/erp';
 import { calcMrpFromTp, calcTpFromMrp, formatMoney, rbac } from '../../lib/rbac';
 import { formatBatchExp } from '../../lib/batchLock';
+import { isValidBatchNo, isValidExpiryDate, validateBatchAndExpiry } from '../../lib/batchExpiryGuard';
 import { ActorContext, adjustProductStock, deleteProduct, saveProduct } from '../../lib/erpService';
 
 interface InventoryViewProps {
@@ -110,8 +111,22 @@ export function InventoryView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setErrorMsg(null);
+    if (form.batchNo.trim() && !isValidBatchNo(form.batchNo)) {
+      setErrorMsg(`Invalid Batch No "${form.batchNo}" — NIL / N/A / 0 / DEFAULT allowed nahi.`);
+      return;
+    }
+    if (form.expiryDate.trim() && !isValidExpiryDate(form.expiryDate)) {
+      setErrorMsg(`Invalid Expiry "${form.expiryDate}" — sahih date likhein (maslan 09/27 ya 2027-09).`);
+      return;
+    }
+    const isAddingOrIncreasingStock =
+      form.stockQty > 0 && (!editing || form.stockQty > (editing.stockQty || 0));
+    if (isAddingOrIncreasingStock && !validateBatchAndExpiry(form.batchNo, form.expiryDate).valid) {
+      setErrorMsg('Stock IN ke liye valid Batch No aur Expiry Date dono zaroori hain (NIL / 0 allowed nahi).');
+      return;
+    }
+    setBusy(true);
     try {
       await saveProduct(actor, { id: editing?.id, ...form });
       setShowModal(false);
@@ -126,8 +141,17 @@ export function InventoryView({
   const handleAdjustStock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustTarget) return;
-    setBusy(true);
     setErrorMsg(null);
+    if (adjustQty > adjustTarget.stockQty) {
+      const check = validateBatchAndExpiry(adjustTarget.batchNo, adjustTarget.expiryDate);
+      if (!check.valid) {
+        setErrorMsg(
+          `Stock IN block (${adjustTarget.name}): Pehle valid Batch No aur Expiry Date set karein — ${check.error}`
+        );
+        return;
+      }
+    }
+    setBusy(true);
     try {
       await adjustProductStock(actor, adjustTarget, adjustQty);
       setAdjustTarget(null);

@@ -77,6 +77,7 @@ import { CCVModuleView } from './components/modules/CCVModuleView';
 import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
 import { SalesmanView } from './components/modules/SalesmanView';
 import { SalesmanBookerHubView } from './components/modules/SalesmanBookerHubView';
+import { SalesmanBookerPortalView } from './components/modules/SalesmanBookerPortalView';
 import { FieldRecoveryApprovalsView } from './components/modules/FieldRecoveryApprovalsView';
 import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
@@ -270,6 +271,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   short_expiry: 'Expired & Short-Expiry Stock Reminders',
   warehouse_receipts: 'Warehouse Stock Receipts, Expiry Intimation & Physical Stock',
   salesman_booker: 'Salesman + Booker Hub (Roster, Sales & Returns)',
+  salesman_portal: 'Booker / Salesman Portal (Area-Wise Sales, Recovery, Ledger & Mobile)',
   field_recovery: 'Field Recovery & Operator Approvals',
   license_alerts: 'Drug License & Form-9 Expiry Alerts',
   reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
@@ -2849,6 +2851,17 @@ function ErpWorkspace() {
                 bookerOrders={bookerOrders}
                 pharmaReturns={pharmaReturns}
                 onNavigateModule={(mod) => setActiveModule(mod)}
+                onReloadWorkspace={loadWorkspaceData}
+              />
+            )}
+
+          {activeModule === 'salesman_portal' &&
+            canAccessModule(effectiveRole, 'salesman_portal', customModules) && (
+              <SalesmanBookerPortalView
+                role={effectiveRole}
+                actorName={actor.displayName}
+                companyName={companyDisplayName}
+                currency={settings.currency}
                 onReloadWorkspace={loadWorkspaceData}
               />
             )}

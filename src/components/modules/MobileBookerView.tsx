@@ -83,6 +83,10 @@ import {
   upsertRepLocationPing,
 } from '../../lib/erpService';
 import {
+  checkStockBatchExpiryLines,
+  validateStockLine,
+} from '../../lib/batchExpiryGuard';
+import {
   captureCurrentPosition,
   checkBiometricSupport,
   enrollDeviceFingerprint,
@@ -1551,6 +1555,21 @@ export function MobileBookerView({
       setFeedback({
         kind: 'error',
         text: 'Select a Salesman / MR before converting this order to an invoice.',
+      });
+      return;
+    }
+    const batchCheck = checkStockBatchExpiryLines(
+      'BOOKER_TO_INVOICE',
+      convertLines.map((line) => ({
+        itemName: line.prodName || line.prodCode,
+        batchExp: line.batchExp,
+        qty: line.qty,
+      })),
+    );
+    if (!batchCheck.valid) {
+      setFeedback({
+        kind: 'error',
+        text: batchCheck.firstError || 'Valid Batch No & Expiry Date zaroori hai (NIL / 0 allowed nahi).',
       });
       return;
     }
@@ -3807,7 +3826,7 @@ export function MobileBookerView({
                       <th className="text-left px-3 py-2.5 font-medium">Product</th>
                       <th className="text-right px-3 py-2.5 font-medium">Qty</th>
                       <th className="text-right px-3 py-2.5 font-medium">TP Rate</th>
-                      <th className="text-left px-3 py-2.5 font-medium min-w-[160px]">Batch &amp; Exp</th>
+                      <th className="text-left px-3 py-2.5 font-medium min-w-[160px]">Batch &amp; Exp <span className="text-rose-400">*</span></th>
                       <th className="text-right px-3 py-2.5 font-medium w-24">Bonus</th>
                       <th className="text-right px-3 py-2.5 font-medium w-24">Disc %</th>
                       <th className="text-right px-3 py-2.5 font-medium">Net Value</th>
@@ -3831,6 +3850,7 @@ export function MobileBookerView({
                           <td className="px-3 py-2.5">
                             <input
                               type="text"
+                              required
                               value={line.batchExp}
                               onChange={(e) =>
                                 setConvertLines((prev) =>
@@ -3839,8 +3859,12 @@ export function MobileBookerView({
                                   )
                                 )
                               }
-                              placeholder="e.g. B-104 / 12-2027"
-                              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                              placeholder="e.g. B-104 12/27 *"
+                              className={`w-full px-2.5 py-1.5 text-xs font-mono border rounded-lg ${
+                                validateStockLine({ itemName: line.prodName, batchExp: line.batchExp }).valid
+                                  ? 'border-emerald-300 bg-emerald-50/30'
+                                  : 'border-rose-400 bg-rose-50/40'
+                              }`}
                             />
                           </td>
                           <td className="px-3 py-2.5">

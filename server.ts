@@ -2292,8 +2292,14 @@ async function createServer() {
       return;
     }
     const state = loadState();
+    const prevExt = (state.extensions && typeof state.extensions === 'object' ? state.extensions : {}) as Record<string, unknown>;
+    const incomingExt = ext as Record<string, unknown>;
     state.extensions = {
-      ...(ext as Record<string, unknown>),
+      ...incomingExt,
+      salesmanAreaAssignments:
+        incomingExt.salesmanAreaAssignments && typeof incomingExt.salesmanAreaAssignments === 'object'
+          ? incomingExt.salesmanAreaAssignments
+          : prevExt.salesmanAreaAssignments || {},
       updatedAt: new Date().toISOString(),
       updatedBy: caller.uid,
     };
@@ -2393,6 +2399,566 @@ async function createServer() {
       fs.unlinkSync(fullPath);
     }
     res.json({ deleted: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Dedicated Booker / Salesman Portal (STRICT area isolation per salesman)
+  // ---------------------------------------------------------------------------
+  const normAreaStr = (raw: unknown): string =>
+    String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const canonSalesmanKey = (raw: unknown): string => {
+    let s = String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!s) return '';
+    s = s.replace(/^\d+\s*[-_.]?\s*/, '');
+    if (s === 'gu taj' || s === 'gultaj') s = 'gul taj';
+    if (s === 'ateq' || s === 'ateeq' || s === 'atiq') s = 'ateeq';
+    if (s === 'jahangir' || s === 'jahangir khan' || s === 'jehangir' || s === 'jehangir khan') {
+      s = 'jahangir';
+    }
+    return s;
+  };
+
+  const splitAreas = (raw: unknown): string[] => {
+    const arr = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string'
+        ? raw.split(/[,/|;]+/)
+        : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const part of arr) {
+      const clean = normAreaStr(part);
+      if (!clean || clean.length < 2 || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  };
+
+  const inAnyAssignedArea = (text: unknown, areas: string[]): boolean => {
+    if (areas.length === 0) return false;
+    const hay = normAreaStr(text);
+    if (!hay) return false;
+    return areas.some((a) => hay === a || ` ${hay} `.includes(` ${a} `) || hay.includes(a));
+  };
+
+  const resolveAllAreaAssignments = (state: PersistedServerState): Record<string, string[]> => {
+    const ext = (state.extensions || {}) as Record<string, unknown>;
+    const saved =
+      ext.salesmanAreaAssignments && typeof ext.salesmanAreaAssignments === 'object'
+        ? (ext.salesmanAreaAssignments as Record<string, unknown>)
+        : {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(saved)) {
+      const ck = canonSalesmanKey(k);
+      if (ck) out[ck] = splitAreas(v);
+    }
+    // Fill defaults from SalesmanDocument.areaRoute and SalesRep.areas if not explicitly overridden
+    const salesmen = Array.isArray(state.workspace.salesmen)
+      ? (state.workspace.salesmen as unknown as Array<Record<string, unknown>>)
+      : [];
+    for (const sm of salesmen) {
+      const ck = canonSalesmanKey(sm.name);
+      if (ck && !out[ck]) {
+        const parsed = splitAreas(sm.areaRoute);
+        if (parsed.length > 0) out[ck] = parsed;
+      }
+    }
+    const reps = Array.isArray(state.workspace.salesReps)
+      ? (state.workspace.salesReps as Array<Record<string, unknown>>)
+      : [];
+    for (const r of reps) {
+      const ck = canonSalesmanKey(r.repName);
+      if (ck && !out[ck]) {
+        const parsed = splitAreas(r.areas);
+        if (parsed.length > 0) out[ck] = parsed;
+      }
+    }
+    return out;
+  };
+
+  app.get('/api/erp/salesman-portal-data', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const ws = state.workspace || {};
+    const isAdminOrMgr = caller.role === 'admin' || caller.role === 'manager';
+    const assignments = resolveAllAreaAssignments(state);
+
+    const requestedKey = isAdminOrMgr ? canonSalesmanKey(req.query.salesmanKey) : '';
+    const selfKey = canonSalesmanKey(caller.displayName);
+    const activeKey = isAdminOrMgr ? requestedKey : selfKey;
+
+    // Collect distinct salesmen directory for Admin/Manager selector
+    const salesmanDirectoryMap = new Map<
+      string,
+      { key: string; name: string; code: string; areas: string[]; source: string }
+    >();
+    const pushMember = (name: string, code: string, fallbackAreas: string[], source: string) => {
+      const key = canonSalesmanKey(name);
+      if (!key) return;
+      const existing = salesmanDirectoryMap.get(key);
+      const effectiveAreas = assignments[key] || fallbackAreas;
+      if (!existing) {
+        salesmanDirectoryMap.set(key, {
+          key,
+          name: name.trim(),
+          code: code.trim(),
+          areas: effectiveAreas,
+          source,
+        });
+      } else {
+        if (!existing.code && code) existing.code = code.trim();
+        if (existing.areas.length === 0 && effectiveAreas.length > 0) existing.areas = effectiveAreas;
+      }
+    };
+
+    const wsSalesmen = Array.isArray(ws.salesmen)
+      ? (ws.salesmen as unknown as Array<Record<string, unknown>>)
+      : [];
+    for (const sm of wsSalesmen) {
+      pushMember(String(sm.name || ''), String(sm.salesmanCode || ''), splitAreas(sm.areaRoute), 'salesman');
+    }
+    const wsReps = Array.isArray(ws.salesReps) ? (ws.salesReps as Array<Record<string, unknown>>) : [];
+    for (const r of wsReps) {
+      pushMember(String(r.repName || ''), String(r.repCode || ''), splitAreas(r.areas), 'rep');
+    }
+    for (const c of state.credentials) {
+      if (c.status === 'active' && c.role === 'employee') {
+        pushMember(c.displayName, '', assignments[canonSalesmanKey(c.displayName)] || [], 'login');
+      }
+    }
+    for (const [k, areas] of Object.entries(assignments)) {
+      if (!salesmanDirectoryMap.has(k)) {
+        salesmanDirectoryMap.set(k, {
+          key: k,
+          name: k.replace(/\b\w/g, (m) => m.toUpperCase()),
+          code: '',
+          areas,
+          source: 'assigned',
+        });
+      }
+    }
+
+    const wsCustomers = Array.isArray(ws.customers) ? (ws.customers as Array<Record<string, unknown>>) : [];
+    const wsSales = Array.isArray(ws.distributionSales)
+      ? (ws.distributionSales as Array<Record<string, unknown>>)
+      : [];
+    const wsRecoveries = Array.isArray(ws.recoveryVouchers)
+      ? (ws.recoveryVouchers as Array<Record<string, unknown>>)
+      : [];
+    const wsNotes = Array.isArray(ws.partyLedgerNotes)
+      ? (ws.partyLedgerNotes as Array<Record<string, unknown>>)
+      : [];
+    const wsBookerOrders = Array.isArray(ws.bookerOrders)
+      ? (ws.bookerOrders as Array<Record<string, unknown>>)
+      : [];
+    const wsReturns = Array.isArray(ws.pharmaReturns)
+      ? (ws.pharmaReturns as Array<Record<string, unknown>>)
+      : [];
+    const wsFieldRecoveries = Array.isArray(ws.fieldRecoveries)
+      ? (ws.fieldRecoveries as Array<Record<string, unknown>>)
+      : [];
+    const wsItemRates = Array.isArray(ws.itemRates) ? (ws.itemRates as Array<Record<string, unknown>>) : [];
+    const wsProducts = Array.isArray(ws.products) ? (ws.products as Array<Record<string, unknown>>) : [];
+
+    // Collect available unique areas for Admin/Manager area assignment picker
+    const availableAreasSet = new Set<string>();
+    for (const s of wsSales) {
+      const a = normAreaStr(s.custAdd2);
+      if (a && a.length >= 2 && a.length <= 32) availableAreasSet.add(a);
+    }
+    for (const c of wsCustomers) {
+      const parts = String(c.address || '').split(/[,/|]+/).map(normAreaStr).filter(Boolean);
+      const tail = parts[parts.length - 1];
+      if (tail && tail.length >= 2 && tail.length <= 32) availableAreasSet.add(tail);
+    }
+    Object.values(assignments).forEach((list) => list.forEach((a) => availableAreasSet.add(a)));
+    const availableAreas = Array.from(availableAreasSet).sort((a, b) => a.localeCompare(b));
+
+    // Determine exact allowed areas for this request
+    let assignedAreas: string[] = [];
+    if (isAdminOrMgr && activeKey === '__all__') {
+      assignedAreas = availableAreas;
+    } else if (activeKey) {
+      assignedAreas = assignments[activeKey] || [];
+      // Also match caller.repId if employee has a linked SalesRep record
+      if (!isAdminOrMgr && assignedAreas.length === 0 && caller.repId) {
+        const rep = wsReps.find((r) => String(r.id || '') === caller.repId);
+        if (rep) assignedAreas = splitAreas(rep.areas);
+      }
+    }
+
+    const filterByAreas = !(isAdminOrMgr && activeKey === '__all__');
+    const allowedPartyCodes = new Set<string>();
+    const allowedPartyNames = new Set<string>();
+
+    const customers = wsCustomers.filter((c) => {
+      if (!filterByAreas) return true;
+      const ok = inAnyAssignedArea(c.address, assignedAreas);
+      if (ok) {
+        const cc = String(c.custCode || '').trim().toUpperCase();
+        const cn = String(c.name || '').trim().toUpperCase();
+        if (cc) allowedPartyCodes.add(cc);
+        if (cn) allowedPartyNames.add(cn);
+      }
+      return ok;
+    });
+
+    const distributionSales = wsSales.filter((s) => {
+      if (!filterByAreas) return true;
+      const loc = `${s.custAdd2 || ''} ${s.custAdd1 || ''}`;
+      const ok =
+        inAnyAssignedArea(loc, assignedAreas) ||
+        (s.custCode && allowedPartyCodes.has(String(s.custCode).trim().toUpperCase())) ||
+        (s.custName && allowedPartyNames.has(String(s.custName).trim().toUpperCase()));
+      if (ok) {
+        const cc = String(s.custCode || '').trim().toUpperCase();
+        const cn = String(s.custName || '').trim().toUpperCase();
+        if (cc) allowedPartyCodes.add(cc);
+        if (cn) allowedPartyNames.add(cn);
+      }
+      return ok;
+    });
+
+    const recoveryVouchers = wsRecoveries.filter((v) => {
+      if (v.status !== 'posted') return false;
+      if (!filterByAreas) return true;
+      const pbs = Array.isArray(v.partyBreakdowns) ? (v.partyBreakdowns as Array<Record<string, unknown>>) : [];
+      if (pbs.some((p) =>
+        inAnyAssignedArea(`${p.area || ''} ${p.city || ''}`, assignedAreas) ||
+        (p.custCode && allowedPartyCodes.has(String(p.custCode).trim().toUpperCase())) ||
+        (p.custName && allowedPartyNames.has(String(p.custName).trim().toUpperCase()))
+      )) return true;
+      const als = Array.isArray(v.allocations) ? (v.allocations as Array<Record<string, unknown>>) : [];
+      return als.some((a) =>
+        inAnyAssignedArea(`${a.area || ''} ${a.city || ''}`, assignedAreas) ||
+        (a.custCode && allowedPartyCodes.has(String(a.custCode).trim().toUpperCase())) ||
+        (a.custName && allowedPartyNames.has(String(a.custName).trim().toUpperCase()))
+      );
+    });
+
+    const partyLedgerNotes = wsNotes.filter((n) => {
+      if (n.status !== 'posted') return false;
+      if (!filterByAreas) return true;
+      return (
+        inAnyAssignedArea(`${n.area || ''} ${n.city || ''}`, assignedAreas) ||
+        (n.custCode && allowedPartyCodes.has(String(n.custCode).trim().toUpperCase())) ||
+        (n.custName && allowedPartyNames.has(String(n.custName).trim().toUpperCase()))
+      );
+    });
+
+    const bookerOrders = isAdminOrMgr
+      ? activeKey && activeKey !== '__all__'
+        ? wsBookerOrders.filter((o) => canonSalesmanKey(o.bookerName) === activeKey)
+        : wsBookerOrders
+      : wsBookerOrders.filter(
+          (o) =>
+            String(o.bookerUid || '') === caller.uid ||
+            canonSalesmanKey(o.bookerName) === selfKey
+        );
+
+    const pharmaReturns = isAdminOrMgr
+      ? activeKey && activeKey !== '__all__'
+        ? wsReturns.filter(
+            (r) =>
+              canonSalesmanKey(r.collectedByName || r.createdByName) === activeKey ||
+              (r.partyCode && allowedPartyCodes.has(String(r.partyCode).trim().toUpperCase()))
+          )
+        : wsReturns
+      : wsReturns.filter(
+          (r) =>
+            String(r.createdBy || '') === caller.uid ||
+            canonSalesmanKey(r.collectedByName || r.createdByName) === selfKey
+        );
+
+    const fieldRecoveries = isAdminOrMgr
+      ? activeKey && activeKey !== '__all__'
+        ? wsFieldRecoveries.filter((f) => canonSalesmanKey(f.salesmanName) === activeKey)
+        : wsFieldRecoveries
+      : wsFieldRecoveries.filter((f) => String(f.salesmanUid || '') === caller.uid);
+
+    // Strip ALL cost/margin fields before sending item catalog to any salesman
+    const catalogMap = new Map<
+      string,
+      { prodCode: string; prodName: string; company: string; mrp: number; tpRate: number }
+    >();
+    for (const r of wsItemRates) {
+      const code = String(r.prodCode || '').trim().toUpperCase();
+      if (!code) continue;
+      const tp = Number(r.tpRate) || 0;
+      const mrp = Number(r.mrp) || (tp > 0 ? Math.round((tp / 0.85) * 100) / 100 : 0);
+      catalogMap.set(code, {
+        prodCode: code,
+        prodName: String(r.prodName || code).trim(),
+        company: String(r.company || 'GENERAL').trim().toUpperCase(),
+        mrp,
+        tpRate: tp,
+      });
+    }
+    for (const p of wsProducts) {
+      const code = String(p.sku || '').trim().toUpperCase();
+      if (!code || catalogMap.has(code)) continue;
+      const tp = Number(p.unitPrice) || 0;
+      const mrp = Number(p.mrp) || (tp > 0 ? Math.round((tp / 0.85) * 100) / 100 : 0);
+      catalogMap.set(code, {
+        prodCode: code,
+        prodName: String(p.name || code).trim(),
+        company: String(p.category || 'GENERAL').trim().toUpperCase(),
+        mrp,
+        tpRate: tp,
+      });
+    }
+
+    res.json({
+      activeKey,
+      assignedAreas,
+      availableAreas: isAdminOrMgr ? availableAreas : assignedAreas,
+      salesmanDirectory: isAdminOrMgr
+        ? Array.from(salesmanDirectoryMap.values()).sort((a, b) => a.name.localeCompare(b.name))
+        : [],
+      customers: customers.map((c) => ({
+        id: c.id,
+        custCode: c.custCode,
+        name: c.name,
+        company: c.company,
+        phone: c.phone,
+        address: c.address,
+        balance: c.balance,
+        status: c.status,
+      })),
+      distributionSales: distributionSales.map((s) => ({
+        id: s.id,
+        company: s.company,
+        custCode: s.custCode,
+        custName: s.custName,
+        custAdd1: s.custAdd1,
+        custAdd2: s.custAdd2,
+        custPhone: s.custPhone,
+        prodCode: s.prodCode,
+        prodName: s.prodName,
+        invoiceNo: s.invoiceNo,
+        date: s.date,
+        isoDate: s.isoDate,
+        monthKey: s.monthKey,
+        unit: s.unit,
+        bonus: s.bonus,
+        netValue: s.netValue,
+        bookerCode: s.bookerCode,
+        bookerName: s.bookerName,
+      })),
+      recoveryVouchers,
+      partyLedgerNotes,
+      bookerOrders,
+      pharmaReturns,
+      fieldRecoveries,
+      itemCatalog: Array.from(catalogMap.values()).sort((a, b) => a.prodName.localeCompare(b.prodName)),
+    });
+  });
+
+  app.post('/api/erp/salesman-portal-areas', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const salesmanKey = canonSalesmanKey(req.body?.salesmanKey);
+    if (!salesmanKey) {
+      res.status(400).json({ error: 'Salesman key is required.' });
+      return;
+    }
+    const areas = splitAreas(req.body?.areas);
+    const state = loadState();
+    const ext = ((state.extensions && typeof state.extensions === 'object' ? state.extensions : {}) as Record<
+      string,
+      unknown
+    >);
+    const prevMap =
+      ext.salesmanAreaAssignments && typeof ext.salesmanAreaAssignments === 'object'
+        ? { ...(ext.salesmanAreaAssignments as Record<string, string[]>) }
+        : {};
+    prevMap[salesmanKey] = areas;
+    state.extensions = {
+      ...ext,
+      salesmanAreaAssignments: prevMap,
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.uid,
+    };
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'salesmen',
+      action: 'salesman.areas.update',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ ok: true, salesmanKey, areas });
+  });
+
+  app.post('/api/erp/salesman-portal-booking', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const custName = String(req.body?.custName || '').trim().slice(0, 140);
+    const custCode = String(req.body?.custCode || '').trim().slice(0, 40);
+    const partyAddress = String(req.body?.partyAddress || '').trim().slice(0, 200);
+    const orderDate = String(req.body?.orderDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const notes = String(req.body?.notes || '').trim().slice(0, 300);
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!custName || rawItems.length === 0) {
+      res.status(400).json({ error: 'Party name and at least one item are required.' });
+      return;
+    }
+    const isEmployee = caller.role === 'employee';
+    const cleanItems = rawItems.slice(0, 80).map((it: Record<string, unknown>) => {
+      const qty = Math.max(1, Math.round(Number(it.qty) || 1));
+      // Salesmen/bookers submit QTY-only bookings (no bonus override allowed)
+      const bonus = isEmployee ? 0 : Math.max(0, Math.round(Number(it.bonus) || 0));
+      const tpRate = Math.max(0, Number(it.tpRate) || 0);
+      const mrp = Math.max(0, Number(it.mrp) || 0);
+      return {
+        prodCode: String(it.prodCode || '').trim().slice(0, 40),
+        prodName: String(it.prodName || '').trim().slice(0, 140),
+        company: String(it.company || 'GENERAL').trim().toUpperCase().slice(0, 40),
+        mrp,
+        tpRate,
+        qty,
+        bonus,
+        lineTotalTp: Math.round(qty * tpRate * 100) / 100,
+      };
+    });
+    const totalPacks = cleanItems.reduce((s: number, i: { qty: number }) => s + i.qty, 0);
+    const totalBonus = cleanItems.reduce((s: number, i: { bonus: number }) => s + i.bonus, 0);
+    const totalTpValue = Math.round(
+      cleanItems.reduce((s: number, i: { lineTotalTp: number }) => s + i.lineTotalTp, 0) * 100
+    ) / 100;
+    const companies = Array.from(new Set(cleanItems.map((i: { company: string }) => i.company)));
+    const nowIso = new Date().toISOString();
+    const id = `bk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const orderNumber = `BK-${String(Date.now()).slice(-6)}`;
+    const record = {
+      id,
+      orgId: 'atlas-hq',
+      orderNumber,
+      bookerUid: caller.uid,
+      bookerName: caller.displayName,
+      repId: caller.repId || undefined,
+      custCode,
+      custName,
+      partyAddress: partyAddress || undefined,
+      companies,
+      orderDate,
+      items: cleanItems,
+      totalPacks,
+      totalBonus,
+      totalTpValue,
+      notes: notes || undefined,
+      status: 'submitted',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const state = loadState();
+    state.workspace.bookerOrders = upsertWorkspaceArrayItem(
+      state.workspace.bookerOrders,
+      'id',
+      id,
+      record,
+      'set'
+    );
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'booker',
+      action: 'booker_order.create',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(201).json({ ok: true, record });
+  });
+
+  app.post('/api/erp/salesman-portal-return', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const partyName = String(req.body?.partyName || '').trim().slice(0, 140);
+    const partyCode = String(req.body?.partyCode || '').trim().slice(0, 40);
+    const prodCode = String(req.body?.prodCode || '').trim().slice(0, 40);
+    const prodName = String(req.body?.prodName || '').trim().slice(0, 140);
+    const company = String(req.body?.company || 'GENERAL').trim().toUpperCase().slice(0, 40);
+    const batchCode = String(req.body?.batchCode || '').trim().toUpperCase().slice(0, 40);
+    const expiryDate = String(req.body?.expiryDate || '').trim().slice(0, 20);
+    const refNo = String(req.body?.refNo || '').trim().slice(0, 60);
+    const remarks = String(req.body?.remarks || '').trim().slice(0, 300);
+    const returnDate = String(req.body?.returnDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const qty = Math.max(0, Number(req.body?.qty) || 0);
+    const rate = Math.max(0, Math.round((Number(req.body?.rate) || 0) * 100) / 100);
+    const condRaw = String(req.body?.condition || 'resaleable');
+    const condition =
+      condRaw === 'short_expiry' || condRaw === 'expired' || condRaw === 'damaged'
+        ? condRaw
+        : 'resaleable';
+
+    if (!partyName || !prodCode || !prodName || qty <= 0) {
+      res.status(400).json({ error: 'Party, item, and return quantity > 0 are required.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const id = `ret_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const returnNumber = `SRN-${returnDate.slice(0, 4)}-${String(Date.now()).slice(-5)}`;
+    const record = {
+      id,
+      orgId: 'atlas-hq',
+      returnNumber,
+      returnType: 'sales_return',
+      returnDate,
+      company,
+      partyName,
+      partyCode: partyCode || undefined,
+      prodCode,
+      prodName,
+      batchCode: batchCode || undefined,
+      expiryDate: expiryDate || undefined,
+      qty,
+      rate,
+      totalAmount: Math.round(qty * rate * 100) / 100,
+      condition,
+      status: 'pending',
+      refNo: refNo || undefined,
+      remarks: remarks || undefined,
+      collectedByName: caller.displayName,
+      erpAdjusted: false,
+      createdBy: caller.uid,
+      createdByName: caller.displayName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const state = loadState();
+    state.workspace.pharmaReturns = upsertWorkspaceArrayItem(
+      state.workspace.pharmaReturns,
+      'id',
+      id,
+      record,
+      'set'
+    );
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'returns',
+      action: 'pharma_return.create',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(201).json({ ok: true, record });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
