@@ -88,6 +88,10 @@ import {
   upsertRepLocationPing,
 } from '../../lib/erpService';
 import {
+  checkStockBatchExpiryLines,
+  validateStockLine,
+} from '../../lib/batchExpiryGuard';
+import {
   captureCurrentPosition,
   checkBiometricSupport,
   enrollDeviceFingerprint,
@@ -122,6 +126,7 @@ import {
   BookerMultipleReceiptsTab,
   BookerReturnsCreditNotesTab,
 } from './BookerReadOnlyViews';
+import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
 
 interface MobileBookerViewProps {
   role: UserRole;
@@ -1569,6 +1574,21 @@ export function MobileBookerView({
       });
       return;
     }
+    const batchCheck = checkStockBatchExpiryLines(
+      'BOOKER_TO_INVOICE',
+      convertLines.map((line) => ({
+        itemName: line.prodName || line.prodCode,
+        batchExp: line.batchExp,
+        qty: line.qty,
+      })),
+    );
+    if (!batchCheck.valid) {
+      setFeedback({
+        kind: 'error',
+        text: batchCheck.firstError || 'Valid Batch No & Expiry Date zaroori hai (NIL / 0 allowed nahi).',
+      });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -1746,6 +1766,26 @@ export function MobileBookerView({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleExportTxt = (targetOrders: BookerOrder[], explicitBookerName?: string) => {
+    const files = exportOrdersAsHaramkhtTxt(targetOrders, {
+      filePrefix: 'haramkht',
+      bookerName: explicitBookerName,
+      uploadedAt: new Date(),
+    });
+    if (files.length === 0) {
+      setFeedback({
+        kind: 'error',
+        text: 'Export karne ke liye koi active (non-cancelled) order items nahi mile.',
+      });
+      return;
+    }
+    const summary = files.map((f) => `${f.fileName} (${f.rowCount} lines)`).join(', ');
+    setFeedback({
+      kind: 'success',
+      text: `Order sync TXT file downloaded: ${summary}`,
+    });
   };
 
   const recipientEmail = dashboardEval.rep?.email || userEmail || '';
@@ -3314,13 +3354,24 @@ export function MobileBookerView({
 
           {isTargetOnlyMode && (
             <div className="pt-4 border-t border-slate-200 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold text-slate-900">
-                  My Submitted Orders — Approval Status ({bookerOrders.length})
-                </h4>
-                <span className="text-[11px] text-slate-500">
-                  Invoice sirf Computer Operator banayega
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900">
+                    My Submitted Orders — Approval Status ({bookerOrders.length})
+                  </h4>
+                  <span className="text-[11px] text-slate-500">
+                    Invoice sirf Computer Operator banayega
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={bookerOrders.filter((o) => o.status !== 'cancelled').length === 0}
+                  onClick={() => handleExportTxt(bookerOrders, actor.displayName)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download .TXT</span>
+                </button>
               </div>
               {bookerOrders.length === 0 ? (
                 <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs text-slate-500">
@@ -3427,6 +3478,16 @@ export function MobileBookerView({
                   <option value="converted">Converted</option>
                   <option value="cancelled">Cancelled</option>
                 </select>
+                <button
+                  type="button"
+                  disabled={filteredOrders.filter((o) => o.status !== 'cancelled').length === 0}
+                  onClick={() => handleExportTxt(filteredOrders)}
+                  title="Download haramkht_<booker>_orders_YYYYMMDDHHmm.txt"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export Sync .TXT</span>
+                </button>
               </div>
             </div>
 
@@ -3456,6 +3517,7 @@ export function MobileBookerView({
                 className="px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
               />
             </div>
+
             {canConvert && selectedMergeOrders.length > 0 && (
               <div
                 className={`p-3.5 rounded-xl border space-y-2.5 ${
@@ -3481,6 +3543,14 @@ export function MobileBookerView({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleExportTxt(selectedMergeOrders)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>.TXT</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -3619,9 +3689,7 @@ export function MobileBookerView({
                           {ccvBlocker && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-800 border border-rose-200">
                               <Lock className="w-3 h-3" />
-                              <span>
-                                CCV Closed: {ccvBlocker.ccvNumber}
-                              </span>
+                              <span>CCV Closed: {ccvBlocker.ccvNumber}</span>
                             </span>
                           )}
                         </div>
@@ -3693,6 +3761,18 @@ export function MobileBookerView({
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Invoice Issued</span>
                         </span>
+                      )}
+
+                      {order.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          onClick={() => handleExportTxt([order], order.bookerName)}
+                          title={`Download .TXT for ${order.orderNumber}`}
+                          className="min-h-[44px] inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>.TXT</span>
+                        </button>
                       )}
 
                       {canConvert && order.status === 'submitted' && (
@@ -3884,7 +3964,7 @@ export function MobileBookerView({
                       <th className="text-left px-3 py-2.5 font-medium">Product</th>
                       <th className="text-right px-3 py-2.5 font-medium">Qty</th>
                       <th className="text-right px-3 py-2.5 font-medium">TP Rate</th>
-                      <th className="text-left px-3 py-2.5 font-medium min-w-[160px]">Batch &amp; Exp</th>
+                      <th className="text-left px-3 py-2.5 font-medium min-w-[160px]">Batch &amp; Exp <span className="text-rose-400">*</span></th>
                       <th className="text-right px-3 py-2.5 font-medium w-24">Bonus</th>
                       <th className="text-right px-3 py-2.5 font-medium w-24">Disc %</th>
                       <th className="text-right px-3 py-2.5 font-medium">Net Value</th>
@@ -3908,6 +3988,7 @@ export function MobileBookerView({
                           <td className="px-3 py-2.5">
                             <input
                               type="text"
+                              required
                               value={line.batchExp}
                               onChange={(e) =>
                                 setConvertLines((prev) =>
@@ -3916,8 +3997,12 @@ export function MobileBookerView({
                                   )
                                 )
                               }
-                              placeholder="e.g. B-104 / 12-2027"
-                              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                              placeholder="e.g. B-104 12/27 *"
+                              className={`w-full px-2.5 py-1.5 text-xs font-mono border rounded-lg ${
+                                validateStockLine({ itemName: line.prodName, batchExp: line.batchExp }).valid
+                                  ? 'border-emerald-300 bg-emerald-50/30'
+                                  : 'border-rose-400 bg-rose-50/40'
+                              }`}
                             />
                           </td>
                           <td className="px-3 py-2.5">

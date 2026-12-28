@@ -10,12 +10,14 @@ export type ModuleId =
   | 'targets'
   | 'mr_targets'
   | 'investments'
+  | 'investor_portal'
   | 'cashbook'
   | 'profit'
   | 'items'
   | 'sales'
   | 'booker'
   | 'mr_sales'
+  | 'field_recovery'
   | 'tracking'
   | 'inventory'
   | 'procurement'
@@ -39,6 +41,7 @@ export type ModuleId =
   | 'ccv_warehouse'
   | 'warehouse_receipts'
   | 'salesman_booker'
+  | 'salesman_portal'
   | 'salesman_new'
   | 'salesman_list'
   | 'salesman_reports'
@@ -61,6 +64,7 @@ export type ModuleId =
   | 'pdc_register'
   | 'deep_accounting'
   | 'hr_payroll_suite'
+  | 'employee_joining'
   | 'fleet_compliance'
   | 'followup_claims_sla'
   | 'smart_analytics';
@@ -124,10 +128,12 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
   { id: 'warehouse_receipts', label: 'Warehouse Stock Receipts & Expiry', category: 'Operations' },
   { id: 'salesman_booker', label: 'Salesman + Booker Hub', category: 'Operations' },
+  { id: 'salesman_portal', label: 'Booker / Salesman Portal (Area-Wise)', category: 'Operations' },
   { id: 'salesman_new', label: 'New Salesman', category: 'Operations' },
   { id: 'salesman_list', label: 'Salesman List', category: 'Operations' },
   { id: 'salesman_reports', label: 'Salesman Reports', category: 'Reports' },
   { id: 'investments', label: 'Investments & Doctors', category: 'Operations' },
+  { id: 'investor_portal', label: 'Investor Profiles & Profit', category: 'Operations' },
   { id: 'cashbook', label: 'Cash Book Ledger', category: 'Operations' },
   { id: 'payment_out', label: 'Payment Out (Cash / Bank)', category: 'Operations' },
   { id: 'banks', label: 'Banks & Ledgers', category: 'Operations' },
@@ -150,6 +156,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'tax_register', label: 'Tax Register (WHT 0.5% / 2.5%)', category: 'Reports' },
   { id: 'booker', label: 'MR Targets & 9 AM / 5 PM CP', category: 'Operations' },
   { id: 'mr_sales', label: 'MR Sales (Area / Party / Date)', category: 'Operations' },
+  { id: 'field_recovery', label: 'Field Recovery & Operator Approvals', category: 'Operations' },
   { id: 'tracking', label: 'Live Field Map & Attendance Sheet', category: 'Operations' },
   { id: 'inventory', label: 'Inventory & SKU Catalog', category: 'Operations' },
   { id: 'procurement', label: 'Procurement & Companies', category: 'Operations' },
@@ -157,6 +164,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'pdc_register', label: 'PDC Cheques Register', category: 'Operations' },
   { id: 'deep_accounting', label: 'Deep Accounting & Budgets', category: 'Operations' },
   { id: 'hr_payroll_suite', label: 'HR, Loans, Leave & Commissions', category: 'Operations' },
+  { id: 'employee_joining', label: 'Employee Joining Form (2 Guarantors)', category: 'Operations' },
   { id: 'fleet_compliance', label: 'Fleet, Certificates & Narcotics', category: 'Operations' },
   { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', category: 'Operations' },
   { id: 'smart_analytics', label: 'Smart Analytics & Report Builder', category: 'Reports' },
@@ -1684,6 +1692,31 @@ export interface WarehouseStockReceipt {
   createdByName: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export type FieldRecoveryStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PendingFieldRecovery {
+  id: string;
+  orgId: typeof ORG_ID;
+  receiptRef: string;
+  collectionDate: string;
+  salesmanUid: string;
+  salesmanName: string;
+  custCode?: string;
+  custName: string;
+  invoiceNo?: string;
+  paymentMethod: 'cash' | 'bank_transfer' | 'cheque';
+  referenceNo?: string;
+  amount: number;
+  remarks?: string;
+  status: FieldRecoveryStatus;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 

@@ -122,6 +122,19 @@ const MODULE_RICH_META: Record<
       'performance',
     ],
   },
+  field_recovery: {
+    subtitle: 'Salesman mobile cash recovery submit & Computer Operator approval queue (no invoicing)',
+    keywords: [
+      'field recovery',
+      'cash recovery',
+      'salesman recovery',
+      'mobile recovery',
+      'operator approval',
+      'computer operator',
+      'pending recovery',
+      'approve orders',
+    ],
+  },
   party_ledger: {
     subtitle: 'Complete party account history, debit/credit notes, returns & under-salesman view',
     keywords: [
@@ -295,9 +308,17 @@ const MODULE_RICH_META: Record<
     keywords: ['mr sales', 'area sales', 'party sales', 'custom date sales', 'salesman report', 'a9'],
     categoryOverride: 'Reports',
   },
+  salesman_portal: {
+    subtitle: 'Separate Booker / Salesman Portal — Selected areas only: Monthly & Last Month Sales/Recovery, Party Balances, Ledger, Mobile Booking, Return & Recovery',
+    keywords: ['booker portal', 'salesman portal', 'salesman', 'booker', 'area wise', 'thall', 'hangu', 'gumbat', 'doaba', 'jahangir', 'ateeq', 'monthly sales', 'last month sales', 'recovery', 'party balance', 'party ledger', 'mobile booking', 'mobile return', 's2'],
+  },
   investments: {
     subtitle: 'Doctor & Pharmacy percentage investment tracking and payouts',
     keywords: ['investments', 'doctor investment', 'pharmacy investment', 'percentage', 'commission', 'v1'],
+  },
+  investor_portal: {
+    subtitle: 'Investor profiles, profit history (kis ko kitna mila), receipts, withdrawals, intimations & 3 partner heads (Tahir Gul, Gul Rehman, Yasir Office)',
+    keywords: ['investor', 'investor profile', 'profit history', 'kis ko kitna profit', 'receipt', 'withdrawal', 'intimation', 'tahir gul', 'gul rehman', 'yasir office', 'partner head', 'v2'],
   },
   cashbook: {
     subtitle: 'Daily Cash Book In/Out ledger, cash/bank entries & PDF statement',
@@ -415,6 +436,10 @@ const MODULE_RICH_META: Record<
   hr_payroll_suite: {
     subtitle: 'Staff Advance Salary/Loans, Leave/Overtime/Holidays & Tiered Commission Engine',
     keywords: ['advance salary', 'loan', 'installment', 'leave', 'overtime', 'holiday', 'incentive', 'commission', 'slab', 'h1'],
+  },
+  employee_joining: {
+    subtitle: 'Employee Joining Form with 2 Guarantor (Zamanatdar) sign & stamp A4 print/PDF and signed copy photo upload',
+    keywords: ['joining form', 'employee joining', 'guarantor', 'zamanatdar', 'garrter', '2 guarantor', 'sign stamp', 'upload photo', 'hr', 'h2'],
   },
   fleet_compliance: {
     subtitle: 'Vehicle fuel & mileage expenses, Distributor Certificates & Narcotics/Controlled Drug Register',

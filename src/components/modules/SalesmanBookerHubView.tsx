@@ -93,6 +93,17 @@ function norm(v?: string | null): string {
   return (v || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function canonicalPersonKey(v?: string | null): string {
+  let s = norm(v);
+  if (!s) return '';
+  // Strip numeric route/booker prefixes like "05-JAHANGIR KHAN" or "02 GUL TAJ"
+  s = s.replace(/^\d+\s*[-_.]?\s*/, '');
+  // Collapse minor AL-HARRAM spelling variants seen in historical bills
+  if (s === 'gu taj' || s === 'gultaj') s = 'gul taj';
+  if (s === 'ateq' || s === 'ateeq' || s === 'atiq') s = 'atiq';
+  return s;
+}
+
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
@@ -161,24 +172,68 @@ export function SalesmanBookerHubView({
     status: 'active' as 'active' | 'inactive',
   });
 
-  // Aggregate metrics per normalized name
+  // Aggregate ALL AL-HARRAM ERP invoices + distributionSales + orders + returns + recoveries
   const statsByPersonName = useMemo(() => {
     const invMap = new Map<
       string,
       Map<string, { invoiceNo: string; date: string; partyName: string; area: string; netValue: number }>
     >();
+    const displayLabelByKey = new Map<string, string>();
+    const seenGlobalInvKeys = new Set<string>();
     const orderMap = new Map<string, { count: number; value: number }>();
     const retMap = new Map<string, { count: number; value: number }>();
     const recMap = new Map<string, number>();
 
-    for (const s of distributionSales) {
-      const pName = norm(s.bookerName);
-      const invNo = (s.invoiceNo || '').trim();
-      if (!pName || !invNo) continue;
-      let personInvs = invMap.get(pName);
+    const repKeyById = new Map<string, string>();
+    for (const rep of salesReps) {
+      const k = canonicalPersonKey(rep.repName);
+      if (k) {
+        repKeyById.set(rep.id, k);
+        displayLabelByKey.set(k, rep.repName);
+      }
+    }
+
+    const rememberLabel = (key: string, raw: string) => {
+      if (key && raw.trim() && !displayLabelByKey.has(key)) {
+        displayLabelByKey.set(key, raw.trim());
+      }
+    };
+
+    // 1. Official ERP Invoices (29 AL-HARRAM bills, etc.)
+    for (const inv of invoices) {
+      if (inv.status === 'void') continue;
+      const rawName = (inv.salesmanName || inv.bookerName || 'Direct / Office').trim();
+      const pKey = canonicalPersonKey(rawName) || 'direct / office';
+      const invNo = (inv.invoiceNumber || '').trim();
+      if (!invNo) continue;
+      rememberLabel(pKey, rawName);
+      seenGlobalInvKeys.add(norm(invNo));
+      let personInvs = invMap.get(pKey);
       if (!personInvs) {
         personInvs = new Map();
-        invMap.set(pName, personInvs);
+        invMap.set(pKey, personInvs);
+      }
+      personInvs.set(invNo, {
+        invoiceNo: invNo,
+        date: inv.issueDate || '',
+        partyName: inv.customerName || 'Party',
+        area: inv.partyAddress || '',
+        netValue: round2(Number(inv.totalAmount) || 0),
+      });
+    }
+
+    // 2. Distribution Sales CSV / Ledger rows (skip invoiceNos already counted from ERP invoices)
+    for (const s of distributionSales) {
+      const rawName = (s.bookerName || 'Direct / Office').trim();
+      const pKey = canonicalPersonKey(rawName) || 'direct / office';
+      const invNo = (s.invoiceNo || '').trim();
+      if (!invNo) continue;
+      if (seenGlobalInvKeys.has(norm(invNo))) continue;
+      rememberLabel(pKey, rawName);
+      let personInvs = invMap.get(pKey);
+      if (!personInvs) {
+        personInvs = new Map();
+        invMap.set(pKey, personInvs);
       }
       const existing = personInvs.get(invNo);
       const addVal = Number(s.netValue) || 0;
@@ -196,40 +251,44 @@ export function SalesmanBookerHubView({
     }
 
     for (const o of bookerOrders) {
-      const pName = norm(o.bookerName);
-      if (!pName || o.status === 'cancelled') continue;
-      const cur = orderMap.get(pName) || { count: 0, value: 0 };
+      if (o.status === 'cancelled') continue;
+      const pKey = (o.repId && repKeyById.get(o.repId)) || canonicalPersonKey(o.bookerName);
+      if (!pKey) continue;
+      rememberLabel(pKey, o.bookerName || pKey);
+      const cur = orderMap.get(pKey) || { count: 0, value: 0 };
       cur.count += 1;
       cur.value = round2(cur.value + (Number(o.totalTpValue) || 0));
-      orderMap.set(pName, cur);
+      orderMap.set(pKey, cur);
     }
 
     for (const r of pharmaReturns) {
       if (r.returnType !== 'sales_return' || r.status === 'rejected') continue;
-      const pName = norm(r.collectedByName);
-      if (!pName) continue;
-      const cur = retMap.get(pName) || { count: 0, value: 0 };
+      const pKey = canonicalPersonKey(r.collectedByName);
+      if (!pKey) continue;
+      rememberLabel(pKey, r.collectedByName || pKey);
+      const cur = retMap.get(pKey) || { count: 0, value: 0 };
       cur.count += 1;
       cur.value = round2(cur.value + (Number(r.totalAmount) || 0));
-      retMap.set(pName, cur);
+      retMap.set(pKey, cur);
     }
 
     for (const v of recoveryVouchers) {
       if (v.status === 'cancelled') continue;
-      const pName = norm(v.salesmanName);
-      if (!pName) continue;
-      recMap.set(pName, round2((recMap.get(pName) || 0) + (Number(v.totalAmount) || 0)));
+      const pKey = canonicalPersonKey(v.salesmanName);
+      if (!pKey) continue;
+      rememberLabel(pKey, v.salesmanName || pKey);
+      recMap.set(pKey, round2((recMap.get(pKey) || 0) + (Number(v.totalAmount) || 0)));
     }
 
-    return { invMap, orderMap, retMap, recMap };
-  }, [distributionSales, bookerOrders, pharmaReturns, recoveryVouchers]);
+    return { invMap, orderMap, retMap, recMap, displayLabelByKey };
+  }, [invoices, distributionSales, bookerOrders, pharmaReturns, recoveryVouchers, salesReps]);
 
   const unifiedRows = useMemo<UnifiedMemberRow[]>(() => {
     const rows: UnifiedMemberRow[] = [];
-    const seenNames = new Set<string>();
+    const seenKeys = new Set<string>();
 
-    const buildMetrics = (name: string) => {
-      const key = norm(name);
+    const buildMetrics = (nameOrKey: string) => {
+      const key = canonicalPersonKey(nameOrKey);
       const invObj = statsByPersonName.invMap.get(key);
       const invoicesList = invObj
         ? Array.from(invObj.values()).sort((a, b) => b.date.localeCompare(a.date))
@@ -252,8 +311,9 @@ export function SalesmanBookerHubView({
     };
 
     for (const sm of salesmen) {
+      const key = canonicalPersonKey(sm.name);
       const m = buildMetrics(sm.name);
-      seenNames.add(norm(sm.name));
+      seenKeys.add(key);
       rows.push({
         key: `sm:${sm.id}`,
         source: 'salesman',
@@ -268,17 +328,16 @@ export function SalesmanBookerHubView({
     }
 
     for (const rep of salesReps) {
-      const nameNorm = norm(rep.repName);
-      if (seenNames.has(nameNorm)) {
-        // Attach rep record reference for quick edit without duplicating row
-        const existing = rows.find((r) => norm(r.name) === nameNorm);
+      const key = canonicalPersonKey(rep.repName);
+      if (seenKeys.has(key)) {
+        const existing = rows.find((r) => canonicalPersonKey(r.name) === key);
         if (existing) {
           existing.salesRepRecord = rep;
           if (existing.roleLabel === 'Salesman') existing.roleLabel = 'Both';
         }
         continue;
       }
-      seenNames.add(nameNorm);
+      seenKeys.add(key);
       const m = buildMetrics(rep.repName);
       rows.push({
         key: `rep:${rep.id}`,
@@ -294,7 +353,32 @@ export function SalesmanBookerHubView({
       });
     }
 
-    return rows.sort((a, b) => b.grossSales - a.grossSales || a.name.localeCompare(b.name));
+    // Include ALL active sellers present in AL-HARRAM ERP invoices / distributionSales / recovery / orders
+    const allDataKeys = new Set<string>([
+      ...statsByPersonName.invMap.keys(),
+      ...statsByPersonName.orderMap.keys(),
+      ...statsByPersonName.recMap.keys(),
+    ]);
+    for (const dk of allDataKeys) {
+      if (!dk || seenKeys.has(dk)) continue;
+      seenKeys.add(dk);
+      const label = statsByPersonName.displayLabelByKey.get(dk) || dk.toUpperCase();
+      const m = buildMetrics(dk);
+      const firstArea = m.invoicesList.find((i) => i.area)?.area || 'General';
+      rows.push({
+        key: `data:${dk}`,
+        source: 'salesman',
+        code: 'AUTO',
+        name: label,
+        roleLabel: m.orderCount > 0 && m.invoiceCount === 0 ? 'Booker' : 'Salesman',
+        area: firstArea,
+        mobile: '-',
+        status: 'active',
+        ...m,
+      });
+    }
+
+    return rows.sort((a, b) => b.grossSales - a.grossSales || b.orderValue - a.orderValue || a.name.localeCompare(b.name));
   }, [salesmen, salesReps, statsByPersonName]);
 
   const allAreas = useMemo(() => {

@@ -51,6 +51,7 @@ import { TargetsView } from './components/modules/TargetsView';
 import { MRTargetsView } from './components/modules/MRTargetsView';
 import { MRSalesView } from './components/modules/MRSalesView';
 import { InvestmentsView } from './components/modules/InvestmentsView';
+import { InvestorPortalView } from './components/modules/InvestorPortalView';
 import { CashBookView } from './components/modules/CashBookView';
 import { PaymentOutView } from './components/modules/PaymentOutView';
 import { BanksView } from './components/modules/BanksView';
@@ -76,6 +77,8 @@ import { CCVModuleView } from './components/modules/CCVModuleView';
 import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
 import { SalesmanView } from './components/modules/SalesmanView';
 import { SalesmanBookerHubView } from './components/modules/SalesmanBookerHubView';
+import { SalesmanBookerPortalView } from './components/modules/SalesmanBookerPortalView';
+import { FieldRecoveryApprovalsView } from './components/modules/FieldRecoveryApprovalsView';
 import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
 import { SalesOffersView } from './components/modules/SalesOffersView';
@@ -109,6 +112,7 @@ import {
 import { PdcRegisterView } from './components/modules/PdcRegisterView';
 import { DeepAccountingView } from './components/modules/DeepAccountingView';
 import { HrPayrollSuiteView } from './components/modules/HrPayrollSuiteView';
+import { EmployeeJoiningFormView } from './components/modules/EmployeeJoiningFormView';
 import { FleetComplianceView } from './components/modules/FleetComplianceView';
 import { FollowUpClaimsSlaView } from './components/modules/FollowUpClaimsSlaView';
 import { SmartAnalyticsView } from './components/modules/SmartAnalyticsView';
@@ -256,6 +260,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   mr_targets: 'MR & Rep Targets · Daily 5:00 PM Report',
   mr_sales: 'Area, Party & Custom Date Sales',
   investments: 'Doctor & Pharmacy Investments (%)',
+  investor_portal: 'Investor Profiles, Profit History & Partner Heads',
   cashbook: 'Cash Book Ledger',
   payment_out: 'Payment Out (Cash & Bank Only)',
   banks: 'Banks & Ledgers',
@@ -266,6 +271,8 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   short_expiry: 'Expired & Short-Expiry Stock Reminders',
   warehouse_receipts: 'Warehouse Stock Receipts, Expiry Intimation & Physical Stock',
   salesman_booker: 'Salesman + Booker Hub (Roster, Sales & Returns)',
+  salesman_portal: 'Booker / Salesman Portal (Area-Wise Sales, Recovery, Ledger & Mobile)',
+  field_recovery: 'Field Recovery & Operator Approvals',
   license_alerts: 'Drug License & Form-9 Expiry Alerts',
   reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
   returns_hub: 'Return Pickup & Warehouse Verification (SRN / PRN)',
@@ -306,6 +313,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   pdc_register: 'PDC (Post-Dated Cheques) Register',
   deep_accounting: 'Deep Accounting, Assets, Partners & Budgets',
   hr_payroll_suite: 'HR, Loans, Leave/OT & Commission Engine',
+  employee_joining: 'Employee Joining Form (2 Guarantors · Sign & Stamp Upload)',
   fleet_compliance: 'Fleet Fuel, Certificates & Narcotics Register',
   followup_claims_sla: 'Payment Follow-Ups & Company Claim SLA',
   smart_analytics: 'Smart Analytics & Custom Report Builder',
@@ -1592,8 +1600,15 @@ function ErpWorkspace() {
       const preferredWarehouse = canAccessModule(effectiveRole, 'warehouse_receipts', customModules)
         ? 'warehouse_receipts'
         : null;
+      const preferredBookerPortal =
+        effectiveRole === 'employee' &&
+        canAccessModule(effectiveRole, 'salesman_portal', customModules) &&
+        !canAccessModule(effectiveRole, 'booker', customModules)
+          ? 'salesman_portal'
+          : null;
       const firstAllowed =
         preferredWarehouse ||
+        preferredBookerPortal ||
         ALL_MODULES_META.find((m) => canAccessModule(effectiveRole, m.id, customModules))?.id ||
         'booker';
       setActiveModule(firstAllowed);
@@ -1871,13 +1886,24 @@ function ErpWorkspace() {
 
             <PWAInstallButton erpName={erpName} onCacheOfflineNow={handleCacheOfflineNow} />
             {effectiveRole === 'employee' ? (
-              <button
-                type="button"
-                onClick={() => setActiveModule(activeModule === 'booker' ? 'mr_sales' : 'booker')}
-                className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {activeModule === 'booker' ? 'Area & Party Sales' : 'My Targets & CP'}
-              </button>
+              canAccessModule(effectiveRole, 'salesman_portal', customModules) &&
+              !canAccessModule(effectiveRole, 'booker', customModules) ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule(activeModule === 'salesman_portal' ? 'field_recovery' : 'salesman_portal')}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {activeModule === 'salesman_portal' ? 'Recovery Requests' : 'Booker Portal'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule(activeModule === 'booker' ? 'mr_sales' : 'booker')}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {activeModule === 'booker' ? 'Area & Party Sales' : 'My Targets & CP'}
+                </button>
+              )
             ) : (
               canAccessModule(effectiveRole, 'booker', customModules) && (
                 <button
@@ -2331,6 +2357,16 @@ function ErpWorkspace() {
             />
           )}
 
+          {activeModule === 'investor_portal' && canAccessModule(effectiveRole, 'investor_portal', customModules) && (
+            <InvestorPortalView
+              role={effectiveRole}
+              actorName={actor.displayName}
+              companyName={companyDisplayName}
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+            />
+          )}
+
           {activeModule === 'cashbook' && (
             <CashBookView
               role={effectiveRole}
@@ -2774,6 +2810,18 @@ function ErpWorkspace() {
             />
           )}
 
+          {activeModule === 'employee_joining' && canAccessModule(effectiveRole, 'employee_joining', customModules) && (
+            <EmployeeJoiningFormView
+              role={effectiveRole}
+              actorName={actor.displayName}
+              companyName={companyDisplayName}
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              salesmen={salesmen}
+              salesReps={salesReps}
+            />
+          )}
+
           {activeModule === 'fleet_compliance' && canAccessModule(effectiveRole, 'fleet_compliance', customModules) && (
             <FleetComplianceView
               extensions={extensionsState}
@@ -2808,6 +2856,32 @@ function ErpWorkspace() {
               companyName={companyDisplayName}
             />
           )}
+
+          {activeModule === 'field_recovery' &&
+            canAccessModule(effectiveRole, 'field_recovery', customModules) && (
+              <FieldRecoveryApprovalsView
+                role={effectiveRole}
+                actor={actor}
+                currency={settings.currency}
+                customers={customers}
+                distributionSales={distributionSales}
+                bookerOrders={bookerOrders}
+                pharmaReturns={pharmaReturns}
+                onNavigateModule={(mod) => setActiveModule(mod)}
+                onReloadWorkspace={loadWorkspaceData}
+              />
+            )}
+
+          {activeModule === 'salesman_portal' &&
+            canAccessModule(effectiveRole, 'salesman_portal', customModules) && (
+              <SalesmanBookerPortalView
+                role={effectiveRole}
+                actorName={actor.displayName}
+                companyName={companyDisplayName}
+                currency={settings.currency}
+                onReloadWorkspace={loadWorkspaceData}
+              />
+            )}
 
           {activeModule === 'salesman_booker' &&
             canAccessModule(effectiveRole, 'salesman_booker', customModules) && (
@@ -2975,7 +3049,7 @@ function ErpWorkspace() {
               staffRepId={staffSession?.repId}
               settings={settings}
               customers={customers}
-              products={effectiveRole === 'employee' ? [] : products}
+              products={effectiveRole === 'employee' ? products.map((p) => ({ ...p, costPrice: 0 })) : products}
               distributionSales={distributionSales}
               itemRates={effectiveRole === 'employee' ? [] : itemRates}
               salesReps={salesReps}

@@ -68,9 +68,11 @@ export const PERMISSION_MATRIX: PermissionMatrixRow[] = [
 ];
 
 export const MR_ONLY_ALLOWED_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>([
+  'salesman_portal',
   'booker',
   'mr_sales',
   'returns_hub',
+  'field_recovery',
 ]);
 
 export const WAREHOUSE_ONLY_MODULES: ModuleId[] = [
@@ -121,6 +123,7 @@ export function canAccessModule(
     case 'targets':
     case 'mr_targets':
     case 'investments':
+    case 'investor_portal':
     case 'cashbook':
     case 'payment_out':
     case 'banks':
@@ -152,17 +155,20 @@ export function canAccessModule(
     case 'ccv_warehouse':
     case 'warehouse_receipts':
     case 'salesman_booker':
+    case 'salesman_portal':
     case 'salesman_new':
     case 'salesman_list':
     case 'salesman_reports':
     case 'booker':
     case 'mr_sales':
+    case 'field_recovery':
     case 'inventory':
     case 'procurement':
     case 'finance':
     case 'pdc_register':
     case 'deep_accounting':
     case 'hr_payroll_suite':
+    case 'employee_joining':
     case 'fleet_compliance':
     case 'followup_claims_sla':
     case 'smart_analytics':

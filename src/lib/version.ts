@@ -11,11 +11,11 @@ export interface ReleaseHistoryEntry {
 export const APP_SOFTWARE_NAME = 'AL-HARRAM MANAGEMENT SYSTEM';
 export const APP_SHORT_NAME = 'Al-Harram ERP';
 export const APP_COMPANY_NAME = 'AL-HARRAM ENTERPRISES, KOHAT.';
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const APP_REVISION_LABEL = `Rev. ${APP_VERSION}`;
 export const APP_HEADER_TITLE = `${APP_SOFTWARE_NAME} (${APP_REVISION_LABEL})`;
-export const APP_BUILD_NUMBER = '1001';
-export const APP_BUILD_DATE = '2026-12-16';
+export const APP_BUILD_NUMBER = '1002';
+export const APP_BUILD_DATE = '2026-12-28';
 
 export const VERSION_HISTORY: ReleaseHistoryEntry[] = [
   {
@@ -23,6 +23,21 @@ export const VERSION_HISTORY: ReleaseHistoryEntry[] = [
     revision: APP_REVISION_LABEL,
     buildNumber: APP_BUILD_NUMBER,
     buildDate: APP_BUILD_DATE,
+    channel: 'stable',
+    summary: 'Warehouse Return Summary, Invoice-Wise Sales Returns, Salesman + Booker Hub & Field Recovery Approvals',
+    notes: [
+      'Added Return Summary tab inside Warehouse GRN Receipts & Expiry with FIFO first-party shortage deduction and batch editing.',
+      'Added Invoice-Wise Sales Return modal across Returns Hub, Warehouse Return Summary, and Salesman + Booker Hub.',
+      'Added unified Salesman + Booker Hub linked with AL-HARRAM ENTERPRISES invoices, distribution sales, and returns.',
+      'Added Salesman Mobile Cash Recovery submission and Computer Operator approval queue (no invoicing for salesmen).',
+      'Fixed cloud staff vault listing and disabled stale dev-mode service worker caching.',
+    ],
+  },
+  {
+    version: '1.0.0',
+    revision: 'Rev. 1.0.0',
+    buildNumber: '1001',
+    buildDate: '2026-12-16',
     channel: 'stable',
     summary: 'Enterprise Software Identity, Semantic Version Registry & ERP Workspace Baseline',
     notes: [

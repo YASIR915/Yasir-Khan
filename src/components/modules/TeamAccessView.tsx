@@ -29,6 +29,7 @@ import {
 } from '../../types/erp';
 import {
   DEFAULT_MANAGER_CCV_PERMISSIONS,
+  MR_ONLY_ALLOWED_MODULES,
   PERMISSION_MATRIX,
   ROLE_META,
   WAREHOUSE_CCV_PERMISSIONS,
@@ -71,7 +72,22 @@ interface TeamAccessViewProps {
 
 const SHARED_APP_URL = 'https://al-harram-erp.ai.studio';
 const REPORT_ONLY_MODULES: ModuleId[] = ['dashboard', 'distribution', 'sales_drops', 'targets', 'mr_targets'];
-const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales'];
+const BOOKER_PORTAL_ONLY_MODULES: ModuleId[] = ['salesman_portal', 'returns_hub', 'field_recovery'];
+const MR_PORTAL_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales'];
+const BOOKER_ONLY_MODULES: ModuleId[] = ['salesman_portal', 'booker', 'mr_sales', 'returns_hub', 'field_recovery'];
+const FIELD_STAFF_MODULES = ALL_MODULES_META.filter((m) => MR_ONLY_ALLOWED_MODULES.has(m.id));
+const OPERATOR_APPROVAL_MODULES: ModuleId[] = [
+  'field_recovery',
+  'booker',
+  'mr_sales',
+  'returns_hub',
+  'warehouse_receipts',
+  'salesman_booker',
+  'recovery_reports',
+  'party_ledger',
+  'ccv_list',
+  'ccv_pending',
+];
 const ASSIGNABLE_MODULES = ALL_MODULES_META.filter(
   (m) => m.id !== 'team' && m.id !== 'settings' && m.id !== 'sales'
 );
@@ -199,9 +215,12 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
     loadData();
   }, []);
 
-  const openNewCredentialModal = (presetRole: UserRole | 'warehouse' = 'employee') => {
+  const openNewCredentialModal = (presetRole: UserRole | 'warehouse' | 'salesman_booker' | 'mr_only' = 'employee') => {
     const isWarehouse = presetRole === 'warehouse';
-    const resolvedRole: UserRole = isWarehouse ? 'manager' : presetRole;
+    const isBookerPortal = presetRole === 'salesman_booker';
+    const isMrOnly = presetRole === 'mr_only';
+    const resolvedRole: UserRole =
+      isWarehouse ? 'manager' : isBookerPortal || isMrOnly ? 'employee' : presetRole;
     setEditingCred(null);
     setErrorMsg(null);
     setCredForm({
@@ -209,13 +228,33 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
       password: '',
       displayName: '',
       role: resolvedRole,
-      department: isWarehouse ? 'Warehouse' : resolvedRole === 'manager' ? 'Operations' : 'Field Sales',
-      jobTitle: isWarehouse ? 'Warehouse Team' : resolvedRole === 'manager' ? 'Manager' : 'Medical Sales Rep',
+      department: isWarehouse
+        ? 'Warehouse'
+        : isBookerPortal
+        ? 'Sales & Booking'
+        : isMrOnly
+        ? 'Field Sales (MR)'
+        : resolvedRole === 'manager'
+        ? 'Operations'
+        : 'Field Sales',
+      jobTitle: isWarehouse
+        ? 'Warehouse Team'
+        : isBookerPortal
+        ? 'Booker / Salesman'
+        : isMrOnly
+        ? 'Medical Sales Rep'
+        : resolvedRole === 'manager'
+        ? 'Manager'
+        : 'Field Staff',
       repId: '',
       status: 'active',
       customAccess: isWarehouse || resolvedRole === 'employee',
       allowedModules: isWarehouse
         ? [...WAREHOUSE_ONLY_MODULES]
+        : isBookerPortal
+        ? [...BOOKER_PORTAL_ONLY_MODULES]
+        : isMrOnly
+        ? [...MR_PORTAL_ONLY_MODULES]
         : resolvedRole === 'employee'
         ? [...BOOKER_ONLY_MODULES]
         : ASSIGNABLE_MODULES.map((m) => m.id),
@@ -289,7 +328,10 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
         repId: credForm.repId || undefined,
         allowedModules:
           credForm.role === 'employee'
-            ? [...BOOKER_ONLY_MODULES]
+            ? (() => {
+                const picked = credForm.allowedModules.filter((m) => MR_ONLY_ALLOWED_MODULES.has(m));
+                return picked.length > 0 ? picked : [...BOOKER_ONLY_MODULES];
+              })()
             : credForm.role !== 'admin' && credForm.customAccess
             ? credForm.allowedModules.filter((m) => m !== 'sales')
             : undefined,
@@ -677,11 +719,19 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
             </button>
             <button
               type="button"
-              onClick={() => openNewCredentialModal('employee')}
+              onClick={() => openNewCredentialModal('salesman_booker')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>+ Booker / Salesman Login</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openNewCredentialModal('mr_only')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span>+ MR / Booker Login</span>
+              <span>+ MR Login</span>
             </button>
           </div>
         </div>
@@ -1590,10 +1640,73 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
               </div>
 
               {credForm.role === 'employee' && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
-                  <strong>MR Strict Access Lock:</strong> Medical Sales Reps can access only{' '}
-                  <strong>My Targets &amp; CP Hazri</strong> and <strong>MR Sales (Area / Party / Date)</strong>.
-                  Profit &amp; Loss, Item Cost, Inventory, Invoices, Cash Book, and Admin pages are automatically blocked.
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-2.5 text-xs text-emerald-950">
+                  <div>
+                    <strong>Field Staff Access (Booker / Salesman vs MR):</strong> Select exactly what this user can open. Profit &amp; Loss, Item Cost, Inventory, Sales Invoices, Cash Book, and Admin pages remain strictly blocked.
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCredForm({
+                          ...credForm,
+                          department: 'Sales & Booking',
+                          jobTitle: credForm.jobTitle === 'Medical Sales Rep' ? 'Booker / Salesman' : credForm.jobTitle,
+                          customAccess: true,
+                          allowedModules: [...BOOKER_PORTAL_ONLY_MODULES],
+                        })
+                      }
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-blue-600 text-white rounded-md hover:bg-blue-700"
+                    >
+                      Booker / Salesman Portal Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCredForm({
+                          ...credForm,
+                          department: 'Field Sales (MR)',
+                          jobTitle: credForm.jobTitle === 'Booker / Salesman' ? 'Medical Sales Rep' : credForm.jobTitle,
+                          customAccess: true,
+                          allowedModules: [...MR_PORTAL_ONLY_MODULES],
+                        })
+                      }
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-emerald-300 text-emerald-900 rounded-md hover:bg-emerald-100"
+                    >
+                      MR Portal Only (Targets &amp; Hazri)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCredForm({
+                          ...credForm,
+                          customAccess: true,
+                          allowedModules: [...BOOKER_ONLY_MODULES],
+                        })
+                      }
+                      className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-100"
+                    >
+                      Both (Booker + MR)
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                    {FIELD_STAFF_MODULES.map((mod) => (
+                      <label key={mod.id} className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer bg-white/80 px-2 py-1.5 rounded border border-emerald-200/80">
+                        <input
+                          type="checkbox"
+                          checked={credForm.allowedModules.includes(mod.id)}
+                          onChange={() =>
+                            setCredForm({
+                              ...credForm,
+                              customAccess: true,
+                              allowedModules: toggleModuleInList(credForm.allowedModules, mod.id),
+                            })
+                          }
+                        />
+                        <span className="truncate font-medium">{mod.label}</span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -1640,10 +1753,35 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
                         </button>
                         <button
                           type="button"
-                          onClick={() => setCredForm({ ...credForm, allowedModules: [...BOOKER_ONLY_MODULES] })}
-                          className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-100"
+                          onClick={() =>
+                            setCredForm({
+                              ...credForm,
+                              role: 'employee',
+                              department: 'Field Sales',
+                              jobTitle: credForm.jobTitle || 'Salesman',
+                              allowedModules: [...BOOKER_ONLY_MODULES],
+                            })
+                          }
+                          title="Booking (QTY only), Sales Returns & Cash Recovery — NO Invoicing allowed."
+                          className="px-2 py-1 text-[11px] font-semibold bg-blue-50 border border-blue-300 text-blue-900 rounded-md hover:bg-blue-100"
                         >
-                          MR Portal Only
+                          Salesman Mobile (Book+Return+Recovery)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCredForm({
+                              ...credForm,
+                              role: 'manager',
+                              department: 'Computer Operator',
+                              jobTitle: credForm.jobTitle || 'Computer Operator',
+                              allowedModules: [...OPERATOR_APPROVAL_MODULES],
+                            })
+                          }
+                          title="Approve Salesman Bookings, Returns & Cash Recoveries — NO Sales Invoicing."
+                          className="px-2 py-1 text-[11px] font-semibold bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-md hover:bg-emerald-100"
+                        >
+                          Computer Operator (Approvals)
                         </button>
                         <button
                           type="button"

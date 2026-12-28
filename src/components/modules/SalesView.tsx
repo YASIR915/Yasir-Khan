@@ -156,6 +156,7 @@ import {
   evaluateCustomerNarcoticsLicense,
   isItemNarcotic,
 } from '../../lib/narcoticsEngine';
+import { validateStockLine } from '../../lib/batchExpiryGuard';
 import { AvailabilityView } from './AvailabilityView';
 
 interface SalesViewProps {
@@ -1263,6 +1264,21 @@ export function SalesView({
       const batchNoToCheck = locked?.batchNo || li.batchNo;
       const expiryToCheck = locked?.isLocked ? locked.expiryDate : li.expiryDate;
       const effectiveTp = locked?.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice);
+
+      // Mandatory Batch & Expiry check (blocks blank, NIL, N/A, 0, DEFAULT, missing expiry)
+      const batchExpCheck = validateStockLine({
+        itemName: prod?.name || 'Item',
+        batchNo: locked?.isLocked ? locked.batchNo : undefined,
+        expiryDate: locked?.isLocked ? locked.expiryDate : undefined,
+        batchExp: locked?.isLocked ? locked.batchExp : li.batchExp,
+        qty: Math.max(1, li.quantity),
+      });
+      if (!batchExpCheck.valid) {
+        setErrorMsg(
+          `BLOCKED — ${prod?.name || 'Item'}: ${batchExpCheck.error || 'Valid Batch No & Expiry Date zaroori hai (NIL / 0 allowed nahi).'}`
+        );
+        return;
+      }
 
       // #3 Max Discount & Bonus Limit Lock
       const discBonusCheck = checkLineDiscountBonusLock({
@@ -3045,7 +3061,7 @@ export function SalesView({
                 <div className="space-y-2 overflow-x-auto">
                   <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[740px]">
                     <div className="col-span-3">ITEM</div>
-                    <div className="col-span-2">BATCH &amp; EXP</div>
+                    <div className="col-span-2">BATCH &amp; EXP <span className="text-rose-600">*</span></div>
                     <div className="col-span-1 text-right">MRP</div>
                     <div className="col-span-2 text-right">TP / RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
@@ -3210,15 +3226,20 @@ export function SalesView({
                       ) : (
                         <input
                           type="text"
+                          required
                           value={li.batchExp}
                           onChange={(e) => {
                             const copy = [...lineItems];
                             copy[idx].batchExp = e.target.value;
                             setLineItems(copy);
                           }}
-                          placeholder="No PO batch (manual)"
-                          title="No received Purchase batch found for this item yet"
-                          className="col-span-2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                          placeholder="B-102 09/27 *"
+                          title="Mandatory — valid Batch No & Expiry Date likhein (NIL / 0 allowed nahi)"
+                          className={`col-span-2 px-2 py-1.5 text-xs font-mono border rounded-lg ${
+                            validateStockLine({ itemName: lineProd?.name || 'Item', batchExp: li.batchExp }).valid
+                              ? 'border-emerald-300 bg-emerald-50/30'
+                              : 'border-rose-400 bg-rose-50/40'
+                          }`}
                         />
                       ))}
                       {batchInfo.isPriceLocked ? (

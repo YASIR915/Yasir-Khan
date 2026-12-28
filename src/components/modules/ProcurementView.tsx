@@ -74,6 +74,11 @@ import {
   computePoReceiveVariance,
   type PoReceiveLineInput,
 } from '../../lib/opsEnhancementsEngine';
+import {
+  checkStockBatchExpiryLines,
+  isValidBatchNo,
+  isValidExpiryDate,
+} from '../../lib/batchExpiryGuard';
 
 interface ProcurementViewProps {
   role: UserRole;
@@ -507,6 +512,20 @@ export function ProcurementView({
       return;
     }
 
+    const batchCheck = checkStockBatchExpiryLines(
+      'PURCHASE',
+      validLines.map((l) => ({
+        itemName: l.product.name,
+        batchNo: l.batchNo,
+        expiryDate: l.expiryDate,
+        qty: l.quantity,
+      })),
+    );
+    if (!batchCheck.valid) {
+      setErrorMsg(batchCheck.firstError || 'Valid Batch No & Expiry Date har item par zaroori hai (NIL / 0 allowed nahi).');
+      return;
+    }
+
     setBusy(true);
     setErrorMsg(null);
     setNoticeMsg(null);
@@ -671,6 +690,25 @@ export function ProcurementView({
 
   const handleConfirmReceiveWithBatches = async () => {
     if (!inspectPo) return;
+    const batchCheck = checkStockBatchExpiryLines(
+      'GRN_RECEIVE',
+      inspectPoItems.map((it) => {
+        const adj = receiveAdjustments[it.id];
+        const actualQty = adj ? Math.max(0, adj.receivedQty) : it.quantity;
+        const actualBonus = (it.bonusQty || 0) + (adj ? Math.max(0, adj.extraBonusQty) : 0);
+        return {
+          itemName: it.productName || it.sku,
+          batchNo: it.batchNo,
+          expiryDate: it.expiryDate,
+          qty: actualQty + actualBonus,
+        };
+      }),
+      { skipZeroQty: true },
+    );
+    if (!batchCheck.valid) {
+      setErrorMsg(batchCheck.firstError || 'Stock receive block — valid Batch No & Expiry Date zaroori hai (NIL / 0 allowed nahi).');
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -1893,8 +1931,8 @@ export function ProcurementView({
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                         <th className="py-2 px-2 w-[190px]">Product</th>
-                        <th className="py-2 px-1.5 w-[90px]">Batch</th>
-                        <th className="py-2 px-1.5 w-[64px]">Exp</th>
+                        <th className="py-2 px-1.5 w-[90px]">Batch <span className="text-rose-600">*</span></th>
+                        <th className="py-2 px-1.5 w-[64px]">Exp <span className="text-rose-600">*</span></th>
                         <th className="py-2 px-1.5 w-[66px] text-right">MRP</th>
                         <th className="py-2 px-1.5 w-[66px] text-right">TP</th>
                         <th className="py-2 px-1.5 w-[56px] text-right">Pack</th>
@@ -1956,6 +1994,7 @@ export function ProcurementView({
                             <td className="p-1">
                               <input
                                 type="text"
+                                required
                                 maxLength={40}
                                 value={li.batchNo}
                                 onChange={(e) => {
@@ -1963,13 +2002,19 @@ export function ProcurementView({
                                   copy[idx].batchNo = e.target.value.toUpperCase();
                                   setItems(copy);
                                 }}
-                                placeholder="BATCH"
-                                className="w-full px-1.5 py-1.5 font-mono border border-slate-300 rounded"
+                                placeholder="Req. batch"
+                                title="Mandatory — NIL, N/A, 0, DEFAULT allowed nahi"
+                                className={`w-full px-1.5 py-1.5 font-mono border rounded ${
+                                  li.batchNo.trim() && isValidBatchNo(li.batchNo)
+                                    ? 'border-emerald-300 bg-emerald-50/30'
+                                    : 'border-rose-400 bg-rose-50/40'
+                                }`}
                               />
                             </td>
                             <td className="p-1">
                               <input
                                 type="text"
+                                required
                                 maxLength={20}
                                 value={li.expiryDate}
                                 onChange={(e) => {
@@ -1977,8 +2022,13 @@ export function ProcurementView({
                                   copy[idx].expiryDate = e.target.value;
                                   setItems(copy);
                                 }}
-                                placeholder="09/27"
-                                className="w-full px-1.5 py-1.5 font-mono border border-slate-300 rounded"
+                                placeholder="MM/YY"
+                                title="Mandatory — e.g. 09/27 ya 2027-09"
+                                className={`w-full px-1.5 py-1.5 font-mono border rounded ${
+                                  li.expiryDate.trim() && isValidExpiryDate(li.expiryDate)
+                                    ? 'border-emerald-300 bg-emerald-50/30'
+                                    : 'border-rose-400 bg-rose-50/40'
+                                }`}
                               />
                             </td>
                             <td className="p-1">
@@ -2437,8 +2487,8 @@ export function ProcurementView({
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                       <th className="py-2.5 px-3">SKU &amp; Product</th>
-                      <th className="py-2.5 px-2">Batch No.</th>
-                      <th className="py-2.5 px-2">Expiry</th>
+                      <th className="py-2.5 px-2">Batch No. <span className="text-rose-600">*</span></th>
+                      <th className="py-2.5 px-2">Expiry <span className="text-rose-600">*</span></th>
                       <th className="py-2.5 px-2 text-right">MRP</th>
                       <th className="py-2.5 px-2 text-right">TP (-15%)</th>
                       <th className="py-2.5 px-2 text-right">Ctn / Pack</th>
@@ -2467,6 +2517,7 @@ export function ProcurementView({
                             {canEditBatch ? (
                               <input
                                 type="text"
+                                required
                                 maxLength={40}
                                 value={it.batchNo || ''}
                                 onChange={(e) => {
@@ -2474,17 +2525,28 @@ export function ProcurementView({
                                   copy[idx] = { ...copy[idx], batchNo: e.target.value.toUpperCase() };
                                   setInspectPoItems(copy);
                                 }}
-                                placeholder="BATCH"
-                                className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                                placeholder="Req. batch"
+                                className={`w-24 px-2 py-1 text-xs font-mono border rounded ${
+                                  it.batchNo?.trim() && isValidBatchNo(it.batchNo)
+                                    ? 'border-emerald-300 bg-emerald-50/30'
+                                    : 'border-rose-400 bg-rose-50/40'
+                                }`}
                               />
                             ) : (
-                              <span className="font-mono text-slate-800">{it.batchNo || '—'}</span>
+                              <span
+                                className={`font-mono ${
+                                  isValidBatchNo(it.batchNo) ? 'text-slate-800' : 'text-rose-600 font-semibold'
+                                }`}
+                              >
+                                {it.batchNo || 'MISSING'}
+                              </span>
                             )}
                           </td>
                           <td className="py-2 px-2">
                             {canEditBatch ? (
                               <input
                                 type="text"
+                                required
                                 maxLength={20}
                                 value={it.expiryDate || ''}
                                 onChange={(e) => {
@@ -2492,11 +2554,21 @@ export function ProcurementView({
                                   copy[idx] = { ...copy[idx], expiryDate: e.target.value };
                                   setInspectPoItems(copy);
                                 }}
-                                placeholder="09/27"
-                                className="w-16 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                                placeholder="MM/YY"
+                                className={`w-16 px-2 py-1 text-xs font-mono border rounded ${
+                                  it.expiryDate?.trim() && isValidExpiryDate(it.expiryDate)
+                                    ? 'border-emerald-300 bg-emerald-50/30'
+                                    : 'border-rose-400 bg-rose-50/40'
+                                }`}
                               />
                             ) : (
-                              <span className="font-mono text-slate-800">{it.expiryDate || '—'}</span>
+                              <span
+                                className={`font-mono ${
+                                  isValidExpiryDate(it.expiryDate) ? 'text-slate-800' : 'text-rose-600 font-semibold'
+                                }`}
+                              >
+                                {it.expiryDate || 'MISSING'}
+                              </span>
                             )}
                           </td>
                           <td className="py-2 px-2 text-right">
