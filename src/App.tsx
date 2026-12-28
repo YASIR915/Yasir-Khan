@@ -1601,8 +1601,15 @@ function ErpWorkspace() {
       const preferredWarehouse = canAccessModule(effectiveRole, 'warehouse_receipts', customModules)
         ? 'warehouse_receipts'
         : null;
+      const preferredBookerPortal =
+        effectiveRole === 'employee' &&
+        canAccessModule(effectiveRole, 'salesman_portal', customModules) &&
+        !canAccessModule(effectiveRole, 'booker', customModules)
+          ? 'salesman_portal'
+          : null;
       const firstAllowed =
         preferredWarehouse ||
+        preferredBookerPortal ||
         ALL_MODULES_META.find((m) => canAccessModule(effectiveRole, m.id, customModules))?.id ||
         'booker';
       setActiveModule(firstAllowed);
@@ -1880,13 +1887,24 @@ function ErpWorkspace() {
 
             <PWAInstallButton erpName={erpName} onCacheOfflineNow={handleCacheOfflineNow} />
             {effectiveRole === 'employee' ? (
-              <button
-                type="button"
-                onClick={() => setActiveModule(activeModule === 'booker' ? 'mr_sales' : 'booker')}
-                className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {activeModule === 'booker' ? 'Area & Party Sales' : 'My Targets & CP'}
-              </button>
+              canAccessModule(effectiveRole, 'salesman_portal', customModules) &&
+              !canAccessModule(effectiveRole, 'booker', customModules) ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule(activeModule === 'salesman_portal' ? 'field_recovery' : 'salesman_portal')}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {activeModule === 'salesman_portal' ? 'Recovery Requests' : 'Booker Portal'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule(activeModule === 'booker' ? 'mr_sales' : 'booker')}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {activeModule === 'booker' ? 'Area & Party Sales' : 'My Targets & CP'}
+                </button>
+              )
             ) : (
               canAccessModule(effectiveRole, 'booker', customModules) && (
                 <button
