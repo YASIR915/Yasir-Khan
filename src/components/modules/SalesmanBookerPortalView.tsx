@@ -34,13 +34,16 @@ import type {
 } from '../../types/erp';
 import { formatMoney } from '../../lib/rbac';
 import {
+  buildAreaTotalStatementLines,
   buildPartyStatementLines,
+  computePartyPendingActivity,
   computeSalesmanAreaSnapshot,
   parseAreaList,
   type SalesmanPartyBalanceRow,
 } from '../../lib/salesmanPortalEngine';
 import { getActiveBearerToken, resolveApiUrl } from '../../lib/serverAuthClient';
 import { exportRowsToExcel, exportRowsToPdf } from '../../lib/erpExtensionsStore';
+import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
 
 interface SalesmanBookerPortalViewProps {
   role: UserRole;
@@ -136,9 +139,13 @@ export function SalesmanBookerPortalView({
   const [partySearch, setPartySearch] = useState('');
 
   // Ledger state
+  const [ledgerMode, setLedgerMode] = useState<'party' | 'total'>('party');
   const [ledgerPartyKey, setLedgerPartyKey] = useState('');
+  const [ledgerAreaFilter, setLedgerAreaFilter] = useState<string>('ALL');
+  const [ledgerSearch, setLedgerSearch] = useState('');
   const [ledgerFrom, setLedgerFrom] = useState('');
   const [ledgerTo, setLedgerTo] = useState('');
+  const [showPendingInLedger, setShowPendingInLedger] = useState(true);
 
   // Area Assignment Modal (Admin/Manager only)
   const [areaModalOpen, setAreaModalOpen] = useState(false);
@@ -252,24 +259,120 @@ export function SalesmanBookerPortalView({
     [snapshot.partyBalances, ledgerPartyKey]
   );
 
+  const pendingActivity = useMemo(
+    () =>
+      computePartyPendingActivity({
+        parties: snapshot.partyBalances,
+        bookerOrders: data?.bookerOrders,
+        fieldRecoveries: data?.fieldRecoveries,
+        pharmaReturns: data?.pharmaReturns,
+      }),
+    [snapshot.partyBalances, data?.bookerOrders, data?.fieldRecoveries, data?.pharmaReturns]
+  );
+
+  const recentMobileActivity = useMemo(() => {
+    const items: Array<{
+      id: string;
+      kind: 'Booking' | 'Recovery' | 'Return';
+      refNo: string;
+      date: string;
+      partyName: string;
+      detail: string;
+      amount: number;
+      status: string;
+    }> = [];
+    for (const o of data?.bookerOrders || []) {
+      items.push({
+        id: `b_${o.id}`,
+        kind: 'Booking',
+        refNo: o.orderNumber,
+        date: o.orderDate || (typeof o.createdAt === 'string' ? o.createdAt.slice(0, 10) : ''),
+        partyName: o.custName,
+        detail: `${o.totalPacks} packs`,
+        amount: Number(o.totalTpValue) || 0,
+        status: o.status,
+      });
+    }
+    for (const f of data?.fieldRecoveries || []) {
+      items.push({
+        id: `r_${f.id}`,
+        kind: 'Recovery',
+        refNo: f.receiptRef,
+        date: f.collectionDate,
+        partyName: f.custName,
+        detail: f.paymentMethod.replace(/_/g, ' '),
+        amount: Number(f.amount) || 0,
+        status: f.status,
+      });
+    }
+    for (const ret of data?.pharmaReturns || []) {
+      if (ret.returnType !== 'sales_return') continue;
+      items.push({
+        id: `s_${ret.id}`,
+        kind: 'Return',
+        refNo: ret.returnNumber,
+        date: ret.returnDate,
+        partyName: ret.partyName,
+        detail: `${ret.prodName} × ${ret.qty}`,
+        amount: Number(ret.totalAmount) || 0,
+        status: ret.status,
+      });
+    }
+    return items.sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 12);
+  }, [data?.bookerOrders, data?.fieldRecoveries, data?.pharmaReturns]);
+
   const ledgerLines = useMemo(() => {
-    if (!selectedLedgerParty || !data) return [];
+    if (!data) return [];
+    if (ledgerMode === 'total') {
+      return buildAreaTotalStatementLines({
+        parties: snapshot.partyBalances,
+        distributionSales: data.distributionSales,
+        recoveryVouchers: data.recoveryVouchers,
+        partyLedgerNotes: data.partyLedgerNotes,
+        bookerOrders: data.bookerOrders,
+        fieldRecoveries: data.fieldRecoveries,
+        pharmaReturns: data.pharmaReturns,
+        includePending: showPendingInLedger,
+        areaFilter: ledgerAreaFilter,
+        searchQuery: ledgerSearch,
+        dateFrom: ledgerFrom || undefined,
+        dateTo: ledgerTo || undefined,
+      });
+    }
+    if (!selectedLedgerParty) return [];
     return buildPartyStatementLines({
       custCode: selectedLedgerParty.custCode,
       custName: selectedLedgerParty.custName,
       distributionSales: data.distributionSales,
       recoveryVouchers: data.recoveryVouchers,
       partyLedgerNotes: data.partyLedgerNotes,
+      bookerOrders: data.bookerOrders,
+      fieldRecoveries: data.fieldRecoveries,
+      pharmaReturns: data.pharmaReturns,
+      includePending: showPendingInLedger,
       dateFrom: ledgerFrom || undefined,
       dateTo: ledgerTo || undefined,
     });
-  }, [selectedLedgerParty, data, ledgerFrom, ledgerTo]);
+  }, [
+    selectedLedgerParty,
+    data,
+    ledgerMode,
+    snapshot.partyBalances,
+    showPendingInLedger,
+    ledgerAreaFilter,
+    ledgerSearch,
+    ledgerFrom,
+    ledgerTo,
+  ]);
 
   const ledgerSummary = useMemo(() => {
-    const debit = ledgerLines.reduce((s, l) => s + l.debit, 0);
-    const credit = ledgerLines.reduce((s, l) => s + l.credit, 0);
-    const closing = ledgerLines.length > 0 ? ledgerLines[ledgerLines.length - 1].runningBalance : 0;
-    return { debit, credit, closing };
+    const postedLines = ledgerLines.filter((l) => !l.isPendingPreview);
+    const pendingLines = ledgerLines.filter((l) => l.isPendingPreview);
+    const debit = postedLines.reduce((s, l) => s + l.debit, 0);
+    const credit = postedLines.reduce((s, l) => s + l.credit, 0);
+    const pendingValue = pendingLines.reduce((s, l) => s + (l.previewAmount || 0), 0);
+    const closing = postedLines.length > 0 ? postedLines[postedLines.length - 1].runningBalance : 0;
+    return { debit, credit, pendingCount: pendingLines.length, pendingValue, closing };
   }, [ledgerLines]);
 
   const matchingBookItems = useMemo(() => {
@@ -291,7 +394,10 @@ export function SalesmanBookerPortalView({
   }, [data?.itemCatalog, retItemQuery]);
 
   const jumpToPartyAction = (party: SalesmanPartyBalanceRow, nextTab: PortalTab) => {
-    if (nextTab === 'ledger') setLedgerPartyKey(party.custKey);
+    if (nextTab === 'ledger') {
+      setLedgerMode('party');
+      setLedgerPartyKey(party.custKey);
+    }
     if (nextTab === 'booking') setBookPartyKey(party.custKey);
     if (nextTab === 'return') setRetPartyKey(party.custKey);
     if (nextTab === 'recovery') setRecPartyKey(party.custKey);
@@ -441,6 +547,7 @@ export function SalesmanBookerPortalView({
         body: JSON.stringify({
           partyCode: party.custCode,
           partyName: party.custName,
+          partyAddress: party.address || party.area,
           prodCode: retSelectedItem.prodCode,
           prodName: retSelectedItem.prodName,
           company: retSelectedItem.company,
@@ -499,6 +606,7 @@ export function SalesmanBookerPortalView({
           collectionDate: today,
           custCode: party.custCode,
           custName: party.custName,
+          area: party.area,
           invoiceNo: recInvoiceNo.trim() || undefined,
           paymentMethod: recMethod,
           referenceNo: recRefNo.trim() || undefined,
@@ -548,15 +656,36 @@ export function SalesmanBookerPortalView({
   };
 
   const handleExportLedgerPdf = () => {
+    if (ledgerMode === 'total') {
+      const headers = ['Date', 'Party', 'Area', 'Ref No', 'Description', 'Debit', 'Credit', 'Balance'];
+      const rows = ledgerLines.map((l) => [
+        l.date,
+        l.partyName || '',
+        l.area || '',
+        l.refNo,
+        l.isPendingPreview ? `[${l.statusLabel}] ${l.description} (${formatMoney(l.previewAmount || 0, currency)})` : l.description,
+        l.debit > 0 ? l.debit.toLocaleString('en-US') : '',
+        l.credit > 0 ? l.credit.toLocaleString('en-US') : '',
+        l.isPendingPreview ? '(Pending)' : l.runningBalance.toLocaleString('en-US'),
+      ]);
+      exportRowsToPdf(
+        `Total_Area_Ledger_${today}.pdf`,
+        `${companyName} — Total Area Ledger`,
+        `${activeMemberLabel} · Scope: ${ledgerAreaFilter === 'ALL' ? 'All Assigned Areas' : ledgerAreaFilter} · Closing: ${formatMoney(ledgerSummary.closing, currency)}`,
+        headers,
+        rows
+      );
+      return;
+    }
     if (!selectedLedgerParty) return;
     const headers = ['Date', 'Ref No', 'Description', 'Debit', 'Credit', 'Balance'];
     const rows = ledgerLines.map((l) => [
       l.date,
       l.refNo,
-      l.description,
+      l.isPendingPreview ? `[${l.statusLabel}] ${l.description} (${formatMoney(l.previewAmount || 0, currency)})` : l.description,
       l.debit > 0 ? l.debit.toLocaleString('en-US') : '',
       l.credit > 0 ? l.credit.toLocaleString('en-US') : '',
-      l.runningBalance.toLocaleString('en-US'),
+      l.isPendingPreview ? '(Pending)' : l.runningBalance.toLocaleString('en-US'),
     ]);
     exportRowsToPdf(
       `Ledger_${selectedLedgerParty.custName.replace(/[^a-zA-Z0-9]+/g, '_')}_${today}.pdf`,
@@ -565,6 +694,25 @@ export function SalesmanBookerPortalView({
       headers,
       rows
     );
+  };
+
+  const handleExportTotalLedgerExcel = () => {
+    const headers = ['Date', 'Party', 'Code', 'Area', 'Ref No', 'Type', 'Description', 'Debit', 'Credit', 'Pending Value', 'Balance'];
+    const rows = ledgerLines.map((l) => [
+      l.date,
+      l.partyName || selectedLedgerParty?.custName || '',
+      l.partyCode || selectedLedgerParty?.custCode || '',
+      l.area || selectedLedgerParty?.area || '',
+      l.refNo,
+      l.statusLabel || l.type,
+      l.description,
+      l.debit,
+      l.credit,
+      l.isPendingPreview ? l.previewAmount || 0 : 0,
+      l.isPendingPreview ? '' : l.runningBalance,
+    ]);
+    const label = ledgerMode === 'total' ? 'Total_Area_Ledger' : `Party_Ledger_${(selectedLedgerParty?.custName || 'party').replace(/[^a-zA-Z0-9]+/g, '_')}`;
+    exportRowsToExcel(`${label}_${today}.xlsx`, 'Ledger', headers, rows);
   };
 
   const activeMemberLabel = useMemo(() => {
@@ -673,16 +821,22 @@ export function SalesmanBookerPortalView({
           </div>
         </div>
 
+        {!isAdminOrMgr && (
+          <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] font-medium text-blue-900">
+            Booker Rule: Mobile se sirf apne assigned area ki <strong>Booking</strong>, <strong>Cash Recovery</strong>, aur <strong>Sales Return</strong> request bhejein. Approval, bonus, invoice, aur final ledger posting <strong>Computer Operator</strong> karenge.
+          </div>
+        )}
+
         {/* Navigation Tabs */}
         <div className="mt-4 flex gap-1.5 overflow-x-auto pb-1">
           {(
             [
-              { id: 'overview', label: 'Overview', icon: TrendingUp },
-              { id: 'balances', label: `Party Balances (${snapshot.partyBalances.length})`, icon: Wallet },
-              { id: 'ledger', label: 'Party Ledger', icon: BookOpen },
-              { id: 'booking', label: 'Mobile Booking', icon: ShoppingBag },
-              { id: 'return', label: 'Mobile Return', icon: RotateCcw },
-              { id: 'recovery', label: 'Mobile Recovery', icon: ArrowDownLeft },
+              { id: 'overview', label: 'Area Sales', icon: TrendingUp },
+              { id: 'balances', label: `Party Sales & Bal (${snapshot.partyBalances.length})`, icon: Wallet },
+              { id: 'ledger', label: 'Party / Total Ledger', icon: BookOpen },
+              { id: 'booking', label: `Mobile Booking (${pendingActivity.totals.bookingPendingCount})`, icon: ShoppingBag },
+              { id: 'return', label: `Mobile Return (${pendingActivity.totals.returnPendingCount})`, icon: RotateCcw },
+              { id: 'recovery', label: `Cash Recovery (${pendingActivity.totals.recoveryPendingCount})`, icon: ArrowDownLeft },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
             <button
@@ -866,13 +1020,25 @@ export function SalesmanBookerPortalView({
           {/* Area-Wise Breakdown */}
           {snapshot.areaBreakdown.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
-              <div className="border-b border-slate-200 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
                 <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
                   Area-Wise Summary ({snapshot.assignedAreas.length} Assigned Areas)
                 </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLedgerMode('total');
+                    setLedgerAreaFilter('ALL');
+                    setTab('ledger');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                >
+                  <BookOpen className="h-3 w-3" />
+                  Open Total Ledger
+                </button>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[680px] text-left text-xs">
+                <table className="w-full min-w-[780px] text-left text-xs">
                   <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500">
                     <tr>
                       <th className="px-4 py-2.5">Area</th>
@@ -881,48 +1047,147 @@ export function SalesmanBookerPortalView({
                       <th className="px-4 py-2.5 text-right">Last Month Sales</th>
                       <th className="px-4 py-2.5 text-right">This Month Recovery</th>
                       <th className="px-4 py-2.5 text-right">Last Month Recovery</th>
+                      <th className="px-4 py-2.5 text-center">Pending Mobile</th>
                       <th className="px-4 py-2.5 text-right">Balance</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {snapshot.areaBreakdown.map((row) => (
-                      <tr key={row.area} className="hover:bg-slate-50">
-                        <td className="px-4 py-2.5 font-semibold text-slate-900">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAreaFilter(row.area);
-                              setTab('balances');
-                            }}
-                            className="inline-flex items-center gap-1 text-blue-700 hover:underline"
-                          >
-                            <MapPin className="h-3.5 w-3.5" />
-                            {row.area}
-                          </button>
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">{row.partyCount}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums font-medium text-slate-900">
-                          {formatMoney(row.thisMonthSales, currency)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
-                          {formatMoney(row.lastMonthSales, currency)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums font-medium text-emerald-700">
-                          {formatMoney(row.thisMonthRecovery, currency)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
-                          {formatMoney(row.lastMonthRecovery, currency)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums font-bold text-amber-800">
-                          {formatMoney(row.outstandingBalance, currency)}
-                        </td>
-                      </tr>
-                    ))}
+                    {snapshot.areaBreakdown.map((row) => {
+                      const pend = pendingActivity.byArea.get(row.area);
+                      return (
+                        <tr key={row.area} className="hover:bg-slate-50">
+                          <td className="px-4 py-2.5 font-semibold text-slate-900">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAreaFilter(row.area);
+                                setTab('balances');
+                              }}
+                              className="inline-flex items-center gap-1 text-blue-700 hover:underline"
+                            >
+                              <MapPin className="h-3.5 w-3.5" />
+                              {row.area}
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums">{row.partyCount}</td>
+                          <td className="px-4 py-2.5 text-right tabular-nums font-medium text-slate-900">
+                            {formatMoney(row.thisMonthSales, currency)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
+                            {formatMoney(row.lastMonthSales, currency)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums font-medium text-emerald-700">
+                            {formatMoney(row.thisMonthRecovery, currency)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
+                            {formatMoney(row.lastMonthRecovery, currency)}
+                          </td>
+                          <td className="px-4 py-2.5 text-center whitespace-nowrap">
+                            {pend && (pend.bookingPendingCount > 0 || pend.recoveryPendingCount > 0 || pend.returnPendingCount > 0) ? (
+                              <div className="inline-flex flex-wrap items-center justify-center gap-1 text-[10px] font-semibold">
+                                {pend.bookingPendingCount > 0 && (
+                                  <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-blue-800">
+                                    B:{pend.bookingPendingCount}
+                                  </span>
+                                )}
+                                {pend.recoveryPendingCount > 0 && (
+                                  <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
+                                    R:{pend.recoveryPendingCount}
+                                  </span>
+                                )}
+                                {pend.returnPendingCount > 0 && (
+                                  <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-amber-800">
+                                    SR:{pend.returnPendingCount}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[10.5px] text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums font-bold text-amber-800">
+                            {formatMoney(row.outstandingBalance, currency)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
+
+          {/* Combined Pending / Recent Mobile Activity */}
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                Recent Bookings, Cash Recoveries &amp; Sales Returns
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold">
+                <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-blue-800">
+                  Bookings Pending: {pendingActivity.totals.bookingPendingCount}
+                </span>
+                <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-800">
+                  Recoveries Pending: {pendingActivity.totals.recoveryPendingCount}
+                </span>
+                <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                  Returns Pending: {pendingActivity.totals.returnPendingCount}
+                </span>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[680px] text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2">Date</th>
+                    <th className="px-4 py-2">Type</th>
+                    <th className="px-4 py-2">Ref #</th>
+                    <th className="px-4 py-2">Party</th>
+                    <th className="px-4 py-2">Details</th>
+                    <th className="px-4 py-2 text-right">Amount</th>
+                    <th className="px-4 py-2 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recentMobileActivity.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
+                        Abhi koi mobile booking, recovery ya return request nahi hai.
+                      </td>
+                    </tr>
+                  ) : (
+                    recentMobileActivity.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-2 font-mono whitespace-nowrap">{item.date}</td>
+                        <td className="px-4 py-2 font-semibold text-slate-800 whitespace-nowrap">{item.kind}</td>
+                        <td className="px-4 py-2 font-mono text-slate-700 whitespace-nowrap">{item.refNo}</td>
+                        <td className="px-4 py-2 font-medium text-slate-900">{item.partyName}</td>
+                        <td className="px-4 py-2 text-slate-600">{item.detail}</td>
+                        <td className="px-4 py-2 text-right tabular-nums font-semibold">
+                          {formatMoney(item.amount, currency)}
+                        </td>
+                        <td className="px-4 py-2 text-center whitespace-nowrap">
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                              item.status === 'approved' || item.status === 'converted' || item.status === 'settled'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : item.status === 'rejected' || item.status === 'cancelled'
+                                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                  : 'border-amber-200 bg-amber-50 text-amber-800'
+                            }`}
+                          >
+                            {item.status === 'submitted' || item.status === 'pending'
+                              ? 'Pending Approval'
+                              : item.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
@@ -983,7 +1248,9 @@ export function SalesmanBookerPortalView({
                     </td>
                   </tr>
                 ) : (
-                  filteredParties.map((p) => (
+                  filteredParties.map((p) => {
+                    const pend = pendingActivity.byPartyKey.get(p.custKey);
+                    return (
                     <tr key={p.custKey} className="hover:bg-slate-50">
                       <td className="px-3.5 py-2.5">
                         <div className="font-semibold text-slate-900">{p.custName}</div>
@@ -994,6 +1261,25 @@ export function SalesmanBookerPortalView({
                           {p.custCode && <span className="font-mono">{p.custCode}</span>}
                           {p.phone && <span>· {p.phone}</span>}
                         </div>
+                        {pend && (pend.bookingCount > 0 || pend.recoveryCount > 0 || pend.returnCount > 0) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
+                            {pend.bookingPendingCount > 0 && (
+                              <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-blue-800">
+                                Pending Booking: {pend.bookingPendingCount} ({formatMoney(pend.bookingTotalValue, currency)})
+                              </span>
+                            )}
+                            {pend.recoveryPendingCount > 0 && (
+                              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
+                                Pending Rec: {pend.recoveryPendingCount} ({formatMoney(pend.recoveryPendingAmount, currency)})
+                              </span>
+                            )}
+                            {pend.returnPendingCount > 0 && (
+                              <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-amber-800">
+                                Pending Ret: {pend.returnPendingCount} ({formatMoney(pend.returnPendingAmount, currency)})
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3.5 py-2.5 text-right tabular-nums font-medium">
                         {formatMoney(p.thisMonthSales, currency)}
@@ -1043,7 +1329,8 @@ export function SalesmanBookerPortalView({
                         </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1051,83 +1338,162 @@ export function SalesmanBookerPortalView({
         </div>
       )}
 
-      {/* TAB 3: PARTY-WISE LEDGER */}
+      {/* TAB 3: PARTY LEDGER & TOTAL LEDGER (ALL ASSIGNED AREAS) */}
       {tab === 'ledger' && (
         <div className="space-y-4">
-          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-end">
-            <div className="flex-1">
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                Select Party (Assigned Areas Only)
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setLedgerMode('party')}
+                  className={`rounded-md px-3 py-1.5 transition ${
+                    ledgerMode === 'party' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-white'
+                  }`}
+                >
+                  Party Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLedgerMode('total')}
+                  className={`rounded-md px-3 py-1.5 transition ${
+                    ledgerMode === 'total' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-white'
+                  }`}
+                >
+                  Total Ledger (All Areas)
+                </button>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={showPendingInLedger}
+                  onChange={(e) => setShowPendingInLedger(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Show Pending Booking / Recovery / Return Requests</span>
               </label>
-              <select
-                value={selectedLedgerParty?.custKey || ''}
-                onChange={(e) => setLedgerPartyKey(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
-              >
-                {snapshot.partyBalances.map((p) => (
-                  <option key={p.custKey} value={p.custKey}>
-                    {p.custName} — {p.area} (Bal: {formatMoney(p.outstandingBalance, currency)})
-                  </option>
-                ))}
-              </select>
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600">From</label>
-              <input
-                type="date"
-                value={ledgerFrom}
-                onChange={(e) => setLedgerFrom(e.target.value)}
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
-              />
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+              {ledgerMode === 'party' ? (
+                <div className="flex-1">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Select Party (Assigned Areas Only)
+                  </label>
+                  <select
+                    value={selectedLedgerParty?.custKey || ''}
+                    onChange={(e) => setLedgerPartyKey(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
+                  >
+                    {snapshot.partyBalances.map((p) => (
+                      <option key={p.custKey} value={p.custKey}>
+                        {p.custName} — {p.area} (Bal: {formatMoney(p.outstandingBalance, currency)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <>
+                  <div className="sm:w-44">
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">Area Filter</label>
+                    <select
+                      value={ledgerAreaFilter}
+                      onChange={(e) => setLedgerAreaFilter(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                    >
+                      <option value="ALL">All Assigned Areas</option>
+                      {snapshot.assignedAreas.map((a) => (
+                        <option key={a} value={a}>{a}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex-1">
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">Search Ledger</label>
+                    <input
+                      type="text"
+                      value={ledgerSearch}
+                      onChange={(e) => setLedgerSearch(e.target.value)}
+                      placeholder="Party, area, invoice #, SRN #..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                </>
+              )}
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">From</label>
+                <input
+                  type="date"
+                  value={ledgerFrom}
+                  onChange={(e) => setLedgerFrom(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">To</label>
+                <input
+                  type="date"
+                  value={ledgerTo}
+                  onChange={(e) => setLedgerTo(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleExportTotalLedgerExcel}
+                  disabled={ledgerLines.length === 0}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                  Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportLedgerPdf}
+                  disabled={(ledgerMode === 'party' && !selectedLedgerParty) || ledgerLines.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  PDF
+                </button>
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600">To</label>
-              <input
-                type="date"
-                value={ledgerTo}
-                onChange={(e) => setLedgerTo(e.target.value)}
-                className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={handleExportLedgerPdf}
-              disabled={!selectedLedgerParty || ledgerLines.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Ledger PDF
-            </button>
           </div>
 
-          {selectedLedgerParty && (
-            <div className="grid grid-cols-3 gap-3">
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
-                <div className="text-[11px] text-slate-500">Total Debit (Sales)</div>
-                <div className="mt-1 text-base font-bold tabular-nums text-slate-900">
-                  {formatMoney(ledgerSummary.debit, currency)}
-                </div>
-              </div>
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 shadow-sm">
-                <div className="text-[11px] text-emerald-700">Total Credit (Rec/Ret)</div>
-                <div className="mt-1 text-base font-bold tabular-nums text-emerald-900">
-                  {formatMoney(ledgerSummary.credit, currency)}
-                </div>
-              </div>
-              <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 shadow-sm">
-                <div className="text-[11px] text-amber-800">Closing Balance</div>
-                <div className="mt-1 text-base font-bold tabular-nums text-amber-950">
-                  {formatMoney(ledgerSummary.closing, currency)}
-                </div>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+              <div className="text-[11px] text-slate-500">Total Debit (Sales)</div>
+              <div className="mt-1 text-base font-bold tabular-nums text-slate-900">
+                {formatMoney(ledgerSummary.debit, currency)}
               </div>
             </div>
-          )}
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 shadow-sm">
+              <div className="text-[11px] text-emerald-700">Total Credit (Posted Rec/Ret)</div>
+              <div className="mt-1 text-base font-bold tabular-nums text-emerald-900">
+                {formatMoney(ledgerSummary.credit, currency)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 shadow-sm">
+              <div className="text-[11px] text-blue-800">Pending Requests ({ledgerSummary.pendingCount})</div>
+              <div className="mt-1 text-base font-bold tabular-nums text-blue-950">
+                {formatMoney(ledgerSummary.pendingValue, currency)}
+              </div>
+              <div className="text-[10px] text-blue-700">Approval ke baad balance mein shamil</div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 shadow-sm">
+              <div className="text-[11px] text-amber-800">Official Closing Balance</div>
+              <div className="mt-1 text-base font-bold tabular-nums text-amber-950">
+                {formatMoney(ledgerSummary.closing, currency)}
+              </div>
+            </div>
+          </div>
 
           <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-x-auto">
-            <table className="w-full min-w-[700px] text-left text-xs">
+            <table className="w-full min-w-[780px] text-left text-xs">
               <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-2.5">Date</th>
+                  {ledgerMode === 'total' && <th className="px-4 py-2.5">Party / Area</th>}
                   <th className="px-4 py-2.5">Ref No</th>
                   <th className="px-4 py-2.5">Details</th>
                   <th className="px-4 py-2.5 text-right">Debit</th>
@@ -1138,24 +1504,70 @@ export function SalesmanBookerPortalView({
               <tbody className="divide-y divide-slate-100">
                 {ledgerLines.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                      Is party ke selected dates mein koi transaction nahi mili.
+                    <td colSpan={ledgerMode === 'total' ? 7 : 6} className="px-4 py-10 text-center text-slate-500">
+                      Is filter / dates mein koi transaction nahi mili.
                     </td>
                   </tr>
                 ) : (
                   ledgerLines.map((l) => (
-                    <tr key={l.id} className="hover:bg-slate-50">
+                    <tr
+                      key={l.id}
+                      className={l.isPendingPreview ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50'}
+                    >
                       <td className="px-4 py-2.5 font-mono whitespace-nowrap">{l.date}</td>
+                      {ledgerMode === 'total' && (
+                        <td className="px-4 py-2.5">
+                          <div className="font-semibold text-slate-900">{l.partyName || '—'}</div>
+                          {l.area && <div className="text-[10px] text-slate-500">{l.area}</div>}
+                        </td>
+                      )}
                       <td className="px-4 py-2.5 font-mono font-semibold text-slate-800 whitespace-nowrap">{l.refNo}</td>
-                      <td className="px-4 py-2.5 text-slate-700">{l.description}</td>
+                      <td className="px-4 py-2.5 text-slate-700">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {l.isPendingPreview && l.statusLabel && (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                                l.type === 'pending_booking'
+                                  ? 'border-blue-200 bg-blue-50 text-blue-800'
+                                  : l.type === 'pending_recovery'
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                              }`}
+                            >
+                              {l.statusLabel}
+                            </span>
+                          )}
+                          <span>{l.description}</span>
+                        </div>
+                      </td>
                       <td className="px-4 py-2.5 text-right tabular-nums text-slate-900">
-                        {l.debit > 0 ? formatMoney(l.debit, currency) : '—'}
+                        {l.isPendingPreview ? (
+                          <span className="text-[11px] font-medium text-blue-700">
+                            {l.type === 'pending_booking' ? `(${formatMoney(l.previewAmount || 0, currency)})` : '—'}
+                          </span>
+                        ) : l.debit > 0 ? (
+                          formatMoney(l.debit, currency)
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right tabular-nums text-emerald-700 font-medium">
-                        {l.credit > 0 ? formatMoney(l.credit, currency) : '—'}
+                        {l.isPendingPreview ? (
+                          <span className="text-[11px] font-medium text-amber-800">
+                            {l.type !== 'pending_booking' ? `(${formatMoney(l.previewAmount || 0, currency)})` : '—'}
+                          </span>
+                        ) : l.credit > 0 ? (
+                          formatMoney(l.credit, currency)
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right tabular-nums font-bold text-slate-900">
-                        {formatMoney(l.runningBalance, currency)}
+                        {l.isPendingPreview ? (
+                          <span className="text-[10.5px] font-semibold text-amber-700">Pending</span>
+                        ) : (
+                          formatMoney(l.runningBalance, currency)
+                        )}
                       </td>
                     </tr>
                   ))
@@ -1308,9 +1720,32 @@ export function SalesmanBookerPortalView({
           </form>
 
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-5">
-            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-              Recent Bookings & Status ({(data?.bookerOrders || []).length})
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                Recent Bookings &amp; Status ({(data?.bookerOrders || []).length})
+              </h3>
+              <button
+                type="button"
+                disabled={!(data?.bookerOrders || []).some((o) => o.status !== 'cancelled')}
+                onClick={() => {
+                  exportOrdersAsHaramkhtTxt(data?.bookerOrders || [], {
+                    filePrefix: 'haramkht',
+                    bookerName:
+                      !isAdminOrMgr
+                        ? actorName
+                        : selectedSalesmanKey && selectedSalesmanKey !== '__all__'
+                          ? activeMemberLabel
+                          : undefined,
+                    uploadedAt: new Date(),
+                  });
+                }}
+                title="Download haramkht_<booker>_orders_YYYYMMDDHHmm.txt"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Download className="h-3 w-3" />
+                <span>Sync .TXT</span>
+              </button>
+            </div>
             <div className="mt-3 space-y-2 max-h-[460px] overflow-y-auto">
               {(data?.bookerOrders || []).length === 0 ? (
                 <p className="py-6 text-center text-xs text-slate-400">Abhi koi mobile booking nahi hai.</p>

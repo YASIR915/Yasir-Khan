@@ -680,7 +680,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else if (code === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
         friendly = 'Browser blocked the Google Sign-In popup. Allow popups for this site or open the app in a new tab.';
       } else if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
-        friendly = `This domain (${typeof window !== 'undefined' ? window.location.hostname : ''}) is not authorized in Firebase Authentication → Settings → Authorized domains.`;
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        friendly = `Yeh domain (${host}) Firebase Authorized Domains mein add nahi hai. Neeche diye gaye steps se domain copy karke Firebase Console → Authentication → Settings → Authorized domains mein add karein, phir dobara Sign In karein.`;
       } else {
         try {
           const parsed = JSON.parse(rawMsg) as { error?: string; operationType?: string; path?: string };

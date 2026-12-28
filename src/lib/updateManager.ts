@@ -156,6 +156,7 @@ class SafeUpdateManager {
 
   notifySwNeedRefresh(updater: SwUpdaterFn): void {
     this.swUpdater = updater;
+    // Do not nag continuously in local dev mode where Vite/dev-dist SW rewrites frequently
     if (import.meta.env.DEV) {
       return;
     }

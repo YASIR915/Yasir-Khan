@@ -133,6 +133,31 @@ export interface PendingMutation {
   createdAt: string;
 }
 
+export interface BookerRecoveryRequest {
+  id: string;
+  requestNo: string;
+  requestDate: string;
+  bookerUid: string;
+  bookerName: string;
+  repId?: string;
+  custCode: string;
+  custName: string;
+  area?: string;
+  linkedInvoiceNo?: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'Cheque' | 'Online Transfer' | 'Bank Deposit' | 'JazzCash / EasyPaisa';
+  referenceNo?: string;
+  remarks?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  postedVoucherNo?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface PersistedServerState {
   credentials: StoredStaffCredential[];
   workspace: {
@@ -170,6 +195,7 @@ interface PersistedServerState {
   };
   extensions?: Record<string, unknown>;
   pendingMutations: PendingMutation[];
+  recoveryRequests?: BookerRecoveryRequest[];
 }
 
 function ensureDataDir() {
@@ -192,6 +218,7 @@ function loadState(): PersistedServerState {
       credentials: [],
       workspace: {},
       pendingMutations: [],
+      recoveryRequests: [],
     };
   }
   try {
@@ -201,12 +228,14 @@ function loadState(): PersistedServerState {
       workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : {},
       extensions: parsed.extensions && typeof parsed.extensions === 'object' ? parsed.extensions : undefined,
       pendingMutations: Array.isArray(parsed.pendingMutations) ? parsed.pendingMutations : [],
+      recoveryRequests: Array.isArray(parsed.recoveryRequests) ? parsed.recoveryRequests : [],
     };
   } catch {
     return {
       credentials: [],
       workspace: {},
       pendingMutations: [],
+      recoveryRequests: [],
     };
   }
 }
@@ -1149,8 +1178,65 @@ async function createServer() {
         repLocations: canSeeRates
           ? ws.repLocations || []
           : (ws.repLocations || []).filter((l: unknown) => (l as { uid?: string }).uid === caller.uid),
-        recoveryVouchers: isMrEmployee ? [] : ws.recoveryVouchers || [],
-        partyLedgerNotes: isMrEmployee ? [] : ws.partyLedgerNotes || [],
+        recoveryVouchers: isMrEmployee
+          ? (ws.recoveryVouchers || [])
+              .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+              .map((v) => ({
+                id: v.id,
+                orgId: v.orgId,
+                voucherNo: v.voucherNo,
+                voucherType: v.voucherType,
+                voucherDate: v.voucherDate,
+                salesmanName: v.salesmanName,
+                accountType: v.accountType,
+                accountName: v.paymentMethod === 'Cash' ? 'Cash' : '',
+                paymentMethod: v.paymentMethod,
+                referenceNo: v.referenceNo || '',
+                remarks: v.remarks || '',
+                allowAdvance: Boolean(v.allowAdvance),
+                totalAmount: v.totalAmount,
+                partyCount: v.partyCount,
+                invoiceCount: v.invoiceCount,
+                cashBookEntryId: '',
+                allocations: Array.isArray(v.allocations) ? v.allocations : [],
+                partyBreakdowns: Array.isArray(v.partyBreakdowns) ? v.partyBreakdowns : [],
+                status: v.status,
+                idempotencyKey: '',
+                createdBy: v.createdBy || '',
+                createdByName: v.createdByName || '',
+              }))
+          : ws.recoveryVouchers || [],
+        partyLedgerNotes: isMrEmployee
+          ? (ws.partyLedgerNotes || [])
+              .filter((entry): entry is Record<string, unknown> => {
+                if (!entry || typeof entry !== 'object') return false;
+                const n = entry as Record<string, unknown>;
+                return (
+                  n.noteType === 'sales_return' ||
+                  n.noteType === 'credit_note' ||
+                  n.direction === 'credit'
+                );
+              })
+              .map((n) => ({
+                id: n.id,
+                orgId: n.orgId,
+                voucherNo: n.voucherNo,
+                noteDate: n.noteDate,
+                noteType: n.noteType,
+                custCode: n.custCode,
+                custName: n.custName,
+                salesmanName: n.salesmanName || '',
+                area: n.area || '',
+                city: n.city || '',
+                amount: n.amount,
+                direction: n.direction,
+                linkedInvoiceNo: n.linkedInvoiceNo || '',
+                remarks: n.remarks || '',
+                status: n.status,
+                createdBy: n.createdBy || '',
+                createdByName: n.createdByName || '',
+              }))
+          : ws.partyLedgerNotes || [],
         salarySlips: isMrEmployee ? [] : ws.salarySlips || [],
         ccvs: isMrEmployee ? [] : ws.ccvs || [],
         ccvInvoiceLocks: isMrEmployee ? [] : ws.ccvInvoiceLocks || [],
@@ -1158,13 +1244,185 @@ async function createServer() {
         salesmen: isMrEmployee ? [] : ws.salesmen || [],
         warehouseReceipts: isMrEmployee ? [] : ws.warehouseReceipts || [],
         pharmaReturns: isMrEmployee
-          ? (ws.pharmaReturns || []).filter(
-              (r: unknown) => (r as { createdBy?: string }).createdBy === caller.uid
-            )
+          ? (ws.pharmaReturns || []).filter((r: unknown) => {
+              if (!r || typeof r !== 'object') return false;
+              const rec = r as { returnType?: string; createdBy?: string };
+              return rec.returnType === 'sales_return' || rec.createdBy === caller.uid;
+            })
           : ws.pharmaReturns || [],
       },
       lastSyncedAt: ws.lastSyncedAt || null,
     });
+  });
+
+  // Booker Cash Recovery Requests (Booker submits as pending; Computer Operator / Admin approves or rejects)
+  const ALLOWED_RECOVERY_METHODS = new Set<BookerRecoveryRequest['paymentMethod']>([
+    'Cash',
+    'Cheque',
+    'Online Transfer',
+    'Bank Deposit',
+    'JazzCash / EasyPaisa',
+  ]);
+
+  const sortRecoveryRequests = (list: BookerRecoveryRequest[]): BookerRecoveryRequest[] =>
+    [...list].sort((a, b) => {
+      if (a.status === 'pending' && b.status !== 'pending') return -1;
+      if (b.status === 'pending' && a.status !== 'pending') return 1;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+  app.get('/api/erp/recovery-requests', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const all = Array.isArray(state.recoveryRequests) ? state.recoveryRequests : [];
+    const scoped =
+      caller.role === 'employee'
+        ? all.filter((r) => r.bookerUid === caller.uid)
+        : all;
+    res.json({ requests: sortRecoveryRequests(scoped) });
+  });
+
+  app.post('/api/erp/recovery-requests', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const custName = typeof body.custName === 'string' ? body.custName.trim().slice(0, 120) : '';
+    const custCode = typeof body.custCode === 'string' ? body.custCode.trim().slice(0, 60) : '';
+    const area = typeof body.area === 'string' ? body.area.trim().slice(0, 80) : '';
+    const linkedInvoiceNo =
+      typeof body.linkedInvoiceNo === 'string' ? body.linkedInvoiceNo.trim().slice(0, 60) : '';
+    const referenceNo =
+      typeof body.referenceNo === 'string' ? body.referenceNo.trim().slice(0, 80) : '';
+    const remarks = typeof body.remarks === 'string' ? body.remarks.trim().slice(0, 300) : '';
+    const rawAmount = Number(body.amount);
+    const rawMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim() : '';
+    const rawDate = typeof body.requestDate === 'string' ? body.requestDate.trim() : '';
+
+    if (!custName) {
+      res.status(400).json({ error: 'Party name is required.' });
+      return;
+    }
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
+      res.status(400).json({ error: 'Please enter a valid positive recovery amount.' });
+      return;
+    }
+    if (!ALLOWED_RECOVERY_METHODS.has(rawMethod as BookerRecoveryRequest['paymentMethod'])) {
+      res.status(400).json({ error: 'Invalid payment method selected.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const requestDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : nowIso.slice(0, 10);
+    const year = requestDate.slice(0, 4);
+
+    const state = loadState();
+    const list = Array.isArray(state.recoveryRequests) ? state.recoveryRequests : [];
+    const seq = String(list.length + 1).padStart(4, '0');
+    const created: BookerRecoveryRequest = {
+      id: `brr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      requestNo: `BRR-${year}-${seq}`,
+      requestDate,
+      bookerUid: caller.uid,
+      bookerName: caller.displayName,
+      repId: caller.repId,
+      custCode,
+      custName,
+      area: area || undefined,
+      linkedInvoiceNo: linkedInvoiceNo || undefined,
+      amount: Math.round(rawAmount * 100) / 100,
+      paymentMethod: rawMethod as BookerRecoveryRequest['paymentMethod'],
+      referenceNo: referenceNo || undefined,
+      remarks: remarks || undefined,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    state.recoveryRequests = [created, ...list];
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'recovery_requests',
+      action: 'recovery.submitted',
+      targetId: created.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+
+    res.status(201).json({ request: created });
+  });
+
+  app.post('/api/erp/recovery-requests/:id/review', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Computer Operator (Manager) or Administrator can approve cash recovery.' });
+      return;
+    }
+
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{3,80}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid recovery request id.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const action = body.action === 'approve' || body.action === 'reject' ? body.action : null;
+    if (!action) {
+      res.status(400).json({ error: 'Review action must be "approve" or "reject".' });
+      return;
+    }
+
+    const reviewNote = typeof body.reviewNote === 'string' ? body.reviewNote.trim().slice(0, 300) : '';
+    const postedVoucherNo =
+      typeof body.postedVoucherNo === 'string' ? body.postedVoucherNo.trim().slice(0, 60) : '';
+
+    const state = loadState();
+    const list = Array.isArray(state.recoveryRequests) ? state.recoveryRequests : [];
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Recovery request not found.' });
+      return;
+    }
+    if (list[idx].status !== 'pending') {
+      res.status(409).json({ error: 'This recovery request has already been reviewed.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: BookerRecoveryRequest = {
+      ...list[idx],
+      status: action === 'approve' ? 'approved' : 'rejected',
+      reviewedByUid: caller.uid,
+      reviewedByName: caller.displayName,
+      reviewedAt: nowIso,
+      reviewNote: reviewNote || undefined,
+      postedVoucherNo: action === 'approve' && postedVoucherNo ? postedVoucherNo : undefined,
+      updatedAt: nowIso,
+    };
+
+    state.recoveryRequests = list.map((r, i) => (i === idx ? updated : r));
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'recovery_requests',
+      action: 'recovery.reviewed',
+      targetId: updated.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+
+    res.json({ request: updated });
   });
 
   // Manager / Admin: Save 30-minute auto-backup or manual backup bundle onto local server disk (.data/backups/)
@@ -1467,6 +1725,18 @@ async function createServer() {
     const nowIso = new Date().toISOString();
     const id = `fr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const receiptRef = `FR-${nowIso.slice(2, 10).replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
+    const state = loadState();
+    const custCode = typeof req.body?.custCode === 'string' ? req.body.custCode.trim().slice(0, 40) : '';
+    const areaCheck = assertEmployeePartyInAssignedAreas(state, caller, {
+      custCode,
+      custName,
+      partyAddress: typeof req.body?.area === 'string' ? req.body.area.trim().slice(0, 120) : '',
+    });
+    if (!areaCheck.ok) {
+      res.status(403).json({ error: areaCheck.error });
+      return;
+    }
+
     const record = {
       id,
       orgId: 'atlas-hq',
@@ -1477,7 +1747,7 @@ async function createServer() {
           : nowIso.slice(0, 10),
       salesmanUid: caller.uid,
       salesmanName: caller.displayName,
-      custCode: typeof req.body?.custCode === 'string' ? req.body.custCode.trim().slice(0, 40) : undefined,
+      custCode: custCode || undefined,
       custName,
       invoiceNo: typeof req.body?.invoiceNo === 'string' ? req.body.invoiceNo.trim().slice(0, 60) : undefined,
       paymentMethod,
@@ -1489,7 +1759,6 @@ async function createServer() {
       updatedAt: nowIso,
     };
 
-    const state = loadState();
     state.workspace.fieldRecoveries = upsertWorkspaceArrayItem(
       state.workspace.fieldRecoveries,
       'id',
@@ -1524,6 +1793,10 @@ async function createServer() {
     const idx = list.findIndex((r) => r.id === targetId);
     if (idx < 0) {
       res.status(404).json({ error: 'Field recovery record not found.' });
+      return;
+    }
+    if (String(list[idx].status || 'pending') !== 'pending') {
+      res.status(409).json({ error: 'This field recovery request has already been reviewed.' });
       return;
     }
     const nowIso = new Date().toISOString();
@@ -2483,6 +2756,110 @@ async function createServer() {
     return out;
   };
 
+  const buildAuthoritativeCatalogMap = (ws: Record<string, unknown>) => {
+    const wsItemRates = Array.isArray(ws.itemRates) ? (ws.itemRates as Array<Record<string, unknown>>) : [];
+    const wsProducts = Array.isArray(ws.products) ? (ws.products as Array<Record<string, unknown>>) : [];
+    const map = new Map<string, { prodCode: string; prodName: string; company: string; mrp: number; tpRate: number }>();
+    for (const r of wsItemRates) {
+      const code = String(r.prodCode || '').trim().toUpperCase();
+      if (!code) continue;
+      const tp = Number(r.tpRate) || 0;
+      const mrp = Number(r.mrp) || (tp > 0 ? Math.round((tp / 0.85) * 100) / 100 : 0);
+      map.set(code, {
+        prodCode: code,
+        prodName: String(r.prodName || code).trim(),
+        company: String(r.company || 'GENERAL').trim().toUpperCase(),
+        mrp,
+        tpRate: tp,
+      });
+    }
+    for (const p of wsProducts) {
+      const code = String(p.sku || '').trim().toUpperCase();
+      if (!code || map.has(code)) continue;
+      const tp = Number(p.unitPrice) || 0;
+      const mrp = Number(p.mrp) || (tp > 0 ? Math.round((tp / 0.85) * 100) / 100 : 0);
+      map.set(code, {
+        prodCode: code,
+        prodName: String(p.name || code).trim(),
+        company: String(p.category || 'GENERAL').trim().toUpperCase(),
+        mrp,
+        tpRate: tp,
+      });
+    }
+    return map;
+  };
+
+  const assertEmployeePartyInAssignedAreas = (
+    state: PersistedServerState,
+    caller: AuthenticatedCaller,
+    party: { custCode?: string; custName: string; partyAddress?: string }
+  ): { ok: true } | { ok: false; error: string } => {
+    if (caller.role !== 'employee') return { ok: true };
+    const ws = state.workspace || {};
+    const assignments = resolveAllAreaAssignments(state);
+    const selfKey = canonSalesmanKey(caller.displayName);
+    let assignedAreas = assignments[selfKey] || [];
+    const wsReps = Array.isArray(ws.salesReps) ? (ws.salesReps as Array<Record<string, unknown>>) : [];
+    if (assignedAreas.length === 0 && caller.repId) {
+      const rep = wsReps.find((r) => String(r.id || '') === caller.repId);
+      if (rep) assignedAreas = splitAreas(rep.areas);
+    }
+    if (assignedAreas.length === 0) {
+      return {
+        ok: false,
+        error: 'Aap ke liye abhi koi area assign nahi hai. Admin se rabta karein.',
+      };
+    }
+
+    const targetCode = String(party.custCode || '').trim().toUpperCase();
+    const targetName = String(party.custName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const wsCustomers = Array.isArray(ws.customers) ? (ws.customers as Array<Record<string, unknown>>) : [];
+    const wsSales = Array.isArray(ws.distributionSales)
+      ? (ws.distributionSales as Array<Record<string, unknown>>)
+      : [];
+
+    const matchesParty = (codeVal: unknown, nameVal: unknown): boolean => {
+      const c = String(codeVal || '').trim().toUpperCase();
+      const n = String(nameVal || '').trim().toUpperCase().replace(/\s+/g, ' ');
+      if (targetCode && c && c === targetCode) return true;
+      return Boolean(targetName && n && n === targetName);
+    };
+
+    const matchedCustomers = wsCustomers.filter((c) => matchesParty(c.custCode, c.name));
+    if (matchedCustomers.length > 0) {
+      const allowed = matchedCustomers.some((c) => inAnyAssignedArea(c.address, assignedAreas));
+      if (!allowed) {
+        return {
+          ok: false,
+          error: 'Ye party aap ke assigned areas mein nahi hai.',
+        };
+      }
+      return { ok: true };
+    }
+
+    const matchedSales = wsSales.filter((s) => matchesParty(s.custCode, s.custName));
+    if (matchedSales.length > 0) {
+      const allowed = matchedSales.some((s) =>
+        inAnyAssignedArea(`${s.custAdd2 || ''} ${s.custAdd1 || ''}`, assignedAreas)
+      );
+      if (!allowed) {
+        return {
+          ok: false,
+          error: 'Ye party aap ke assigned areas mein nahi hai.',
+        };
+      }
+      return { ok: true };
+    }
+
+    if (party.partyAddress && inAnyAssignedArea(party.partyAddress, assignedAreas)) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: 'Sirf apne assigned area ki verified party select karein.',
+    };
+  };
+
   app.get('/api/erp/salesman-portal-data', async (req: Request, res: Response) => {
     const caller = await resolveCaller(req);
     if (!caller) {
@@ -2683,9 +3060,18 @@ async function createServer() {
 
     const fieldRecoveries = isAdminOrMgr
       ? activeKey && activeKey !== '__all__'
-        ? wsFieldRecoveries.filter((f) => canonSalesmanKey(f.salesmanName) === activeKey)
+        ? wsFieldRecoveries.filter(
+            (f) =>
+              canonSalesmanKey(f.salesmanName) === activeKey ||
+              (f.custCode && allowedPartyCodes.has(String(f.custCode).trim().toUpperCase())) ||
+              (f.custName && allowedPartyNames.has(String(f.custName).trim().toUpperCase()))
+          )
         : wsFieldRecoveries
-      : wsFieldRecoveries.filter((f) => String(f.salesmanUid || '') === caller.uid);
+      : wsFieldRecoveries.filter(
+          (f) =>
+            String(f.salesmanUid || '') === caller.uid ||
+            canonSalesmanKey(f.salesmanName) === selfKey
+        );
 
     // Strip ALL cost/margin fields before sending item catalog to any salesman
     const catalogMap = new Map<
@@ -2819,17 +3205,33 @@ async function createServer() {
       res.status(400).json({ error: 'Party name and at least one item are required.' });
       return;
     }
+    const state = loadState();
+    const areaCheck = assertEmployeePartyInAssignedAreas(state, caller, {
+      custCode,
+      custName,
+      partyAddress,
+    });
+    if (!areaCheck.ok) {
+      res.status(403).json({ error: areaCheck.error });
+      return;
+    }
+
     const isEmployee = caller.role === 'employee';
+    const catalogMap = isEmployee ? buildAuthoritativeCatalogMap(state.workspace || {}) : null;
     const cleanItems = rawItems.slice(0, 80).map((it: Record<string, unknown>) => {
+      const prodCode = String(it.prodCode || '').trim().slice(0, 40);
+      const authItem = catalogMap?.get(prodCode.toUpperCase());
       const qty = Math.max(1, Math.round(Number(it.qty) || 1));
-      // Salesmen/bookers submit QTY-only bookings (no bonus override allowed)
+      // Salesmen/bookers submit QTY-only bookings (no bonus or rate override allowed)
       const bonus = isEmployee ? 0 : Math.max(0, Math.round(Number(it.bonus) || 0));
-      const tpRate = Math.max(0, Number(it.tpRate) || 0);
-      const mrp = Math.max(0, Number(it.mrp) || 0);
+      const tpRate = isEmployee && authItem ? authItem.tpRate : Math.max(0, Number(it.tpRate) || 0);
+      const mrp = isEmployee && authItem ? authItem.mrp : Math.max(0, Number(it.mrp) || 0);
       return {
-        prodCode: String(it.prodCode || '').trim().slice(0, 40),
-        prodName: String(it.prodName || '').trim().slice(0, 140),
-        company: String(it.company || 'GENERAL').trim().toUpperCase().slice(0, 40),
+        prodCode: authItem ? authItem.prodCode : prodCode,
+        prodName: authItem ? authItem.prodName : String(it.prodName || '').trim().slice(0, 140),
+        company: authItem
+          ? authItem.company
+          : String(it.company || 'GENERAL').trim().toUpperCase().slice(0, 40),
         mrp,
         tpRate,
         qty,
@@ -2867,7 +3269,6 @@ async function createServer() {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    const state = loadState();
     state.workspace.bookerOrders = upsertWorkspaceArrayItem(
       state.workspace.bookerOrders,
       'id',
@@ -2913,6 +3314,26 @@ async function createServer() {
       res.status(400).json({ error: 'Party, item, and return quantity > 0 are required.' });
       return;
     }
+    const state = loadState();
+    const areaCheck = assertEmployeePartyInAssignedAreas(state, caller, {
+      custCode: partyCode,
+      custName: partyName,
+      partyAddress: String(req.body?.partyAddress || '').trim().slice(0, 200),
+    });
+    if (!areaCheck.ok) {
+      res.status(403).json({ error: areaCheck.error });
+      return;
+    }
+
+    const authItem =
+      caller.role === 'employee'
+        ? buildAuthoritativeCatalogMap(state.workspace || {}).get(prodCode.toUpperCase())
+        : undefined;
+    const effectiveRate = authItem ? authItem.tpRate : rate;
+    const effectiveProdCode = authItem ? authItem.prodCode : prodCode;
+    const effectiveProdName = authItem ? authItem.prodName : prodName;
+    const effectiveCompany = authItem ? authItem.company : company;
+
     const nowIso = new Date().toISOString();
     const id = `ret_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const returnNumber = `SRN-${returnDate.slice(0, 4)}-${String(Date.now()).slice(-5)}`;
@@ -2922,16 +3343,16 @@ async function createServer() {
       returnNumber,
       returnType: 'sales_return',
       returnDate,
-      company,
+      company: effectiveCompany,
       partyName,
       partyCode: partyCode || undefined,
-      prodCode,
-      prodName,
+      prodCode: effectiveProdCode,
+      prodName: effectiveProdName,
       batchCode: batchCode || undefined,
       expiryDate: expiryDate || undefined,
       qty,
-      rate,
-      totalAmount: Math.round(qty * rate * 100) / 100,
+      rate: effectiveRate,
+      totalAmount: Math.round(qty * effectiveRate * 100) / 100,
       condition,
       status: 'pending',
       refNo: refNo || undefined,
@@ -2943,7 +3364,6 @@ async function createServer() {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    const state = loadState();
     state.workspace.pharmaReturns = upsertWorkspaceArrayItem(
       state.workspace.pharmaReturns,
       'id',

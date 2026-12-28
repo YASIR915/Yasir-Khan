@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   CheckCircle2,
+  Clock,
   Download,
   Layers,
   MessageCircle,
+  RefreshCw,
   Search,
   UserCheck,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   CashBookEntry,
@@ -39,6 +42,11 @@ import {
 } from '../../lib/recoveryExport';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
 import { rbac } from '../../lib/rbac';
+import {
+  type BookerRecoveryRequest,
+  fetchBookerRecoveryRequests,
+  reviewBookerRecoveryRequest,
+} from '../../lib/serverAuthClient';
 
 interface CashSummaryMultipleViewProps {
   role: UserRole;
@@ -431,6 +439,62 @@ export function CashSummaryMultipleView({
     }
   };
 
+  const canReviewRecoveries = role === 'admin' || role === 'manager';
+  const [pendingRecoveries, setPendingRecoveries] = useState<BookerRecoveryRequest[]>([]);
+  const [loadingPendingRec, setLoadingPendingRec] = useState(false);
+  const [recFeedback, setRecFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [activeReviewId, setActiveReviewId] = useState<string | null>(null);
+  const [reviewVoucherNo, setReviewVoucherNo] = useState('');
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+
+  const loadPendingRecoveries = useCallback(async () => {
+    if (!canReviewRecoveries) return;
+    setLoadingPendingRec(true);
+    try {
+      const all = await fetchBookerRecoveryRequests();
+      setPendingRecoveries(all.filter((r) => r.status === 'pending'));
+    } catch {
+      // Non-blocking: operator can click Refresh to retry
+    } finally {
+      setLoadingPendingRec(false);
+    }
+  }, [canReviewRecoveries]);
+
+  useEffect(() => {
+    void loadPendingRecoveries();
+  }, [loadPendingRecoveries]);
+
+  const handleReviewBookerRecovery = async (id: string, action: 'approve' | 'reject') => {
+    setRecFeedback(null);
+    setReviewBusyId(id);
+    try {
+      const updated = await reviewBookerRecoveryRequest(id, {
+        action,
+        reviewNote: reviewNote.trim() || undefined,
+        postedVoucherNo: action === 'approve' ? reviewVoucherNo.trim() || undefined : undefined,
+      });
+      setPendingRecoveries((prev) => prev.filter((r) => r.id !== updated.id));
+      setActiveReviewId(null);
+      setReviewVoucherNo('');
+      setReviewNote('');
+      setRecFeedback({
+        type: 'ok',
+        text:
+          action === 'approve'
+            ? `Booker recovery ${updated.requestNo} (${currency} ${fmtMoney(updated.amount)}) approved & marked DONE.`
+            : `Booker recovery ${updated.requestNo} rejected.`,
+      });
+    } catch (err) {
+      setRecFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update recovery request.',
+      });
+    } finally {
+      setReviewBusyId(null);
+    }
+  };
+
   const combinedHistory = useMemo(
     () => recoveryVouchers.filter((v) => v.voucherType === 'combined_multi'),
     [recoveryVouchers]
@@ -438,6 +502,168 @@ export function CashSummaryMultipleView({
 
   return (
     <div className="space-y-5">
+      {/* Pending Booker Cash Recovery Approvals (Computer Operator / Admin) */}
+      {canReviewRecoveries && (
+        <div className="bg-white border border-amber-200 rounded-xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 flex items-center justify-center shrink-0">
+                <Clock className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Pending Booker Recoveries — Operator Approval ({pendingRecoveries.length})
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Bookers submit cash recovery requests here. Verify &amp; post voucher below if needed, then mark <strong>Approve &amp; Done</strong>.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadPendingRecoveries()}
+              disabled={loadingPendingRec}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingPendingRec ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          {recFeedback && (
+            <div
+              className={`p-3 rounded-lg text-xs border ${
+                recFeedback.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {recFeedback.text}
+            </div>
+          )}
+
+          {pendingRecoveries.length === 0 ? (
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center">
+              No pending booker cash recovery requests waiting for approval.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {pendingRecoveries.map((req) => {
+                const isOpen = activeReviewId === req.id;
+                return (
+                  <div
+                    key={req.id}
+                    className="p-3.5 rounded-lg border border-slate-200 bg-amber-50/30 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-slate-900">
+                            {req.requestNo}
+                          </span>
+                          <span className="font-mono text-slate-500">{req.requestDate}</span>
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold border border-amber-200">
+                            Pending
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-900">
+                          {req.custName}
+                          {req.area ? (
+                            <span className="font-normal text-slate-500"> · {req.area}</span>
+                          ) : null}
+                        </div>
+                        <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>
+                            Booker: <strong>{req.bookerName}</strong>
+                          </span>
+                          <span>
+                            Method: <strong>{req.paymentMethod}</strong>
+                          </span>
+                          {req.linkedInvoiceNo && (
+                            <span className="font-mono">Inv: {req.linkedInvoiceNo}</span>
+                          )}
+                          {req.referenceNo && (
+                            <span className="font-mono">Ref: {req.referenceNo}</span>
+                          )}
+                        </div>
+                        {req.remarks && (
+                          <div className="text-[11px] text-slate-600">Note: {req.remarks}</div>
+                        )}
+                      </div>
+
+                      <div className="text-right shrink-0 space-y-1.5">
+                        <div className="text-base font-bold font-mono tabular-nums text-slate-900">
+                          {currency} {fmtMoney(req.amount)}
+                        </div>
+                        {!isOpen && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveReviewId(req.id);
+                              setReviewVoucherNo(lastPosted?.voucherNo || '');
+                              setReviewNote('');
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                          >
+                            Approve / Reject
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isOpen && (
+                      <div className="pt-2.5 border-t border-slate-200 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                        <input
+                          type="text"
+                          value={reviewVoucherNo}
+                          onChange={(e) => setReviewVoucherNo(e.target.value)}
+                          placeholder="Posted Voucher # (optional)"
+                          className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md sm:w-48"
+                        />
+                        <input
+                          type="text"
+                          value={reviewNote}
+                          onChange={(e) => setReviewNote(e.target.value)}
+                          placeholder="Operator note / rejection reason (optional)"
+                          className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md flex-1"
+                        />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={reviewBusyId === req.id}
+                            onClick={() => void handleReviewBookerRecovery(req.id, 'approve')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Approve &amp; Done</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewBusyId === req.id}
+                            onClick={() => void handleReviewBookerRecovery(req.id, 'reject')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-white border border-rose-300 hover:bg-rose-50 rounded-md disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveReviewId(null)}
+                            className="px-2 py-1.5 text-xs text-slate-600 hover:text-slate-900"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Header Banner */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">

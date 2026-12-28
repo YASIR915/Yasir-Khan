@@ -541,3 +541,75 @@ export async function deleteServerBackupFile(fileName: string): Promise<void> {
   });
 }
 
+export type BookerRecoveryPaymentMethod =
+  | 'Cash'
+  | 'Cheque'
+  | 'Online Transfer'
+  | 'Bank Deposit'
+  | 'JazzCash / EasyPaisa';
+
+export interface BookerRecoveryRequest {
+  id: string;
+  requestNo: string;
+  requestDate: string;
+  bookerUid: string;
+  bookerName: string;
+  repId?: string;
+  custCode: string;
+  custName: string;
+  area?: string;
+  linkedInvoiceNo?: string;
+  amount: number;
+  paymentMethod: BookerRecoveryPaymentMethod;
+  referenceNo?: string;
+  remarks?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  postedVoucherNo?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function fetchBookerRecoveryRequests(): Promise<BookerRecoveryRequest[]> {
+  const data = await apiFetch<{ requests?: BookerRecoveryRequest[] }>('/api/erp/recovery-requests');
+  return Array.isArray(data.requests) ? data.requests : [];
+}
+
+export async function submitBookerRecoveryRequest(input: {
+  custCode?: string;
+  custName: string;
+  area?: string;
+  linkedInvoiceNo?: string;
+  amount: number;
+  paymentMethod: BookerRecoveryPaymentMethod;
+  referenceNo?: string;
+  remarks?: string;
+  requestDate?: string;
+}): Promise<BookerRecoveryRequest> {
+  const data = await apiFetch<{ request: BookerRecoveryRequest }>('/api/erp/recovery-requests', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return data.request;
+}
+
+export async function reviewBookerRecoveryRequest(
+  id: string,
+  input: {
+    action: 'approve' | 'reject';
+    reviewNote?: string;
+    postedVoucherNo?: string;
+  }
+): Promise<BookerRecoveryRequest> {
+  const data = await apiFetch<{ request: BookerRecoveryRequest }>(
+    '/api/erp/recovery-requests/' + encodeURIComponent(id) + '/review',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }
+  );
+  return data.request;
+}

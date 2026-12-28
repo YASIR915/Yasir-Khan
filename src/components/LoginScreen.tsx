@@ -10,8 +10,13 @@ import {
   Wifi,
   WifiOff,
   UserCheck,
+  Copy,
+  Check,
+  ExternalLink,
+  Globe,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { firebaseProjectId, getFirebaseAuthorizedDomainsUrl } from '../lib/firebase';
 import {
   checkServerLink,
   fetchPublicBranding,
@@ -53,6 +58,47 @@ export function LoginScreen() {
   const [showAdminPin, setShowAdminPin] = useState(false);
   const [checkingLink, setCheckingLink] = useState(false);
   const [linkResult, setLinkResult] = useState<ServerLinkCheckResult | null>(null);
+  const [showDomainHelper, setShowDomainHelper] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const authorizedDomainsUrl = getFirebaseAuthorizedDomainsUrl();
+  const isUnauthorizedDomainError = Boolean(
+    authError &&
+      /unauthorized-domain|authorized domains|not authorized/i.test(authError)
+  );
+
+  const handleCopyHostname = async () => {
+    if (!currentHostname) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(currentHostname);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = currentHostname;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2000);
+    }
+  };
 
   const handleCheckServerLink = async () => {
     setCheckingLink(true);
@@ -145,11 +191,55 @@ export function LoginScreen() {
         )}
 
         {authError && (
-          <div className="max-w-4xl w-full mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-col gap-2 text-xs text-red-800">
+          <div className="max-w-4xl w-full mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 flex flex-col gap-2.5 text-xs text-red-800">
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
               <span className="break-words">{authError}</span>
             </div>
+            {isUnauthorizedDomainError && currentHostname && (
+              <div className="p-3 rounded-lg bg-white border border-red-200 text-slate-800 space-y-2.5">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <Globe className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                  <span>Firebase Authorized Domain Add Karein</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-mono text-slate-900 break-all">
+                    {currentHostname}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyHostname}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold shrink-0"
+                  >
+                    {copiedDomain ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Domain</span>
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={authorizedDomainsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Firebase Console</span>
+                  </a>
+                </div>
+                <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-slate-600">
+                  <li>Upar se <strong>Copy Domain</strong> button dabain (bina <code className="font-mono">https://</code> ke).</li>
+                  <li><strong>Open Firebase Console</strong> kholein{firebaseProjectId ? ` (project: ${firebaseProjectId})` : ''} → Authentication → Settings → <strong>Authorized domains</strong>.</li>
+                  <li><strong>Add domain</strong> par click karein, paste karke Save karein, phir dobara <strong>Admin Sign in with Google</strong> dabain.</li>
+                </ol>
+              </div>
+            )}
             {firebaseUser && (
               <div className="flex flex-wrap justify-end gap-2">
                 <button
@@ -445,15 +535,63 @@ export function LoginScreen() {
             <div className="mt-8 pt-5 border-t border-slate-200 space-y-2.5 text-xs text-slate-500">
               <div>· Sales Invoices blocked for non-admin accounts</div>
               <div>· Manager &amp; MR logins managed inside Team &amp; Access</div>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={handleCheckServerLink}
-                  disabled={checkingLink}
-                  className="text-xs font-semibold text-blue-700 hover:text-blue-800 underline disabled:opacity-60"
-                >
-                  {checkingLink ? 'Checking server link...' : 'Check Server Link (APK Test)'}
-                </button>
+              <div className="pt-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCheckServerLink}
+                    disabled={checkingLink}
+                    className="text-xs font-semibold text-blue-700 hover:text-blue-800 underline disabled:opacity-60"
+                  >
+                    {checkingLink ? 'Checking server link...' : 'Check Server Link (APK Test)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDomainHelper((prev) => !prev)}
+                    className="text-xs font-semibold text-slate-700 hover:text-slate-900 underline"
+                  >
+                    {showDomainHelper ? 'Hide Authorized Domain' : 'Authorized Domain Setup'}
+                  </button>
+                </div>
+                {showDomainHelper && currentHostname && (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700 space-y-2">
+                    <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                      <span>Current Hostname (Firebase Authorized Domains)</span>
+                    </div>
+                    <code className="block px-2.5 py-1.5 rounded-md bg-white border border-slate-200 font-mono text-[10px] text-slate-900 break-all">
+                      {currentHostname}
+                    </code>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyHostname}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold"
+                      >
+                        {copiedDomain ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy Domain</span>
+                          </>
+                        )}
+                      </button>
+                      <a
+                        href={authorizedDomainsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Firebase Console</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
                 {linkResult && (
                   <div
                     className={`mt-2 px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${

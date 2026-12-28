@@ -532,7 +532,6 @@ function ErpWorkspace() {
         setClaims([]);
         setClaimSettlements([]);
         setSalesOffers([]);
-        setPharmaReturns([]);
         setPdcCheques([]);
         setComplianceLogs([]);
       }
@@ -541,15 +540,15 @@ function ErpWorkspace() {
       setBookerOrders(ds.bookerOrders || []);
       setAttendanceLogs(ds.attendanceLogs || []);
       setRepLocations(ds.repLocations || []);
-      setRecoveryVouchers(restrictedMR ? [] : ds.recoveryVouchers || []);
-      setPartyLedgerNotes(restrictedMR ? [] : ds.partyLedgerNotes || []);
+      setRecoveryVouchers(ds.recoveryVouchers || []);
+      setPartyLedgerNotes(ds.partyLedgerNotes || []);
       setSalarySlips(restrictedMR ? [] : ds.salarySlips || []);
       setCcvs(restrictedMR ? [] : ds.ccvs || []);
       setCcvInvoiceLocks(restrictedMR ? [] : ds.ccvInvoiceLocks || []);
       setCcvNotifications(restrictedMR ? [] : ds.ccvNotifications || []);
       setSalesmen(ds.salesmen || []);
       setWarehouseReceipts(restrictedMR ? [] : ds.warehouseReceipts || []);
-      if (!restrictedMR && Array.isArray(ds.pharmaReturns)) {
+      if (Array.isArray(ds.pharmaReturns)) {
         setPharmaReturns(ds.pharmaReturns);
       }
     },
@@ -3058,6 +3057,9 @@ function ErpWorkspace() {
               bookerOrders={bookerOrders}
               attendanceLogs={attendanceLogs}
               repLocations={repLocations}
+              partyLedgerNotes={partyLedgerNotes}
+              recoveryVouchers={recoveryVouchers}
+              pharmaReturns={pharmaReturns}
               invoices={effectiveRole === 'employee' ? [] : invoices}
               ccvs={effectiveRole === 'employee' ? [] : ccvs}
               ccvInvoiceLocks={effectiveRole === 'employee' ? [] : ccvInvoiceLocks}

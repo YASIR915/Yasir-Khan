@@ -1,7 +1,9 @@
 import type {
+  BookerOrder,
   Customer,
   DistributionSale,
   PartyLedgerNote,
+  PharmaReturn,
   RecoveryVoucher,
   SalesRep,
   SalesmanDocument,
@@ -460,15 +462,234 @@ export function computeSalesmanAreaSnapshot(input: {
   };
 }
 
+export interface FieldRecoverySummaryRow {
+  id: string;
+  receiptRef: string;
+  collectionDate: string;
+  salesmanName: string;
+  custCode?: string;
+  custName: string;
+  invoiceNo?: string;
+  paymentMethod: 'cash' | 'bank_transfer' | 'cheque';
+  referenceNo?: string;
+  amount: number;
+  remarks?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote?: string;
+}
+
 export interface PartyStatementLine {
   id: string;
   date: string;
-  type: 'sale' | 'recovery' | 'debit_note' | 'credit_note' | 'opening';
+  type:
+    | 'sale'
+    | 'recovery'
+    | 'debit_note'
+    | 'credit_note'
+    | 'opening'
+    | 'pending_booking'
+    | 'pending_recovery'
+    | 'pending_return';
   refNo: string;
+  partyName?: string;
+  partyCode?: string;
+  area?: string;
   description: string;
   debit: number;
   credit: number;
   runningBalance: number;
+  isPendingPreview?: boolean;
+  previewAmount?: number;
+  statusLabel?: string;
+}
+
+export interface PendingActivitySummary {
+  bookingCount: number;
+  bookingPendingCount: number;
+  bookingTotalValue: number;
+  recoveryCount: number;
+  recoveryPendingCount: number;
+  recoveryPendingAmount: number;
+  returnCount: number;
+  returnPendingCount: number;
+  returnPendingAmount: number;
+}
+
+export function normalizePartyMatchKey(code?: string, name?: string): string {
+  const c = (code || '').trim().toUpperCase();
+  if (c) return `CODE:${c}`;
+  return `NAME:${(name || '').trim().toUpperCase().replace(/\s+/g, ' ')}`;
+}
+
+export function computePartyPendingActivity(input: {
+  parties: Array<{ custKey: string; custCode: string; custName: string; area: string }>;
+  bookerOrders?: BookerOrder[];
+  fieldRecoveries?: FieldRecoverySummaryRow[];
+  pharmaReturns?: PharmaReturn[];
+}): {
+  byPartyKey: Map<string, PendingActivitySummary>;
+  byArea: Map<string, PendingActivitySummary>;
+  totals: PendingActivitySummary;
+} {
+  const empty = (): PendingActivitySummary => ({
+    bookingCount: 0,
+    bookingPendingCount: 0,
+    bookingTotalValue: 0,
+    recoveryCount: 0,
+    recoveryPendingCount: 0,
+    recoveryPendingAmount: 0,
+    returnCount: 0,
+    returnPendingCount: 0,
+    returnPendingAmount: 0,
+  });
+
+  const byPartyKey = new Map<string, PendingActivitySummary>();
+  const byArea = new Map<string, PendingActivitySummary>();
+  const totals = empty();
+
+  const findParty = (code?: string, name?: string) => {
+    const tc = (code || '').trim().toUpperCase();
+    const tn = (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    return input.parties.find((p) => {
+      if (tc && p.custCode && p.custCode.trim().toUpperCase() === tc) return true;
+      return Boolean(tn && p.custName.trim().toUpperCase().replace(/\s+/g, ' ') === tn);
+    });
+  };
+
+  const ensureParty = (key: string) => {
+    const cur = byPartyKey.get(key) || empty();
+    byPartyKey.set(key, cur);
+    return cur;
+  };
+  const ensureArea = (area: string) => {
+    const k = area || 'UNASSIGNED';
+    const cur = byArea.get(k) || empty();
+    byArea.set(k, cur);
+    return cur;
+  };
+
+  for (const o of input.bookerOrders || []) {
+    if (o.status === 'cancelled') continue;
+    const party = findParty(o.custCode, o.custName);
+    const val = round2(Number(o.totalTpValue) || 0);
+    const isPending = o.status === 'submitted';
+    totals.bookingCount += 1;
+    if (isPending) {
+      totals.bookingPendingCount += 1;
+      totals.bookingTotalValue = round2(totals.bookingTotalValue + val);
+    }
+    if (party) {
+      const p = ensureParty(party.custKey);
+      p.bookingCount += 1;
+      if (isPending) {
+        p.bookingPendingCount += 1;
+        p.bookingTotalValue = round2(p.bookingTotalValue + val);
+      }
+      const a = ensureArea(party.area);
+      a.bookingCount += 1;
+      if (isPending) {
+        a.bookingPendingCount += 1;
+        a.bookingTotalValue = round2(a.bookingTotalValue + val);
+      }
+    }
+  }
+
+  for (const f of input.fieldRecoveries || []) {
+    if (f.status === 'rejected') continue;
+    const party = findParty(f.custCode, f.custName);
+    const val = round2(Number(f.amount) || 0);
+    const isPending = f.status === 'pending';
+    totals.recoveryCount += 1;
+    if (isPending) {
+      totals.recoveryPendingCount += 1;
+      totals.recoveryPendingAmount = round2(totals.recoveryPendingAmount + val);
+    }
+    if (party) {
+      const p = ensureParty(party.custKey);
+      p.recoveryCount += 1;
+      if (isPending) {
+        p.recoveryPendingCount += 1;
+        p.recoveryPendingAmount = round2(p.recoveryPendingAmount + val);
+      }
+      const a = ensureArea(party.area);
+      a.recoveryCount += 1;
+      if (isPending) {
+        a.recoveryPendingCount += 1;
+        a.recoveryPendingAmount = round2(a.recoveryPendingAmount + val);
+      }
+    }
+  }
+
+  for (const r of input.pharmaReturns || []) {
+    if (r.returnType !== 'sales_return' || r.status === 'rejected') continue;
+    const party = findParty(r.partyCode, r.partyName);
+    const val = round2(Number(r.totalAmount) || 0);
+    const isPending = r.status === 'pending';
+    totals.returnCount += 1;
+    if (isPending) {
+      totals.returnPendingCount += 1;
+      totals.returnPendingAmount = round2(totals.returnPendingAmount + val);
+    }
+    if (party) {
+      const p = ensureParty(party.custKey);
+      p.returnCount += 1;
+      if (isPending) {
+        p.returnPendingCount += 1;
+        p.returnPendingAmount = round2(p.returnPendingAmount + val);
+      }
+      const a = ensureArea(party.area);
+      a.returnCount += 1;
+      if (isPending) {
+        a.returnPendingCount += 1;
+        a.returnPendingAmount = round2(a.returnPendingAmount + val);
+      }
+    }
+  }
+
+  return { byPartyKey, byArea, totals };
+}
+
+function finalizeStatementLines(
+  raw: Array<Omit<PartyStatementLine, 'runningBalance'>>,
+  dateFrom?: string,
+  dateTo?: string
+): PartyStatementLine[] {
+  raw.sort((a, b) => a.date.localeCompare(b.date) || a.refNo.localeCompare(b.refNo));
+
+  let running = 0;
+  let openingCarry = 0;
+  const output: PartyStatementLine[] = [];
+  const from = (dateFrom || '').slice(0, 10);
+  const to = (dateTo || '').slice(0, 10);
+
+  for (const line of raw) {
+    if (from && line.date && line.date < from) {
+      if (!line.isPendingPreview) {
+        openingCarry = round2(openingCarry + line.debit - line.credit);
+      }
+      continue;
+    }
+    if (to && line.date && line.date > to) continue;
+    if (from && output.length === 0 && openingCarry !== 0) {
+      running = openingCarry;
+      output.push({
+        id: 'opening_bf',
+        date: from,
+        type: 'opening',
+        refNo: 'B/F',
+        description: `Balance Brought Forward before ${from}`,
+        debit: openingCarry > 0 ? openingCarry : 0,
+        credit: openingCarry < 0 ? Math.abs(openingCarry) : 0,
+        runningBalance: running,
+      });
+    }
+    if (!line.isPendingPreview) {
+      running = round2(running + line.debit - line.credit);
+    }
+    output.push({ ...line, runningBalance: running });
+  }
+
+  return output;
 }
 
 export function buildPartyStatementLines(input: {
@@ -477,6 +698,10 @@ export function buildPartyStatementLines(input: {
   distributionSales: DistributionSale[];
   recoveryVouchers: RecoveryVoucher[];
   partyLedgerNotes: PartyLedgerNote[];
+  bookerOrders?: BookerOrder[];
+  fieldRecoveries?: FieldRecoverySummaryRow[];
+  pharmaReturns?: PharmaReturn[];
+  includePending?: boolean;
   dateFrom?: string;
   dateTo?: string;
 }): PartyStatementLine[] {
@@ -520,6 +745,8 @@ export function buildPartyStatementLines(input: {
       date: inv.date,
       type: 'sale',
       refNo: inv.invoiceNo,
+      partyName: input.custName,
+      partyCode: input.custCode,
       description: `Sales Invoice (${inv.items} line${inv.items === 1 ? '' : 's'}, ${inv.units} units)`,
       debit: inv.amount >= 0 ? inv.amount : 0,
       credit: inv.amount < 0 ? Math.abs(inv.amount) : 0,
@@ -547,6 +774,8 @@ export function buildPartyStatementLines(input: {
         date: d,
         type: 'recovery',
         refNo: v.voucherNo,
+        partyName: input.custName,
+        partyCode: input.custCode,
         description: `Recovery (${v.paymentMethod || 'Cash'})${v.remarks ? ` · ${v.remarks}` : ''}`,
         debit: 0,
         credit: round2(matchedAmt),
@@ -570,42 +799,281 @@ export function buildPartyStatementLines(input: {
       date: d,
       type,
       refNo: n.voucherNo,
+      partyName: input.custName,
+      partyCode: input.custCode,
       description: `${n.noteType.replace(/_/g, ' ').toUpperCase()}${n.linkedInvoiceNo ? ` (Inv ${n.linkedInvoiceNo})` : ''}${n.remarks ? ` · ${n.remarks}` : ''}`,
       debit: n.direction === 'debit' ? amt : 0,
       credit: n.direction === 'credit' ? amt : 0,
     });
   }
 
-  raw.sort((a, b) => a.date.localeCompare(b.date) || a.refNo.localeCompare(b.refNo));
-
-  let running = 0;
-  let openingCarry = 0;
-  const output: PartyStatementLine[] = [];
-  const from = (input.dateFrom || '').slice(0, 10);
-  const to = (input.dateTo || '').slice(0, 10);
-
-  for (const line of raw) {
-    if (from && line.date && line.date < from) {
-      openingCarry = round2(openingCarry + line.debit - line.credit);
-      continue;
-    }
-    if (to && line.date && line.date > to) continue;
-    if (from && output.length === 0 && openingCarry !== 0) {
-      running = openingCarry;
-      output.push({
-        id: 'opening_bf',
-        date: from,
-        type: 'opening',
-        refNo: 'B/F',
-        description: `Balance Brought Forward before ${from}`,
-        debit: openingCarry > 0 ? openingCarry : 0,
-        credit: openingCarry < 0 ? Math.abs(openingCarry) : 0,
-        runningBalance: running,
+  if (input.includePending) {
+    for (const o of input.bookerOrders || []) {
+      if (o.status !== 'submitted') continue;
+      if (!isSameParty(o.custCode, o.custName)) continue;
+      raw.push({
+        id: `pb_${o.id}`,
+        date: (o.orderDate || (typeof o.createdAt === 'string' ? o.createdAt : '')).slice(0, 10),
+        type: 'pending_booking',
+        refNo: o.orderNumber,
+        partyName: o.custName,
+        partyCode: o.custCode,
+        description: `Mobile Booking (${o.totalPacks} packs) · Pending Operator Approval`,
+        debit: 0,
+        credit: 0,
+        isPendingPreview: true,
+        previewAmount: round2(Number(o.totalTpValue) || 0),
+        statusLabel: 'PENDING BOOKING',
       });
     }
-    running = round2(running + line.debit - line.credit);
-    output.push({ ...line, runningBalance: running });
+    for (const f of input.fieldRecoveries || []) {
+      if (f.status !== 'pending') continue;
+      if (!isSameParty(f.custCode, f.custName)) continue;
+      raw.push({
+        id: `pr_${f.id}`,
+        date: (f.collectionDate || '').slice(0, 10),
+        type: 'pending_recovery',
+        refNo: f.receiptRef,
+        partyName: f.custName,
+        partyCode: f.custCode,
+        description: `Cash Recovery (${f.paymentMethod})${f.remarks ? ` · ${f.remarks}` : ''} · Pending Approval`,
+        debit: 0,
+        credit: 0,
+        isPendingPreview: true,
+        previewAmount: round2(Number(f.amount) || 0),
+        statusLabel: 'PENDING RECOVERY',
+      });
+    }
+    for (const r of input.pharmaReturns || []) {
+      if (r.returnType !== 'sales_return' || r.status !== 'pending') continue;
+      if (!isSameParty(r.partyCode, r.partyName)) continue;
+      raw.push({
+        id: `pret_${r.id}`,
+        date: (r.returnDate || '').slice(0, 10),
+        type: 'pending_return',
+        refNo: r.returnNumber,
+        partyName: r.partyName,
+        partyCode: r.partyCode,
+        description: `Sales Return: ${r.prodName} × ${r.qty} · Pending Verification`,
+        debit: 0,
+        credit: 0,
+        isPendingPreview: true,
+        previewAmount: round2(Number(r.totalAmount) || 0),
+        statusLabel: 'PENDING RETURN',
+      });
+    }
   }
 
-  return output;
+  return finalizeStatementLines(raw, input.dateFrom, input.dateTo);
+}
+
+export function buildAreaTotalStatementLines(input: {
+  parties: Array<{ custKey: string; custCode: string; custName: string; area: string }>;
+  distributionSales: DistributionSale[];
+  recoveryVouchers: RecoveryVoucher[];
+  partyLedgerNotes: PartyLedgerNote[];
+  bookerOrders?: BookerOrder[];
+  fieldRecoveries?: FieldRecoverySummaryRow[];
+  pharmaReturns?: PharmaReturn[];
+  includePending?: boolean;
+  areaFilter?: string;
+  searchQuery?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}): PartyStatementLine[] {
+  const allowedParties = input.parties.filter(
+    (p) => !input.areaFilter || input.areaFilter === 'ALL' || p.area === input.areaFilter
+  );
+
+  const matchParty = (code?: string, name?: string) => {
+    const tc = (code || '').trim().toUpperCase();
+    const tn = (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    return allowedParties.find((p) => {
+      if (tc && p.custCode && p.custCode.trim().toUpperCase() === tc) return true;
+      return Boolean(tn && p.custName.trim().toUpperCase().replace(/\s+/g, ' ') === tn);
+    });
+  };
+
+  const raw: Array<Omit<PartyStatementLine, 'runningBalance'>> = [];
+
+  const saleByInvoice = new Map<
+    string,
+    { date: string; invoiceNo: string; partyName: string; partyCode: string; area: string; amount: number; items: number; units: number }
+  >();
+  for (const s of input.distributionSales) {
+    const party = matchParty(s.custCode, s.custName);
+    if (!party) continue;
+    const inv = (s.invoiceNo || s.id).trim();
+    const groupKey = `${party.custKey}__${inv}`;
+    const d = (s.isoDate || s.date || '').slice(0, 10);
+    const existing = saleByInvoice.get(groupKey) || {
+      date: d,
+      invoiceNo: inv,
+      partyName: party.custName,
+      partyCode: party.custCode,
+      area: party.area,
+      amount: 0,
+      items: 0,
+      units: 0,
+    };
+    existing.amount = round2(existing.amount + (Number(s.netValue) || 0));
+    existing.items += 1;
+    existing.units += Number(s.unit) || 0;
+    if (d && (!existing.date || d < existing.date)) existing.date = d;
+    saleByInvoice.set(groupKey, existing);
+  }
+  for (const [k, inv] of saleByInvoice.entries()) {
+    raw.push({
+      id: `tsale_${k}`,
+      date: inv.date,
+      type: 'sale',
+      refNo: inv.invoiceNo,
+      partyName: inv.partyName,
+      partyCode: inv.partyCode,
+      area: inv.area,
+      description: `Sales Invoice (${inv.items} line${inv.items === 1 ? '' : 's'}, ${inv.units} units)`,
+      debit: inv.amount >= 0 ? inv.amount : 0,
+      credit: inv.amount < 0 ? Math.abs(inv.amount) : 0,
+    });
+  }
+
+  for (const v of input.recoveryVouchers) {
+    if (v.status !== 'posted') continue;
+    const d = (v.voucherDate || '').slice(0, 10);
+    const entries =
+      Array.isArray(v.partyBreakdowns) && v.partyBreakdowns.length > 0
+        ? v.partyBreakdowns.map((pb) => ({
+            code: pb.custCode,
+            name: pb.custName,
+            amt: Number(pb.amount) || 0,
+          }))
+        : (v.allocations || []).map((al) => ({
+            code: al.custCode,
+            name: al.custName,
+            amt: (Number(al.allocatedAmount) || 0) + (Number(al.advanceAmount) || 0),
+          }));
+
+    const byPartyAmt = new Map<string, { party: { custCode: string; custName: string; area: string }; amt: number }>();
+    for (const e of entries) {
+      const party = matchParty(e.code, e.name);
+      if (!party || e.amt <= 0) continue;
+      const cur = byPartyAmt.get(party.custKey) || { party, amt: 0 };
+      cur.amt = round2(cur.amt + e.amt);
+      byPartyAmt.set(party.custKey, cur);
+    }
+    for (const [pk, entry] of byPartyAmt.entries()) {
+      raw.push({
+        id: `trec_${v.id}_${pk}`,
+        date: d,
+        type: 'recovery',
+        refNo: v.voucherNo,
+        partyName: entry.party.custName,
+        partyCode: entry.party.custCode,
+        area: entry.party.area,
+        description: `Recovery (${v.paymentMethod || 'Cash'})${v.remarks ? ` · ${v.remarks}` : ''}`,
+        debit: 0,
+        credit: entry.amt,
+      });
+    }
+  }
+
+  for (const n of input.partyLedgerNotes) {
+    if (n.status !== 'posted') continue;
+    const party = matchParty(n.custCode, n.custName);
+    if (!party) continue;
+    const d = (n.noteDate || '').slice(0, 10);
+    const amt = round2(Number(n.amount) || 0);
+    const type =
+      n.noteType === 'opening_balance'
+        ? 'opening'
+        : n.direction === 'debit'
+          ? 'debit_note'
+          : 'credit_note';
+    raw.push({
+      id: `tnote_${n.id}`,
+      date: d,
+      type,
+      refNo: n.voucherNo,
+      partyName: party.custName,
+      partyCode: party.custCode,
+      area: party.area,
+      description: `${n.noteType.replace(/_/g, ' ').toUpperCase()}${n.linkedInvoiceNo ? ` (Inv ${n.linkedInvoiceNo})` : ''}${n.remarks ? ` · ${n.remarks}` : ''}`,
+      debit: n.direction === 'debit' ? amt : 0,
+      credit: n.direction === 'credit' ? amt : 0,
+    });
+  }
+
+  if (input.includePending) {
+    for (const o of input.bookerOrders || []) {
+      if (o.status !== 'submitted') continue;
+      const party = matchParty(o.custCode, o.custName);
+      if (!party) continue;
+      raw.push({
+        id: `tpb_${o.id}`,
+        date: (o.orderDate || (typeof o.createdAt === 'string' ? o.createdAt : '')).slice(0, 10),
+        type: 'pending_booking',
+        refNo: o.orderNumber,
+        partyName: party.custName,
+        partyCode: party.custCode,
+        area: party.area,
+        description: `Mobile Booking (${o.totalPacks} packs) · Pending Operator Approval`,
+        debit: 0,
+        credit: 0,
+        isPendingPreview: true,
+        previewAmount: round2(Number(o.totalTpValue) || 0),
+        statusLabel: 'PENDING BOOKING',
+      });
+    }
+    for (const f of input.fieldRecoveries || []) {
+      if (f.status !== 'pending') continue;
+      const party = matchParty(f.custCode, f.custName);
+      if (!party) continue;
+      raw.push({
+        id: `tpr_${f.id}`,
+        date: (f.collectionDate || '').slice(0, 10),
+        type: 'pending_recovery',
+        refNo: f.receiptRef,
+        partyName: party.custName,
+        partyCode: party.custCode,
+        area: party.area,
+        description: `Cash Recovery (${f.paymentMethod})${f.remarks ? ` · ${f.remarks}` : ''} · Pending Approval`,
+        debit: 0,
+        credit: 0,
+        isPendingPreview: true,
+        previewAmount: round2(Number(f.amount) || 0),
+        statusLabel: 'PENDING RECOVERY',
+      });
+    }
+    for (const r of input.pharmaReturns || []) {
+      if (r.returnType !== 'sales_return' || r.status !== 'pending') continue;
+      const party = matchParty(r.partyCode, r.partyName);
+      if (!party) continue;
+      raw.push({
+        id: `tpret_${r.id}`,
+        date: (r.returnDate || '').slice(0, 10),
+        type: 'pending_return',
+        refNo: r.returnNumber,
+        partyName: party.custName,
+        partyCode: party.custCode,
+        area: party.area,
+        description: `Sales Return: ${r.prodName} × ${r.qty} · Pending Verification`,
+        debit: 0,
+        credit: 0,
+        isPendingPreview: true,
+        previewAmount: round2(Number(r.totalAmount) || 0),
+        statusLabel: 'PENDING RETURN',
+      });
+    }
+  }
+
+  const q = (input.searchQuery || '').trim().toLowerCase();
+  const filteredRaw = q
+    ? raw.filter((line) =>
+        `${line.refNo} ${line.partyName || ''} ${line.partyCode || ''} ${line.area || ''} ${line.description}`
+          .toLowerCase()
+          .includes(q)
+      )
+    : raw;
+
+  return finalizeStatementLines(filteredRaw, input.dateFrom, input.dateTo);
 }
