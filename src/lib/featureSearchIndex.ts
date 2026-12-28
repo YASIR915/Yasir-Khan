@@ -122,6 +122,19 @@ const MODULE_RICH_META: Record<
       'performance',
     ],
   },
+  field_recovery: {
+    subtitle: 'Salesman mobile cash recovery submit & Computer Operator approval queue (no invoicing)',
+    keywords: [
+      'field recovery',
+      'cash recovery',
+      'salesman recovery',
+      'mobile recovery',
+      'operator approval',
+      'computer operator',
+      'pending recovery',
+      'approve orders',
+    ],
+  },
   party_ledger: {
     subtitle: 'Complete party account history, debit/credit notes, returns & under-salesman view',
     keywords: [
@@ -299,6 +312,10 @@ const MODULE_RICH_META: Record<
     subtitle: 'Doctor & Pharmacy percentage investment tracking and payouts',
     keywords: ['investments', 'doctor investment', 'pharmacy investment', 'percentage', 'commission', 'v1'],
   },
+  investor_portal: {
+    subtitle: 'Investor profiles, profit history (kis ko kitna mila), receipts, withdrawals, intimations & 3 partner heads (Tahir Gul, Gul Rehman, Yasir Office)',
+    keywords: ['investor', 'investor profile', 'profit history', 'kis ko kitna profit', 'receipt', 'withdrawal', 'intimation', 'tahir gul', 'gul rehman', 'yasir office', 'partner head', 'v2'],
+  },
   cashbook: {
     subtitle: 'Daily Cash Book In/Out ledger, cash/bank entries & PDF statement',
     keywords: ['cash book', 'cashbook', 'roznamcha', 'cash in', 'cash out', 'bank book', 'a2'],
@@ -415,6 +432,10 @@ const MODULE_RICH_META: Record<
   hr_payroll_suite: {
     subtitle: 'Staff Advance Salary/Loans, Leave/Overtime/Holidays & Tiered Commission Engine',
     keywords: ['advance salary', 'loan', 'installment', 'leave', 'overtime', 'holiday', 'incentive', 'commission', 'slab', 'h1'],
+  },
+  employee_joining: {
+    subtitle: 'Employee Joining Form with 2 Guarantor (Zamanatdar) sign & stamp A4 print/PDF and signed copy photo upload',
+    keywords: ['joining form', 'employee joining', 'guarantor', 'zamanatdar', 'garrter', '2 guarantor', 'sign stamp', 'upload photo', 'hr', 'h2'],
   },
   fleet_compliance: {
     subtitle: 'Vehicle fuel & mileage expenses, Distributor Certificates & Narcotics/Controlled Drug Register',

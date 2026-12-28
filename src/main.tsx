@@ -45,30 +45,46 @@ const isNativeCapacitorApp =
     (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
   );
 
-// Register PWA Service Worker with safe prompt-based update control (never interrupts data entry)
+// In dev preview, clear any previously registered dev-dist SW so new features appear immediately.
+// In production, register PWA Service Worker with safe prompt-based update control.
 // Skipped inside native Capacitor APK WebViews where assets are already bundled locally.
 if ('serviceWorker' in navigator && !isNativeCapacitorApp) {
-  const updateSW = registerSW({
-    immediate: true,
-    onNeedRefresh() {
-      updateManager.notifySwNeedRefresh(updateSW);
-    },
-    onOfflineReady() {
-      updateManager.notifySwOfflineReady();
-    },
-    onRegisteredSW(_swUrl, registration) {
-      if (!registration) return;
-      updateManager.setSwRegistration(registration);
-      window.setInterval(() => {
-        registration.update().catch(() => {});
-      }, 60 * 1000);
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-          registration.update().catch(() => {});
-        }
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((r) => {
+        void r.unregister();
       });
-    },
-  });
+    }).catch(() => {});
+    if ('caches' in window) {
+      caches.keys().then((keys) => {
+        keys.filter((k) => k.startsWith('workbox-')).forEach((k) => {
+          void caches.delete(k);
+        });
+      }).catch(() => {});
+    }
+  } else {
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        updateManager.notifySwNeedRefresh(updateSW);
+      },
+      onOfflineReady() {
+        updateManager.notifySwOfflineReady();
+      },
+      onRegisteredSW(_swUrl, registration) {
+        if (!registration) return;
+        updateManager.setSwRegistration(registration);
+        window.setInterval(() => {
+          registration.update().catch(() => {});
+        }, 60 * 1000);
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) {
+            registration.update().catch(() => {});
+          }
+        });
+      },
+    });
+  }
 }
 
 // Start non-destructive background version checks

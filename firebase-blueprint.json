@@ -1,5 +1,65 @@
 {
   "entities": {
+    "InvestorProfile": {
+      "title": "InvestorProfile",
+      "description": "Investor profile record assigned under one of the 3 partner heads (Tahir Gul, Gul Rehman, Yasir Office).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "investorCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "cnic": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 240 },
+        "partnerHead": { "type": "string", "enum": ["tahir_gul", "gul_rehman", "yasir_office"] },
+        "profitRatePct": { "type": "number" },
+        "profitFrequency": { "type": "string", "enum": ["monthly", "quarterly", "on_settlement", "custom"] },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "bankAccountNo": { "type": "string", "maxLength": 80 },
+        "bankAccountTitle": { "type": "string", "maxLength": 120 },
+        "openingBalance": { "type": "number" },
+        "joiningDate": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "id", "investorCode", "fullName", "partnerHead", "profitRatePct", "profitFrequency", "openingBalance", "status"]
+    },
+    "InvestorLedgerEntry": {
+      "title": "InvestorLedgerEntry",
+      "description": "Investor receipt, profit payout/reinvestment, withdrawal, or withdrawal intimation recorded under a partner head.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["atlas-hq"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voucherNo": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "investorId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "investorName": { "type": "string", "maxLength": 120 },
+        "investorCode": { "type": "string", "maxLength": 40 },
+        "entryType": { "type": "string", "enum": ["receipt", "profit", "withdrawal", "intimation"] },
+        "partnerHead": { "type": "string", "enum": ["tahir_gul", "gul_rehman", "yasir_office"] },
+        "date": { "type": "string", "maxLength": 10 },
+        "amount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["cash", "bank_transfer", "cheque", "online"] },
+        "bankOrRef": { "type": "string", "maxLength": 120 },
+        "profitMonth": { "type": "string", "maxLength": 10 },
+        "profitRatePct": { "type": "number" },
+        "payoutType": { "type": "string", "enum": ["paid_out", "reinvested"] },
+        "expectedDate": { "type": "string", "maxLength": 10 },
+        "intimationStatus": { "type": "string", "enum": ["pending", "approved", "paid", "cancelled"] },
+        "linkedWithdrawalId": { "type": "string", "maxLength": 80 },
+        "linkedIntimationId": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "id", "voucherNo", "investorId", "entryType", "partnerHead", "amount", "paymentMode", "payoutType", "intimationStatus"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Workspace staff profile and RBAC role assignment without direct PII fields.",
@@ -1319,6 +1379,14 @@
     "/warehouseReceipts/{receiptId}": {
       "schema": { "$ref": "#/entities/WarehouseStockReceipt" },
       "description": "Physical inbound goods receipts checked by Warehouse team and forwarded to IT for GRN pre-fill."
+    },
+    "/investorProfiles/{investorId}": {
+      "schema": { "$ref": "#/entities/InvestorProfile" },
+      "description": "Investor profile master records assigned under Tahir Gul, Gul Rehman, or Yasir Office."
+    },
+    "/investorEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/InvestorLedgerEntry" },
+      "description": "Investor receipts, profit distributions, withdrawals, and advance withdrawal intimations."
     }
   }
 }

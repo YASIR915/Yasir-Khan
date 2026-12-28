@@ -175,6 +175,7 @@ export function Sidebar({
         { id: 'profit', label: 'Profit & Loss (Bonus Net)', icon: Calculator, subGroup: 'Accounting & Profit' },
         { id: 'tax_register', label: 'Tax Register (WHT)', icon: Landmark, subGroup: 'Accounting & Profit' },
         { id: 'investments', label: 'Investments & Doctors', icon: Stethoscope, subGroup: 'Accounting & Profit' },
+        { id: 'investor_portal', label: 'Investor Profiles & Profit', icon: Users, subGroup: 'Accounting & Profit' },
       ],
     },
     {
@@ -213,9 +214,11 @@ export function Sidebar({
         { id: 'mr_targets', label: 'MR & Rep Targets', icon: UserCheck },
         { id: 'booker', label: 'My Targets & CP Hazri', icon: Smartphone },
         { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3 },
+        { id: 'field_recovery', label: 'Field Recovery & Approvals', icon: Receipt },
         { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin },
         { id: 'salary_slips', label: 'MR Salary Slip', icon: FileCheck2 },
         { id: 'hr_payroll_suite', label: 'HR, Loans & Commissions', icon: Award },
+        { id: 'employee_joining', label: 'Employee Joining Form', icon: FileCheck2 },
       ],
     },
     {

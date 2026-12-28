@@ -51,6 +51,7 @@ import { TargetsView } from './components/modules/TargetsView';
 import { MRTargetsView } from './components/modules/MRTargetsView';
 import { MRSalesView } from './components/modules/MRSalesView';
 import { InvestmentsView } from './components/modules/InvestmentsView';
+import { InvestorPortalView } from './components/modules/InvestorPortalView';
 import { CashBookView } from './components/modules/CashBookView';
 import { PaymentOutView } from './components/modules/PaymentOutView';
 import { BanksView } from './components/modules/BanksView';
@@ -76,6 +77,7 @@ import { CCVModuleView } from './components/modules/CCVModuleView';
 import { WarehouseQueueView } from './components/modules/WarehouseQueueView';
 import { SalesmanView } from './components/modules/SalesmanView';
 import { SalesmanBookerHubView } from './components/modules/SalesmanBookerHubView';
+import { FieldRecoveryApprovalsView } from './components/modules/FieldRecoveryApprovalsView';
 import { CustomerClaimsView } from './components/modules/CustomerClaimsView';
 import { ClaimSettlementsView } from './components/modules/ClaimSettlementsView';
 import { SalesOffersView } from './components/modules/SalesOffersView';
@@ -109,6 +111,7 @@ import {
 import { PdcRegisterView } from './components/modules/PdcRegisterView';
 import { DeepAccountingView } from './components/modules/DeepAccountingView';
 import { HrPayrollSuiteView } from './components/modules/HrPayrollSuiteView';
+import { EmployeeJoiningFormView } from './components/modules/EmployeeJoiningFormView';
 import { FleetComplianceView } from './components/modules/FleetComplianceView';
 import { FollowUpClaimsSlaView } from './components/modules/FollowUpClaimsSlaView';
 import { SmartAnalyticsView } from './components/modules/SmartAnalyticsView';
@@ -256,6 +259,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   mr_targets: 'MR & Rep Targets · Daily 5:00 PM Report',
   mr_sales: 'Area, Party & Custom Date Sales',
   investments: 'Doctor & Pharmacy Investments (%)',
+  investor_portal: 'Investor Profiles, Profit History & Partner Heads',
   cashbook: 'Cash Book Ledger',
   payment_out: 'Payment Out (Cash & Bank Only)',
   banks: 'Banks & Ledgers',
@@ -266,6 +270,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   short_expiry: 'Expired & Short-Expiry Stock Reminders',
   warehouse_receipts: 'Warehouse Stock Receipts, Expiry Intimation & Physical Stock',
   salesman_booker: 'Salesman + Booker Hub (Roster, Sales & Returns)',
+  field_recovery: 'Field Recovery & Operator Approvals',
   license_alerts: 'Drug License & Form-9 Expiry Alerts',
   reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
   returns_hub: 'Return Pickup & Warehouse Verification (SRN / PRN)',
@@ -306,6 +311,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   pdc_register: 'PDC (Post-Dated Cheques) Register',
   deep_accounting: 'Deep Accounting, Assets, Partners & Budgets',
   hr_payroll_suite: 'HR, Loans, Leave/OT & Commission Engine',
+  employee_joining: 'Employee Joining Form (2 Guarantors · Sign & Stamp Upload)',
   fleet_compliance: 'Fleet Fuel, Certificates & Narcotics Register',
   followup_claims_sla: 'Payment Follow-Ups & Company Claim SLA',
   smart_analytics: 'Smart Analytics & Custom Report Builder',
@@ -2052,6 +2058,13 @@ function ErpWorkspace() {
                   Backup &amp; Apply Update
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => updateManager.dismissUpdateBanner()}
+                className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 rounded-md"
+              >
+                Later
+              </button>
             </div>
           </div>
         )}
@@ -2322,6 +2335,16 @@ function ErpWorkspace() {
               investments={investments}
               itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
               onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'investor_portal' && canAccessModule(effectiveRole, 'investor_portal', customModules) && (
+            <InvestorPortalView
+              role={effectiveRole}
+              actorName={actor.displayName}
+              companyName={companyDisplayName}
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
             />
           )}
 
@@ -2768,6 +2791,18 @@ function ErpWorkspace() {
             />
           )}
 
+          {activeModule === 'employee_joining' && canAccessModule(effectiveRole, 'employee_joining', customModules) && (
+            <EmployeeJoiningFormView
+              role={effectiveRole}
+              actorName={actor.displayName}
+              companyName={companyDisplayName}
+              extensions={extensionsState}
+              onUpdateExtensions={handleUpdateExtensions}
+              salesmen={salesmen}
+              salesReps={salesReps}
+            />
+          )}
+
           {activeModule === 'fleet_compliance' && canAccessModule(effectiveRole, 'fleet_compliance', customModules) && (
             <FleetComplianceView
               extensions={extensionsState}
@@ -2802,6 +2837,21 @@ function ErpWorkspace() {
               companyName={companyDisplayName}
             />
           )}
+
+          {activeModule === 'field_recovery' &&
+            canAccessModule(effectiveRole, 'field_recovery', customModules) && (
+              <FieldRecoveryApprovalsView
+                role={effectiveRole}
+                actor={actor}
+                currency={settings.currency}
+                customers={customers}
+                distributionSales={distributionSales}
+                bookerOrders={bookerOrders}
+                pharmaReturns={pharmaReturns}
+                onNavigateModule={(mod) => setActiveModule(mod)}
+                onReloadWorkspace={loadWorkspaceData}
+              />
+            )}
 
           {activeModule === 'salesman_booker' &&
             canAccessModule(effectiveRole, 'salesman_booker', customModules) && (
@@ -2969,7 +3019,7 @@ function ErpWorkspace() {
               staffRepId={staffSession?.repId}
               settings={settings}
               customers={customers}
-              products={effectiveRole === 'employee' ? [] : products}
+              products={effectiveRole === 'employee' ? products.map((p) => ({ ...p, costPrice: 0 })) : products}
               distributionSales={distributionSales}
               itemRates={effectiveRole === 'employee' ? [] : itemRates}
               salesReps={salesReps}
@@ -2977,6 +3027,9 @@ function ErpWorkspace() {
               bookerOrders={bookerOrders}
               attendanceLogs={attendanceLogs}
               repLocations={repLocations}
+              invoices={effectiveRole === 'employee' ? [] : invoices}
+              ccvs={effectiveRole === 'employee' ? [] : ccvs}
+              ccvInvoiceLocks={effectiveRole === 'employee' ? [] : ccvInvoiceLocks}
               onReload={loadWorkspaceData}
               onOpenMrSales={() => setActiveModule('mr_sales')}
             />

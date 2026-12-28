@@ -165,15 +165,15 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && isOptStr(data, 'phone', 40)
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.paymentTerms is string && data.paymentTerms.size() >= 1 && data.paymentTerms.size() <= 40
         && data.balance is number && data.balance >= 0
         && data.status in ['active', 'inactive']
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
+        && isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -306,16 +306,16 @@ service cloud.firestore {
         && isValidId(data.productId)
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
-        && (!('batchExp' in data) || (data.batchExp is string && data.batchExp.size() <= 60))
+        && isOptStr(data, 'batchExp', 60)
         && data.quantity is number && data.quantity > 0
-        && (!('bonus' in data) || (data.bonus is number && data.bonus >= 0))
-        && (!('cartons' in data) || (data.cartons is number && data.cartons >= 0))
-        && (!('packets' in data) || (data.packets is number && data.packets >= 0))
-        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
+        && isOptNonNeg(data, 'bonus')
+        && isOptNonNeg(data, 'cartons')
+        && isOptNonNeg(data, 'packets')
+        && isOptNonNeg(data, 'mrp')
         && data.unitPrice is number && data.unitPrice >= 0
-        && (!('grossAmount' in data) || (data.grossAmount is number && data.grossAmount >= 0))
-        && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0))
-        && (!('whtAmount' in data) || (data.whtAmount is number && data.whtAmount >= 0))
+        && isOptNonNeg(data, 'grossAmount')
+        && isOptNonNeg(data, 'discountAmount')
+        && isOptNonNeg(data, 'whtAmount')
         && data.lineTotal is number && data.lineTotal >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -394,7 +394,7 @@ service cloud.firestore {
         && data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 120
         && data.expenseDate is string && data.expenseDate.size() >= 4 && data.expenseDate.size() <= 20
         && data.status in ['pending', 'approved', 'rejected', 'reimbursed']
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && isOptStr(data, 'notes', 500)
         && isValidId(data.submittedBy)
         && data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 100
         && (!('approvedBy' in data) || isValidId(data.approvedBy))
@@ -459,17 +459,17 @@ service cloud.firestore {
       return data.keys().hasAll(['orgId', 'custCode', 'custName', 'custAdd1', 'custAdd2', 'custType', 'prodCode', 'prodName', 'price', 'invoiceNo', 'date', 'isoDate', 'monthKey', 'batch', 'tradePrice', 'unit', 'bonus', 'discount', 'netValue', 'bookerCode', 'bookerName', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['orgId', 'company', 'custCode', 'custName', 'custAdd1', 'custAdd2', 'custPhone', 'custLicense', 'custType', 'prodCode', 'prodName', 'prodDesc', 'price', 'invoiceNo', 'date', 'isoDate', 'monthKey', 'batch', 'tradePrice', 'unit', 'bonus', 'discount', 'netValue', 'flag', 'bookerCode', 'bookerName', 'importBatchId', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
-        && (!('company' in data) || (data.company is string && data.company.size() <= 60))
+        && isOptStr(data, 'company', 60)
         && data.custCode is string && data.custCode.size() >= 1 && data.custCode.size() <= 40
         && data.custName is string && data.custName.size() >= 1 && data.custName.size() <= 140
         && data.custAdd1 is string && data.custAdd1.size() <= 120
         && data.custAdd2 is string && data.custAdd2.size() <= 120
-        && (!('custPhone' in data) || (data.custPhone is string && data.custPhone.size() <= 40))
-        && (!('custLicense' in data) || (data.custLicense is string && data.custLicense.size() <= 80))
+        && isOptStr(data, 'custPhone', 40)
+        && isOptStr(data, 'custLicense', 80)
         && data.custType is string && data.custType.size() <= 40
         && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
         && data.prodName is string && data.prodName.size() >= 1 && data.prodName.size() <= 140
-        && (!('prodDesc' in data) || (data.prodDesc is string && data.prodDesc.size() <= 200))
+        && isOptStr(data, 'prodDesc', 200)
         && data.price is number
         && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 40
         && data.date is string && data.date.size() <= 20
@@ -481,10 +481,10 @@ service cloud.firestore {
         && data.bonus is number
         && data.discount is number
         && data.netValue is number
-        && (!('flag' in data) || (data.flag is string && data.flag.size() <= 20))
+        && isOptStr(data, 'flag', 20)
         && data.bookerCode is string && data.bookerCode.size() <= 40
         && data.bookerName is string && data.bookerName.size() <= 100
-        && (!('importBatchId' in data) || (data.importBatchId is string && data.importBatchId.size() <= 80))
+        && isOptStr(data, 'importBatchId', 80)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -494,18 +494,18 @@ service cloud.firestore {
       return data.keys().hasAll(['orgId', 'prodCode', 'batchCode', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['orgId', 'company', 'prodCode', 'prodName', 'batchCode', 'expiryDate', 'mrp', 'tp', 'batchPrice', 'closingUnits', 'closingBonus', 'date', 'supplier', 'createdBy', 'createdAt', 'updatedAt'])
         && isOrgData(data)
-        && (!('company' in data) || (data.company is string && data.company.size() <= 60))
+        && isOptStr(data, 'company', 60)
         && data.prodCode is string && data.prodCode.size() >= 1 && data.prodCode.size() <= 40
-        && (!('prodName' in data) || (data.prodName is string && data.prodName.size() <= 140))
+        && isOptStr(data, 'prodName', 140)
         && data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 40
-        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
-        && (!('mrp' in data) || (data.mrp is number && data.mrp >= 0))
-        && (!('tp' in data) || (data.tp is number && data.tp >= 0))
+        && isOptStr(data, 'expiryDate', 20)
+        && isOptNonNeg(data, 'mrp')
+        && isOptNonNeg(data, 'tp')
         && data.batchPrice is number
         && data.closingUnits is number
         && data.closingBonus is number
         && data.date is string && data.date.size() <= 20
-        && (!('supplier' in data) || (data.supplier is string && data.supplier.size() <= 120))
+        && isOptStr(data, 'supplier', 120)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -539,7 +539,7 @@ service cloud.firestore {
         && data.investedAmount is number && data.investedAmount >= 0
         && data.targetAmount is number && data.targetAmount >= 0
         && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 40
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && isOptStr(data, 'notes', 240)
         && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
@@ -552,7 +552,7 @@ service cloud.firestore {
         && data.referenceName is string && data.referenceName.size() >= 1 && data.referenceName.size() <= 140
         && isStringList(data.companies, 20)
         && data.investedAmount is number && data.investedAmount >= 0
-        && (!('commissionPct' in data) || (data.commissionPct is number && data.commissionPct >= 0 && data.commissionPct <= 100))
+        && isOptPct(data, 'commissionPct')
         && data.targetAmount is number && data.targetAmount >= 0
         && data.investmentDate is string && data.investmentDate.size() >= 4 && data.investmentDate.size() <= 20
         && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 40
@@ -562,7 +562,7 @@ service cloud.firestore {
         && isStringList(data.selectedProdCodes, 150)
         && data.deductedFromCashBook is bool
         && (!('cashBookEntryId' in data) || isValidId(data.cashBookEntryId))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isOptStr(data, 'notes', 300)
         && data.status in ['active', 'completed', 'closed']
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -576,11 +576,11 @@ service cloud.firestore {
         && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100
         && data.accountTitle is string && data.accountTitle.size() >= 1 && data.accountTitle.size() <= 120
         && data.accountNumber is string && data.accountNumber.size() >= 1 && data.accountNumber.size() <= 60
-        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 100))
-        && (!('iban' in data) || (data.iban is string && data.iban.size() <= 50))
+        && isOptStr(data, 'branchName', 100)
+        && isOptStr(data, 'iban', 50)
         && data.openingBalance is number
         && data.status in ['active', 'inactive']
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isOptStr(data, 'notes', 300)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -594,27 +594,27 @@ service cloud.firestore {
         && data.claimDate is string && data.claimDate.size() >= 4 && data.claimDate.size() <= 20
         && data.expectedSettleDate is string && data.expectedSettleDate.size() >= 4 && data.expectedSettleDate.size() <= 20
         && data.waitingDays is number && data.waitingDays >= 0 && data.waitingDays <= 365
-        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
-        && (!('customerCode' in data) || (data.customerCode is string && data.customerCode.size() <= 40))
+        && isOptStr(data, 'customerId', 128)
+        && isOptStr(data, 'customerCode', 40)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
         && data.claimType in ['discount_claim', 'special_rate_diff', 'scheme_promo', 'expiry_return', 'bonus_claim', 'other']
-        && (!('linkedInvoiceNo' in data) || (data.linkedInvoiceNo is string && data.linkedInvoiceNo.size() <= 60))
-        && (!('partyRefNo' in data) || (data.partyRefNo is string && data.partyRefNo.size() <= 60))
-        && (!('salesmanName' in data) || (data.salesmanName is string && data.salesmanName.size() <= 120))
-        && (!('itemCode' in data) || (data.itemCode is string && data.itemCode.size() <= 40))
-        && (!('itemName' in data) || (data.itemName is string && data.itemName.size() <= 140))
-        && (!('qty' in data) || (data.qty is number && data.qty >= 0))
-        && (!('rate' in data) || (data.rate is number && data.rate >= 0))
-        && (!('discountPct' in data) || (data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100))
+        && isOptStr(data, 'linkedInvoiceNo', 60)
+        && isOptStr(data, 'partyRefNo', 60)
+        && isOptStr(data, 'salesmanName', 120)
+        && isOptStr(data, 'itemCode', 40)
+        && isOptStr(data, 'itemName', 140)
+        && isOptNonNeg(data, 'qty')
+        && isOptNonNeg(data, 'rate')
+        && isOptPct(data, 'discountPct')
         && data.claimAmount is number && data.claimAmount > 0
         && data.settledAmount is number && data.settledAmount >= 0
         && data.remainingAmount is number && data.remainingAmount >= 0
         && data.status in ['pending', 'sent_to_company', 'partial', 'settled', 'rejected']
-        && (!('companyRefNo' in data) || (data.companyRefNo is string && data.companyRefNo.size() <= 60))
-        && (!('sentToCompanyDate' in data) || (data.sentToCompanyDate is string && data.sentToCompanyDate.size() <= 20))
-        && (!('lastSettledDate' in data) || (data.lastSettledDate is string && data.lastSettledDate.size() <= 20))
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 400))
+        && isOptStr(data, 'companyRefNo', 60)
+        && isOptStr(data, 'sentToCompanyDate', 20)
+        && isOptStr(data, 'lastSettledDate', 20)
+        && isOptStr(data, 'remarks', 400)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -629,24 +629,24 @@ service cloud.firestore {
         && data.claimNumber is string && data.claimNumber.size() >= 7 && data.claimNumber.size() <= 32
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 60
-        && (!('vendorId' in data) || (data.vendorId is string && data.vendorId.size() <= 128))
-        && (!('vendorName' in data) || (data.vendorName is string && data.vendorName.size() <= 140))
+        && isOptStr(data, 'vendorId', 128)
+        && isOptStr(data, 'vendorName', 140)
         && data.settlementDate is string && data.settlementDate.size() >= 4 && data.settlementDate.size() <= 20
         && data.settlementType in ['cash_refund', 'bank_refund', 'credit_note', 'replacement_stock']
         && data.amount is number && data.amount > 0
-        && (!('refNo' in data) || (data.refNo is string && data.refNo.size() <= 80))
-        && (!('bankId' in data) || (data.bankId is string && data.bankId.size() <= 128))
-        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 140))
-        && (!('cashBookEntryId' in data) || (data.cashBookEntryId is string && data.cashBookEntryId.size() <= 128))
-        && (!('productId' in data) || (data.productId is string && data.productId.size() <= 128))
-        && (!('productCode' in data) || (data.productCode is string && data.productCode.size() <= 40))
-        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 140))
-        && (!('batchCode' in data) || (data.batchCode is string && data.batchCode.size() <= 40))
-        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
-        && (!('stockQty' in data) || (data.stockQty is number && data.stockQty >= 0))
-        && (!('stockUnitRate' in data) || (data.stockUnitRate is number && data.stockUnitRate >= 0))
-        && (!('stockBatchId' in data) || (data.stockBatchId is string && data.stockBatchId.size() <= 128))
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 400))
+        && isOptStr(data, 'refNo', 80)
+        && isOptStr(data, 'bankId', 128)
+        && isOptStr(data, 'bankName', 140)
+        && isOptStr(data, 'cashBookEntryId', 128)
+        && isOptStr(data, 'productId', 128)
+        && isOptStr(data, 'productCode', 40)
+        && isOptStr(data, 'productName', 140)
+        && isOptStr(data, 'batchCode', 40)
+        && isOptStr(data, 'expiryDate', 20)
+        && isOptNonNeg(data, 'stockQty')
+        && isOptNonNeg(data, 'stockUnitRate')
+        && isOptStr(data, 'stockBatchId', 128)
+        && isOptStr(data, 'remarks', 400)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -717,22 +717,22 @@ service cloud.firestore {
         && data.type in ['in', 'out']
         && data.category in ['Opening Balance', 'Customer Receipt', 'Doctor Investment', 'Supplier Payment', 'Operating Expense', 'Staff Advance', 'Other']
         && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 140
-        && (!('company' in data) || (data.company is string && data.company.size() <= 60))
+        && isOptStr(data, 'company', 60)
         && data.amount is number && data.amount > 0
         && (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'bank'])
         && (!('bankId' in data) || isValidId(data.bankId))
-        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 140))
-        && (!('chequeOrRefNo' in data) || (data.chequeOrRefNo is string && data.chequeOrRefNo.size() <= 80))
+        && isOptStr(data, 'bankName', 140)
+        && isOptStr(data, 'chequeOrRefNo', 80)
         && (!('linkedInvestmentId' in data) || isValidId(data.linkedInvestmentId))
         && (!('linkedInvoiceId' in data) || isValidId(data.linkedInvoiceId))
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('originalPartyId' in data) || (data.originalPartyId is string && data.originalPartyId.size() <= 128))
-        && (!('originalPartyCode' in data) || (data.originalPartyCode is string && data.originalPartyCode.size() <= 40))
-        && (!('originalPartyName' in data) || (data.originalPartyName is string && data.originalPartyName.size() <= 140))
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isOptStr(data, 'originalPartyId', 128)
+        && isOptStr(data, 'originalPartyCode', 40)
+        && isOptStr(data, 'originalPartyName', 140)
+        && isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
+        && isOptStr(data, 'notes', 300)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -757,21 +757,21 @@ service cloud.firestore {
         && data.repCode is string && data.repCode.size() >= 1 && data.repCode.size() <= 40
         && data.repName is string && data.repName.size() >= 1 && data.repName.size() <= 120
         && data.email is string && data.email.size() <= 160
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && isOptStr(data, 'phone', 40)
         && isStringList(data.companies, 20)
         && isStringList(data.areas, 50)
         && (!('weeklySchedule' in data) || isValidWeeklySchedule(data.weeklySchedule))
-        && (!('productGroupName' in data) || (data.productGroupName is string && data.productGroupName.size() <= 100))
+        && isOptStr(data, 'productGroupName', 100)
         && (!('assignedGroups' in data) || isStringList(data.assignedGroups, 30))
         && data.allItems is bool
         && isStringList(data.selectedProdCodes, 150)
         && data.dailyEmailTime is string && data.dailyEmailTime.size() <= 10
         && data.autoEmailEnabled is bool
-        && (!('lastEmailSentDate' in data) || (data.lastEmailSentDate is string && data.lastEmailSentDate.size() <= 20))
+        && isOptStr(data, 'lastEmailSentDate', 20)
         && (!('homeLat' in data) || (data.homeLat is number && data.homeLat >= -90 && data.homeLat <= 90))
         && (!('homeLng' in data) || (data.homeLng is number && data.homeLng >= -180 && data.homeLng <= 180))
         && (!('homeRadiusMeters' in data) || (data.homeRadiusMeters is number && data.homeRadiusMeters >= 30 && data.homeRadiusMeters <= 5000))
-        && (!('homeLabel' in data) || (data.homeLabel is string && data.homeLabel.size() <= 120))
+        && isOptStr(data, 'homeLabel', 120)
         && data.status in ['active', 'inactive']
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -790,26 +790,26 @@ service cloud.firestore {
         && data.checkInTime is string && data.checkInTime.size() >= 1 && data.checkInTime.size() <= 16
         && data.windowStatus in ['on_time', 'late', 'absent', 'off']
         && data.authMethod in ['webauthn_fingerprint', 'gps_verified']
-        && (!('credentialId' in data) || (data.credentialId is string && data.credentialId.size() <= 200))
+        && isOptStr(data, 'credentialId', 200)
         && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
         && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
-        && (!('distanceFromHomeMeters' in data) || (data.distanceFromHomeMeters is number && data.distanceFromHomeMeters >= 0))
+        && isOptNonNeg(data, 'distanceFromHomeMeters')
         && data.locationStatus in ['field_work', 'at_home', 'unknown']
         && data.hazriStatus in ['hazir', 'ghair_hazir', 'off']
-        && (!('cp5pmTime' in data) || (data.cp5pmTime is string && data.cp5pmTime.size() <= 16))
+        && isOptStr(data, 'cp5pmTime', 16)
         && (!('cp5pmLocationStatus' in data) || (data.cp5pmLocationStatus in ['field_work', 'at_home', 'unknown']))
         && (!('cp5pmLat' in data) || (data.cp5pmLat is number && data.cp5pmLat >= -90 && data.cp5pmLat <= 90))
         && (!('cp5pmLng' in data) || (data.cp5pmLng is number && data.cp5pmLng >= -180 && data.cp5pmLng <= 180))
-        && (!('batteryPct' in data) || (data.batteryPct is number && data.batteryPct >= 0 && data.batteryPct <= 100))
-        && (!('networkType' in data) || (data.networkType is string && data.networkType.size() <= 40))
-        && (!('plannedArea' in data) || (data.plannedArea is string && data.plannedArea.size() <= 120))
-        && (!('visitedArea' in data) || (data.visitedArea is string && data.visitedArea.size() <= 120))
+        && isOptPct(data, 'batteryPct')
+        && isOptStr(data, 'networkType', 40)
+        && isOptStr(data, 'plannedArea', 120)
+        && isOptStr(data, 'visitedArea', 120)
         && (!('callsCount' in data) || (data.callsCount is number && data.callsCount >= 0 && data.callsCount <= 2000))
         && (!('productiveCalls' in data) || (data.productiveCalls is number && data.productiveCalls >= 0 && data.productiveCalls <= 2000))
-        && (!('dailyOrderPacks' in data) || (data.dailyOrderPacks is number && data.dailyOrderPacks >= 0))
-        && (!('dailyOrderValuePkr' in data) || (data.dailyOrderValuePkr is number && data.dailyOrderValuePkr >= 0))
-        && (!('dailyWorkSummary' in data) || (data.dailyWorkSummary is string && data.dailyWorkSummary.size() <= 300))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && isOptNonNeg(data, 'dailyOrderPacks')
+        && isOptNonNeg(data, 'dailyOrderValuePkr')
+        && isOptStr(data, 'dailyWorkSummary', 300)
+        && isOptStr(data, 'notes', 240)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -825,14 +825,14 @@ service cloud.firestore {
         && data.lat is number && data.lat >= -90 && data.lat <= 90
         && data.lng is number && data.lng >= -180 && data.lng <= 180
         && data.accuracyMeters is number && data.accuracyMeters >= 0
-        && (!('speedKmh' in data) || (data.speedKmh is number && data.speedKmh >= 0))
+        && isOptNonNeg(data, 'speedKmh')
         && data.isAtHome is bool
-        && (!('distanceFromHomeMeters' in data) || (data.distanceFromHomeMeters is number && data.distanceFromHomeMeters >= 0))
+        && isOptNonNeg(data, 'distanceFromHomeMeters')
         && data.workStatus in ['field_work', 'at_home', 'offline']
-        && (!('batteryPct' in data) || (data.batteryPct is number && data.batteryPct >= 0 && data.batteryPct <= 100))
+        && isOptPct(data, 'batteryPct')
         && (!('batteryCharging' in data) || (data.batteryCharging is bool))
-        && (!('networkType' in data) || (data.networkType is string && data.networkType.size() <= 40))
-        && (!('downlinkMbps' in data) || (data.downlinkMbps is number && data.downlinkMbps >= 0))
+        && isOptStr(data, 'networkType', 40)
+        && isOptNonNeg(data, 'downlinkMbps')
         && (!('isOnline' in data) || (data.isOnline is bool))
         && data.lastPingAt is string && data.lastPingAt.size() >= 4 && data.lastPingAt.size() <= 40
         && data.dateKey is string && data.dateKey.size() >= 4 && data.dateKey.size() <= 20
@@ -851,7 +851,7 @@ service cloud.firestore {
         && data.targetMode in ['item_wise', 'value_wise', 'both']
         && data.valueTargetPkr is number && data.valueTargetPkr >= 0
         && data.itemTargets is list && data.itemTargets.size() <= 150
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isOptStr(data, 'notes', 300)
         && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
@@ -866,20 +866,20 @@ service cloud.firestore {
         && (!('repId' in data) || isValidId(data.repId))
         && data.custCode is string && data.custCode.size() >= 1 && data.custCode.size() <= 40
         && data.custName is string && data.custName.size() >= 1 && data.custName.size() <= 140
-        && (!('partyAddress' in data) || (data.partyAddress is string && data.partyAddress.size() <= 240))
+        && isOptStr(data, 'partyAddress', 240)
         && isStringList(data.companies, 20)
         && data.orderDate is string && data.orderDate.size() >= 4 && data.orderDate.size() <= 20
         && data.items is list && data.items.size() <= 80
         && data.totalPacks is number && data.totalPacks >= 0
         && data.totalBonus is number && data.totalBonus >= 0
         && data.totalTpValue is number && data.totalTpValue >= 0
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isOptStr(data, 'notes', 300)
         && data.status in ['submitted', 'converted', 'cancelled']
         && (!('convertedInvoiceId' in data) || isValidId(data.convertedInvoiceId))
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
+        && isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -891,14 +891,14 @@ service cloud.firestore {
         && data.voucherNo is string && data.voucherNo.size() >= 2 && data.voucherNo.size() <= 40
         && data.voucherType in ['single', 'combined_multi']
         && data.voucherDate is string && data.voucherDate.size() >= 4 && data.voucherDate.size() <= 20
-        && (!('salesmanId' in data) || (data.salesmanId is string && data.salesmanId.size() <= 128))
-        && (!('salesmanCode' in data) || (data.salesmanCode is string && data.salesmanCode.size() <= 40))
+        && isOptStr(data, 'salesmanId', 128)
+        && isOptStr(data, 'salesmanCode', 40)
         && data.salesmanName is string && data.salesmanName.size() >= 1 && data.salesmanName.size() <= 120
         && data.accountType in ['cash', 'bank']
         && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 100
         && data.paymentMethod in ['Cash', 'Cheque', 'Online Transfer', 'Bank Deposit', 'JazzCash / EasyPaisa']
-        && (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 80))
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 300))
+        && isOptStr(data, 'referenceNo', 80)
+        && isOptStr(data, 'remarks', 300)
         && data.allowAdvance is bool
         && data.totalAmount is number && data.totalAmount > 0
         && data.partyCount is number && data.partyCount >= 1 && data.partyCount <= 150
@@ -909,11 +909,11 @@ service cloud.firestore {
         && data.status in ['posted', 'cancelled']
         && data.idempotencyKey is string && data.idempotencyKey.size() >= 4 && data.idempotencyKey.size() <= 128
         && (!('cancelledBy' in data) || isValidId(data.cancelledBy))
-        && (!('cancelledByName' in data) || (data.cancelledByName is string && data.cancelledByName.size() <= 100))
-        && (!('cancelledAt' in data) || (data.cancelledAt is string && data.cancelledAt.size() <= 40))
-        && (!('cancellationReason' in data) || (data.cancellationReason is string && data.cancellationReason.size() <= 240))
+        && isOptStr(data, 'cancelledByName', 100)
+        && isOptStr(data, 'cancelledAt', 40)
+        && isOptStr(data, 'cancellationReason', 240)
         && (!('editedBy' in data) || isValidId(data.editedBy))
-        && (!('editedAt' in data) || (data.editedAt is string && data.editedAt.size() <= 40))
+        && isOptStr(data, 'editedAt', 40)
         && isValidId(data.createdBy)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
         && data.createdAt is timestamp
@@ -930,16 +930,16 @@ service cloud.firestore {
         && data.custCode is string && data.custCode.size() >= 1 && data.custCode.size() <= 40
         && data.custName is string && data.custName.size() >= 1 && data.custName.size() <= 140
         && (!('accountOn' in data) || data.accountOn in ['normal', 'fake'])
-        && (!('settlementPartyId' in data) || (data.settlementPartyId is string && data.settlementPartyId.size() <= 128))
-        && (!('settlementPartyCode' in data) || (data.settlementPartyCode is string && data.settlementPartyCode.size() <= 40))
-        && (!('settlementPartyName' in data) || (data.settlementPartyName is string && data.settlementPartyName.size() <= 140))
-        && (!('salesmanName' in data) || (data.salesmanName is string && data.salesmanName.size() <= 120))
-        && (!('area' in data) || (data.area is string && data.area.size() <= 120))
-        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
+        && isOptStr(data, 'settlementPartyId', 128)
+        && isOptStr(data, 'settlementPartyCode', 40)
+        && isOptStr(data, 'settlementPartyName', 140)
+        && isOptStr(data, 'salesmanName', 120)
+        && isOptStr(data, 'area', 120)
+        && isOptStr(data, 'city', 120)
         && data.amount is number && data.amount > 0
         && data.direction in ['debit', 'credit']
-        && (!('linkedInvoiceNo' in data) || (data.linkedInvoiceNo is string && data.linkedInvoiceNo.size() <= 40))
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 300))
+        && isOptStr(data, 'linkedInvoiceNo', 40)
+        && isOptStr(data, 'remarks', 300)
         && data.status in ['posted', 'cancelled']
         && isValidId(data.createdBy)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
@@ -978,11 +978,11 @@ service cloud.firestore {
         && data.totalDeductions is number && data.totalDeductions >= 0
         && data.netPayable is number
         && data.paymentMethod in ['Cash', 'Bank Transfer', 'Cheque']
-        && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 80))
-        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 100))
+        && isOptStr(data, 'paymentRef', 80)
+        && isOptStr(data, 'bankName', 100)
         && data.status in ['draft', 'approved', 'paid', 'cancelled']
         && (!('cashBookEntryId' in data) || isValidId(data.cashBookEntryId))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isOptStr(data, 'notes', 300)
         && isValidId(data.createdBy)
         && (!('approvedBy' in data) || isValidId(data.approvedBy))
         && data.createdAt is timestamp
@@ -1071,7 +1071,7 @@ service cloud.firestore {
         && data.invoiceKey is string && data.invoiceKey.size() >= 1 && data.invoiceKey.size() <= 160
         && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 40
         && data.source in ['manual_invoice', 'distribution', 'availability']
-        && (!('invoiceId' in data) || (data.invoiceId is string && data.invoiceId.size() <= 128))
+        && isOptStr(data, 'invoiceId', 128)
         && isValidId(data.ccvId)
         && data.ccvNumber is string && data.ccvNumber.size() >= 6 && data.ccvNumber.size() <= 32
         && data.ccvStatus in ['Draft', 'Generated', 'Sent to Warehouse', 'Received', 'Picking', 'Ready', 'Handed Over']
@@ -1104,10 +1104,10 @@ service cloud.firestore {
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
         && data.status in ['sent', 'delivered', 'seen']
         && data.sentAt is string && data.sentAt.size() <= 40
-        && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 40))
-        && (!('seenAt' in data) || (data.seenAt is string && data.seenAt.size() <= 40))
+        && isOptStr(data, 'deliveredAt', 40)
+        && isOptStr(data, 'seenAt', 40)
         && (!('seenByUid' in data) || isValidId(data.seenByUid))
-        && (!('seenByName' in data) || (data.seenByName is string && data.seenByName.size() <= 100))
+        && isOptStr(data, 'seenByName', 100)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -1133,14 +1133,14 @@ service cloud.firestore {
         && data.sequence is number && data.sequence >= 1
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.mobile is string && data.mobile.size() >= 1 && data.mobile.size() <= 40
-        && (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 30))
-        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
-        && (!('areaRoute' in data) || (data.areaRoute is string && data.areaRoute.size() <= 120))
+        && isOptStr(data, 'cnic', 30)
+        && isOptStr(data, 'address', 240)
+        && isOptStr(data, 'areaRoute', 120)
         && data.joiningDate is string && data.joiningDate.size() >= 4 && data.joiningDate.size() <= 20
         && data.type in ['Salesman', 'Booker', 'Both']
         && data.status in ['active', 'inactive']
-        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
-        && (!('legacyRepId' in data) || (data.legacyRepId is string && data.legacyRepId.size() <= 128))
+        && isOptStr(data, 'remarks', 500)
+        && isOptStr(data, 'legacyRepId', 128)
         && isValidId(data.createdBy)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
         && data.createdAt is timestamp
@@ -2726,6 +2726,61 @@ service cloud.firestore {
         && incoming().status in ['draft', 'forwarded_to_it', 'grn_completed']
         && incoming().keys().hasOnly(['orgId', 'id', 'receiptNumber', 'receivedDate', 'companyName', 'trackingNo', 'cartonsCount', 'companyInvoiceNo', 'batchNo', 'expiryDate', 'issueType', 'damageQty', 'lessQty', 'remarks', 'status', 'linkedPoId', 'linkedGrnNumber', 'createdBy', 'createdByName', 'forwardedAt', 'grnCompletedAt', 'createdAt', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(receiptId);
+    }
+
+    // Investor profiles (strictly Manager/Admin; Salesman/MR & Warehouse blocked via customModules)
+    match /investorProfiles/{investorId} {
+      allow get, list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create, update: if isManagerOrAdmin()
+        && isValidId(investorId)
+        && incoming().orgId == 'atlas-hq'
+        && incoming().id == investorId
+        && incoming().investorCode is string
+        && incoming().investorCode.size() >= 1 && incoming().investorCode.size() <= 40
+        && incoming().fullName is string
+        && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 120
+        && incoming().partnerHead in ['tahir_gul', 'gul_rehman', 'yasir_office']
+        && incoming().profitFrequency in ['monthly', 'quarterly', 'on_settlement', 'custom']
+        && incoming().status in ['active', 'inactive']
+        && incoming().openingBalance is number
+        && incoming().openingBalance >= 0
+        && incoming().profitRatePct is number
+        && incoming().profitRatePct >= 0 && incoming().profitRatePct <= 100
+        && incoming().keys().hasOnly([
+          'orgId', 'id', 'investorCode', 'fullName', 'guardianName', 'cnic', 'phone', 'email', 'address',
+          'partnerHead', 'profitRatePct', 'profitFrequency', 'bankName', 'bankAccountNo', 'bankAccountTitle',
+          'openingBalance', 'joiningDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(investorId);
+    }
+
+    // Investor receipts, profit history, withdrawals, and withdrawal intimations
+    match /investorEntries/{entryId} {
+      allow get, list: if isManagerOrAdmin() && resource.data.orgId == 'atlas-hq';
+      allow create, update: if isManagerOrAdmin()
+        && isValidId(entryId)
+        && incoming().orgId == 'atlas-hq'
+        && incoming().id == entryId
+        && incoming().voucherNo is string
+        && incoming().voucherNo.size() >= 1 && incoming().voucherNo.size() <= 50
+        && incoming().investorId is string
+        && incoming().investorId.size() >= 1 && incoming().investorId.size() <= 80
+        && incoming().investorName is string
+        && incoming().investorCode is string
+        && incoming().entryType in ['receipt', 'profit', 'withdrawal', 'intimation']
+        && incoming().partnerHead in ['tahir_gul', 'gul_rehman', 'yasir_office']
+        && incoming().amount is number
+        && incoming().amount >= 0
+        && incoming().paymentMode in ['cash', 'bank_transfer', 'cheque', 'online']
+        && incoming().payoutType in ['paid_out', 'reinvested']
+        && incoming().intimationStatus in ['pending', 'approved', 'paid', 'cancelled']
+        && incoming().keys().hasOnly([
+          'orgId', 'id', 'voucherNo', 'investorId', 'investorName', 'investorCode', 'entryType', 'partnerHead',
+          'date', 'amount', 'paymentMode', 'bankOrRef', 'profitMonth', 'profitRatePct', 'payoutType',
+          'expectedDate', 'intimationStatus', 'linkedWithdrawalId', 'linkedIntimationId', 'notes',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(entryId);
     }
   }
 }

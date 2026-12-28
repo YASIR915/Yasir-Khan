@@ -71,7 +71,19 @@ interface TeamAccessViewProps {
 
 const SHARED_APP_URL = 'https://al-harram-erp.ai.studio';
 const REPORT_ONLY_MODULES: ModuleId[] = ['dashboard', 'distribution', 'sales_drops', 'targets', 'mr_targets'];
-const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales'];
+const BOOKER_ONLY_MODULES: ModuleId[] = ['booker', 'mr_sales', 'returns_hub', 'field_recovery'];
+const OPERATOR_APPROVAL_MODULES: ModuleId[] = [
+  'field_recovery',
+  'booker',
+  'mr_sales',
+  'returns_hub',
+  'warehouse_receipts',
+  'salesman_booker',
+  'recovery_reports',
+  'party_ledger',
+  'ccv_list',
+  'ccv_pending',
+];
 const ASSIGNABLE_MODULES = ALL_MODULES_META.filter(
   (m) => m.id !== 'team' && m.id !== 'settings' && m.id !== 'sales'
 );
@@ -1640,10 +1652,35 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
                         </button>
                         <button
                           type="button"
-                          onClick={() => setCredForm({ ...credForm, allowedModules: [...BOOKER_ONLY_MODULES] })}
-                          className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-100"
+                          onClick={() =>
+                            setCredForm({
+                              ...credForm,
+                              role: 'employee',
+                              department: 'Field Sales',
+                              jobTitle: credForm.jobTitle || 'Salesman',
+                              allowedModules: [...BOOKER_ONLY_MODULES],
+                            })
+                          }
+                          title="Booking (QTY only), Sales Returns & Cash Recovery — NO Invoicing allowed."
+                          className="px-2 py-1 text-[11px] font-semibold bg-blue-50 border border-blue-300 text-blue-900 rounded-md hover:bg-blue-100"
                         >
-                          MR Portal Only
+                          Salesman Mobile (Book+Return+Recovery)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCredForm({
+                              ...credForm,
+                              role: 'manager',
+                              department: 'Computer Operator',
+                              jobTitle: credForm.jobTitle || 'Computer Operator',
+                              allowedModules: [...OPERATOR_APPROVAL_MODULES],
+                            })
+                          }
+                          title="Approve Salesman Bookings, Returns & Cash Recoveries — NO Sales Invoicing."
+                          className="px-2 py-1 text-[11px] font-semibold bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-md hover:bg-emerald-100"
+                        >
+                          Computer Operator (Approvals)
                         </button>
                         <button
                           type="button"

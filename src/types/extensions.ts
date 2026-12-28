@@ -247,6 +247,173 @@ export interface SavedReportTemplate {
   createdAt: string;
 }
 
+export type InvestorPartnerHeadId = 'tahir_gul' | 'gul_rehman' | 'yasir_office';
+
+export const INVESTOR_PARTNER_HEADS: ReadonlyArray<{
+  id: InvestorPartnerHeadId;
+  label: string;
+  shortLabel: string;
+  accentClass: string;
+  badgeClass: string;
+}> = [
+  {
+    id: 'tahir_gul',
+    label: 'Tahir Gul',
+    shortLabel: 'Tahir Gul',
+    accentClass: 'border-blue-200 bg-blue-50/60',
+    badgeClass: 'bg-blue-50 text-blue-800 border-blue-200',
+  },
+  {
+    id: 'gul_rehman',
+    label: 'Gul Rehman',
+    shortLabel: 'Gul Rehman',
+    accentClass: 'border-emerald-200 bg-emerald-50/60',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  },
+  {
+    id: 'yasir_office',
+    label: 'Yasir Office',
+    shortLabel: 'Yasir Office',
+    accentClass: 'border-slate-300 bg-slate-50',
+    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+  },
+];
+
+export type InvestorStatus = 'active' | 'inactive';
+export type InvestorEntryType = 'receipt' | 'profit' | 'withdrawal' | 'intimation';
+export type InvestorPaymentMode = 'cash' | 'bank_transfer' | 'cheque' | 'online';
+export type InvestorProfitPayoutType = 'paid_out' | 'reinvested';
+export type WithdrawalIntimationStatus = 'pending' | 'approved' | 'paid' | 'cancelled';
+
+export interface InvestorProfile {
+  id: string;
+  orgId?: string;
+  investorCode: string;
+  fullName: string;
+  guardianName?: string;
+  cnic?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  partnerHead: InvestorPartnerHeadId;
+  profitRatePct: number;
+  profitFrequency: 'monthly' | 'quarterly' | 'on_settlement' | 'custom';
+  bankName?: string;
+  bankAccountNo?: string;
+  bankAccountTitle?: string;
+  openingBalance: number;
+  joiningDate: string; // YYYY-MM-DD
+  status: InvestorStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvestorLedgerEntry {
+  id: string;
+  orgId?: string;
+  voucherNo: string;
+  investorId: string;
+  investorName: string;
+  investorCode: string;
+  entryType: InvestorEntryType;
+  partnerHead: InvestorPartnerHeadId;
+  date: string; // YYYY-MM-DD
+  amount: number;
+  // Optional payment/receipt details
+  paymentMode?: InvestorPaymentMode;
+  bankOrRef?: string;
+  // Profit-specific metadata
+  profitMonth?: string; // YYYY-MM
+  profitRatePct?: number;
+  payoutType?: InvestorProfitPayoutType;
+  // Intimation-specific metadata
+  expectedDate?: string; // YYYY-MM-DD
+  intimationStatus?: WithdrawalIntimationStatus;
+  linkedWithdrawalId?: string;
+  linkedIntimationId?: string;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type JoiningFormStatus =
+  | 'draft'
+  | 'printed'
+  | 'signed_uploaded'
+  | 'verified'
+  | 'rejected';
+
+export type JoiningAttachmentSlot =
+  | 'signed_form_page1'
+  | 'signed_form_page2'
+  | 'employee_photo'
+  | 'employee_cnic'
+  | 'guarantor1_cnic'
+  | 'guarantor2_cnic';
+
+export interface JoiningAttachmentRef {
+  slot: JoiningAttachmentSlot;
+  fileId: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  uploadedBy: string;
+  inlineFallback?: string;
+}
+
+export interface GuarantorInfo {
+  fullName: string;
+  fatherName?: string;
+  cnic: string;
+  phone: string;
+  relation: string;
+  occupation?: string;
+  address: string;
+  guaranteeNote?: string;
+}
+
+export interface EmployeeJoiningForm {
+  id: string;
+  formNo: string;
+  linkedSalesmanId?: string;
+  linkedRepId?: string;
+  employeeCode?: string;
+  fullName: string;
+  fatherName: string;
+  cnic: string;
+  dateOfBirth?: string;
+  phone: string;
+  emergencyContactName?: string;
+  emergencyPhone?: string;
+  email?: string;
+  city?: string;
+  currentAddress: string;
+  permanentAddress?: string;
+  designation: string;
+  department?: string;
+  assignedArea?: string;
+  joiningDate: string; // YYYY-MM-DD
+  basicSalary: number;
+  fuelAllowance?: number;
+  mobileAllowance?: number;
+  probationMonths?: number;
+  guarantor1: GuarantorInfo;
+  guarantor2: GuarantorInfo;
+  declarationNote?: string;
+  status: JoiningFormStatus;
+  printedCount: number;
+  lastPrintedAt?: string;
+  attachments: Partial<Record<JoiningAttachmentSlot, JoiningAttachmentRef>>;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ErpExtensionsState {
   pdcs: PdcChequeRecord[];
   coaAccounts: CoaAccount[];
@@ -254,6 +421,9 @@ export interface ErpExtensionsState {
   fixedAssets: FixedAssetRecord[];
   partners: PartnerAccount[];
   partnerTxns: PartnerLedgerTxn[];
+  investorProfiles?: InvestorProfile[];
+  investorEntries?: InvestorLedgerEntry[];
+  employeeJoiningForms?: EmployeeJoiningForm[];
   expenseBudgets: ExpenseBudgetLimit[];
   expenseApprovals: Record<string, ExpenseApprovalRecord>;
   staffLoans: StaffLoanRecord[];

@@ -39,7 +39,25 @@ const ROOT_DIR = process.cwd();
 const DATA_DIR = path.join(ROOT_DIR, '.data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const STATE_FILE = path.join(DATA_DIR, 'erp-state.json');
-const APP_BUILD_ID = crypto.randomUUID();
+function resolveAppBuildId(): string {
+  const base = `${APP_VERSION}-${APP_BUILD_NUMBER}`;
+  try {
+    const distIndex = path.join(ROOT_DIR, 'dist', 'index.html');
+    if (process.env.NODE_ENV === 'production' && fs.existsSync(distIndex)) {
+      const hash = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(distIndex))
+        .digest('hex')
+        .slice(0, 12);
+      return `${base}-${hash}`;
+    }
+  } catch {
+    // fallback to version + build number
+  }
+  return base;
+}
+
+const APP_BUILD_ID = resolveAppBuildId();
 const APP_STARTED_AT = new Date().toISOString();
 
 const BOOTSTRAP_ADMINS = new Set<string>([
@@ -146,6 +164,7 @@ interface PersistedServerState {
     salesmen?: SalesmanDocument[];
     warehouseReceipts?: unknown[];
     pharmaReturns?: unknown[];
+    fieldRecoveries?: unknown[];
     lastSyncedAt?: string;
     syncedBy?: string;
   };
@@ -1090,14 +1109,25 @@ async function createServer() {
         settings: ws.settings || null,
         customers: ws.customers || [],
         vendors: isMrEmployee ? [] : ws.vendors || [],
-        products: isMrEmployee ? [] : ws.products || [],
+        products: isMrEmployee
+          ? ((ws.products || []) as Array<Record<string, unknown>>).map((p) => ({
+              ...p,
+              costPrice: 0,
+            }))
+          : ws.products || [],
         // Invoices strictly blocked for non-admin users
         invoices: isAdminUser ? ws.invoices || [] : [],
         purchaseOrders: isMrEmployee ? [] : ws.purchaseOrders || [],
         expenses: canSeeRates ? ws.expenses || [] : [],
         distributionSales: ws.distributionSales || [],
-        // Stock batches, Item cost rates, Targets, Investments & Cash Book strictly blocked for MRs
-        stockBatches: isMrEmployee ? [] : ws.stockBatches || [],
+        // Cost rates, Targets, Investments & Cash Book strictly blocked for MRs; non-cost stock batches allowed for booking/returns
+        stockBatches: isMrEmployee
+          ? ((ws.stockBatches || []) as Array<Record<string, unknown>>).map((b) => ({
+              ...b,
+              netCost: 0,
+              costPrice: 0,
+            }))
+          : ws.stockBatches || [],
         itemRates: canSeeRates ? ws.itemRates || [] : [],
         customerTargets: isMrEmployee ? [] : ws.customerTargets || [],
         investments: isMrEmployee ? [] : ws.investments || [],
@@ -1395,6 +1425,126 @@ async function createServer() {
       actorName: caller.displayName,
     });
     res.json({ ok: true, id: docId });
+  });
+
+  // Salesman Mobile Cash Recovery: List (employee sees own; Computer Operator/Manager/Admin sees all)
+  app.get('/api/erp/field-recoveries', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const list = Array.isArray(state.workspace.fieldRecoveries)
+      ? (state.workspace.fieldRecoveries as Array<Record<string, unknown>>)
+      : [];
+    const filtered =
+      caller.role === 'employee'
+        ? list.filter((r) => r.salesmanUid === caller.uid)
+        : list;
+    filtered.sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+    res.json({ records: filtered });
+  });
+
+  // Salesman submits pending Cash / Bank / Cheque Recovery (Computer Operator must approve)
+  app.post('/api/erp/field-recoveries', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const custName = typeof req.body?.custName === 'string' ? req.body.custName.trim().slice(0, 140) : '';
+    const amount = Math.round((Number(req.body?.amount) || 0) * 100) / 100;
+    if (!custName || amount <= 0) {
+      res.status(400).json({ error: 'Party name and amount > 0 are required.' });
+      return;
+    }
+    const pmRaw = req.body?.paymentMethod;
+    const paymentMethod: 'cash' | 'bank_transfer' | 'cheque' =
+      pmRaw === 'bank_transfer' || pmRaw === 'cheque' ? pmRaw : 'cash';
+    const nowIso = new Date().toISOString();
+    const id = `fr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const receiptRef = `FR-${nowIso.slice(2, 10).replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
+    const record = {
+      id,
+      orgId: 'atlas-hq',
+      receiptRef,
+      collectionDate:
+        typeof req.body?.collectionDate === 'string' && req.body.collectionDate.trim()
+          ? req.body.collectionDate.trim().slice(0, 20)
+          : nowIso.slice(0, 10),
+      salesmanUid: caller.uid,
+      salesmanName: caller.displayName,
+      custCode: typeof req.body?.custCode === 'string' ? req.body.custCode.trim().slice(0, 40) : undefined,
+      custName,
+      invoiceNo: typeof req.body?.invoiceNo === 'string' ? req.body.invoiceNo.trim().slice(0, 60) : undefined,
+      paymentMethod,
+      referenceNo: typeof req.body?.referenceNo === 'string' ? req.body.referenceNo.trim().slice(0, 80) : undefined,
+      amount,
+      remarks: typeof req.body?.remarks === 'string' ? req.body.remarks.trim().slice(0, 300) : undefined,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const state = loadState();
+    state.workspace.fieldRecoveries = upsertWorkspaceArrayItem(
+      state.workspace.fieldRecoveries,
+      'id',
+      id,
+      record,
+      'set'
+    );
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'recovery',
+      action: 'field_recovery.submit',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(201).json({ ok: true, record });
+  });
+
+  // Computer Operator / Manager / Admin approves or rejects pending Salesman Cash Recovery
+  app.post('/api/erp/field-recoveries/:id/decision', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Computer Operator, Manager, or Administrator access required.' });
+      return;
+    }
+    const targetId = String(req.params.id || '').trim();
+    const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) : '';
+    const state = loadState();
+    const list = Array.isArray(state.workspace.fieldRecoveries)
+      ? (state.workspace.fieldRecoveries as Array<Record<string, unknown>>)
+      : [];
+    const idx = list.findIndex((r) => r.id === targetId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Field recovery record not found.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    list[idx] = {
+      ...list[idx],
+      status: decision,
+      reviewedBy: caller.uid,
+      reviewedByName: caller.displayName,
+      reviewedAt: nowIso,
+      reviewNote: note || undefined,
+      updatedAt: nowIso,
+    };
+    state.workspace.fieldRecoveries = list;
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'recovery',
+      action: `field_recovery.${decision}`,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ ok: true, record: list[idx] });
   });
 
   // Staff / Manager / Admin / MR: Submit pending invoice-wise sales returns (queued for Firestore flush)
@@ -2155,6 +2305,94 @@ async function createServer() {
       actorName: caller.displayName,
     });
     res.json({ saved: true, updatedAt: state.extensions.updatedAt });
+  });
+
+  // Manager / Admin: Employee Joining Form signed/stamped scan uploads (stored on disk outside Firestore 1MB docs)
+  const JOINING_UPLOADS_DIR = path.join(DATA_DIR, 'joining-uploads');
+  const JOINING_FILE_RE = /^[a-zA-Z0-9_-]+\.(jpg|png|webp)$/;
+  const JOINING_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
+  const MAX_JOINING_UPLOAD_BYTES = 2_600_000;
+
+  const ensureJoiningUploadsDir = () => {
+    if (!fs.existsSync(JOINING_UPLOADS_DIR)) {
+      fs.mkdirSync(JOINING_UPLOADS_DIR, { recursive: true });
+    }
+  };
+
+  app.post('/api/erp/joining-form-file', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const rawDataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const match = rawDataUrl.match(JOINING_DATA_URL_RE);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPG, PNG, or WEBP image uploads are allowed.' });
+      return;
+    }
+    const rawMime = match[1].toLowerCase();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/png' ? 'png' : 'webp';
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length === 0 || buf.length > MAX_JOINING_UPLOAD_BYTES) {
+      res.status(413).json({ error: 'Image size must be under 2.5 MB after compression.' });
+      return;
+    }
+    ensureJoiningUploadsDir();
+    const fileId = `jf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const fullPath = path.join(JOINING_UPLOADS_DIR, fileId);
+    fs.writeFileSync(fullPath, buf);
+    res.json({
+      fileId,
+      mimeType,
+      sizeBytes: buf.length,
+      uploadedAt: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/erp/joining-form-file/:fileId', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Manager or Administrator access required.' });
+      return;
+    }
+    const fileId = String(req.params.fileId || '').trim();
+    if (!JOINING_FILE_RE.test(fileId)) {
+      res.status(400).json({ error: 'Invalid file id.' });
+      return;
+    }
+    ensureJoiningUploadsDir();
+    const fullPath = path.resolve(JOINING_UPLOADS_DIR, fileId);
+    if (!fullPath.startsWith(path.resolve(JOINING_UPLOADS_DIR) + path.sep) || !fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+    const ext = fileId.split('.').pop();
+    const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(fullPath);
+  });
+
+  app.delete('/api/erp/joining-form-file/:fileId', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator access required to delete uploaded documents.' });
+      return;
+    }
+    const fileId = String(req.params.fileId || '').trim();
+    if (!JOINING_FILE_RE.test(fileId)) {
+      res.status(400).json({ error: 'Invalid file id.' });
+      return;
+    }
+    ensureJoiningUploadsDir();
+    const fullPath = path.resolve(JOINING_UPLOADS_DIR, fileId);
+    if (fullPath.startsWith(path.resolve(JOINING_UPLOADS_DIR) + path.sep) && fs.existsSync(fullPath)) {
+      fs.unlinkSync(fullPath);
+    }
+    res.json({ deleted: true });
   });
 
   const isProd = process.env.NODE_ENV === 'production';

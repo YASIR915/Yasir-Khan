@@ -30,6 +30,9 @@ export function createEmptyExtensionsState(): ErpExtensionsState {
     fixedAssets: [],
     partners: [],
     partnerTxns: [],
+    investorProfiles: [],
+    investorEntries: [],
+    employeeJoiningForms: [],
     expenseBudgets: [],
     expenseApprovals: {},
     staffLoans: [],
@@ -59,6 +62,9 @@ function normalizeState(raw: unknown): ErpExtensionsState {
     fixedAssets: Array.isArray(src.fixedAssets) ? src.fixedAssets : [],
     partners: Array.isArray(src.partners) ? src.partners : [],
     partnerTxns: Array.isArray(src.partnerTxns) ? src.partnerTxns : [],
+    investorProfiles: Array.isArray(src.investorProfiles) ? src.investorProfiles : [],
+    investorEntries: Array.isArray(src.investorEntries) ? src.investorEntries : [],
+    employeeJoiningForms: Array.isArray(src.employeeJoiningForms) ? src.employeeJoiningForms : [],
     expenseBudgets: Array.isArray(src.expenseBudgets) ? src.expenseBudgets : [],
     expenseApprovals: src.expenseApprovals && typeof src.expenseApprovals === 'object' ? src.expenseApprovals : {},
     staffLoans: Array.isArray(src.staffLoans) ? src.staffLoans : [],
@@ -91,7 +97,20 @@ export function loadExtensionsLocal(): ErpExtensionsState {
 export function saveExtensionsLocal(state: ErpExtensionsState): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const safeForms = Array.isArray(state.employeeJoiningForms)
+      ? state.employeeJoiningForms.map((f) => {
+          const cleanAttachments: typeof f.attachments = {};
+          for (const [slot, ref] of Object.entries(f.attachments || {})) {
+            if (!ref) continue;
+            cleanAttachments[slot as keyof typeof f.attachments] = ref.fileId.startsWith('local_')
+              ? ref
+              : { ...ref, inlineFallback: undefined };
+          }
+          return { ...f, attachments: cleanAttachments };
+        })
+      : [];
+    const safeState: ErpExtensionsState = { ...state, employeeJoiningForms: safeForms };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(safeState));
   } catch {
     // ignore storage quota
   }
