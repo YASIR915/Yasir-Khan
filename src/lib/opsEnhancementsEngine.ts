@@ -356,27 +356,36 @@ export interface DualDiscountResult {
   profitDiscountEffect: number;
   totalDiscountPct: number;
   totalDiscountAmount: number;
+  /** True when negative normal discount was clamped so total discount never drops below 0% */
+  wasClampedToZero: boolean;
 }
 
 /**
- * Computes Normal Discount (supports negative e.g. -5% to add margin into the Profit Pool)
- * + Special Discount independently on line gross, then combines them into one printed
- * discount % and value (e.g. -5% Normal + 20% Special = 15% total on Print/PDF).
+ * Computes Normal Discount + Special Discount independently on line gross, then combines
+ * them into one printed discount % and value (e.g. -5% Normal + 20% Special = 15% total).
+ * Combined discount NEVER drops below 0%: negative Normal % is capped at -specialDiscountPct
+ * (so if Special is 0%, Normal cannot go negative at all).
  */
 export function calcDualLineDiscount(params: {
   grossAmount: number;
   normalDiscountPct?: number;
   specialDiscountPct?: number;
+  allowNegativeNormal?: boolean;
 }): DualDiscountResult {
   const gross = Math.max(0, Number(params.grossAmount) || 0);
-  const normalDiscountPct = Math.max(-100, Math.min(100, Number(params.normalDiscountPct) || 0));
+  const allowNegative = params.allowNegativeNormal !== false;
   const specialDiscountPct = Math.max(0, Math.min(100, Number(params.specialDiscountPct) || 0));
+  const requestedNorm = Math.max(-100, Math.min(100, Number(params.normalDiscountPct) || 0));
+  const minAllowedNorm = allowNegative ? (specialDiscountPct > 0 ? -specialDiscountPct : 0) : 0;
+  const rawClampedNorm = Math.max(minAllowedNorm, requestedNorm);
+  const normalDiscountPct = rawClampedNorm === 0 ? 0 : rawClampedNorm;
+  const wasClampedToZero = requestedNorm < minAllowedNorm;
 
-  const rawNorm = Math.round(((gross * normalDiscountPct) / 100) * 100) / 100;
-  const rawSpec = Math.round(((gross * specialDiscountPct) / 100) * 100) / 100;
+  const rawNorm = Math.round(((gross * normalDiscountPct) / 100) * 100) / 100 || 0;
+  const rawSpec = Math.round(((gross * specialDiscountPct) / 100) * 100) / 100 || 0;
 
   // Keep signed normal discount exact; cap positive special discount so total never exceeds gross
-  const normalDiscountAmount = normalDiscountPct >= 0 ? Math.min(gross, rawNorm) : rawNorm;
+  const normalDiscountAmount = (normalDiscountPct >= 0 ? Math.min(gross, rawNorm) : rawNorm) || 0;
   const maxAllowedSpec = Math.max(0, Math.round((gross - Math.max(0, normalDiscountAmount)) * 100) / 100);
   const specialDiscountAmount = Math.min(maxAllowedSpec, rawSpec);
 
@@ -402,6 +411,7 @@ export function calcDualLineDiscount(params: {
     profitDiscountEffect,
     totalDiscountPct,
     totalDiscountAmount,
+    wasClampedToZero,
   };
 }
 

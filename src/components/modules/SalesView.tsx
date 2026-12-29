@@ -314,6 +314,7 @@ export function SalesView({
   const [invoiceStatus, setInvoiceStatus] = useState<InvoiceStatus>('draft');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [lineItems, setLineItems] = useState<DraftInvoiceLine[]>([]);
+  const [invoiceEntryMode, setInvoiceEntryMode] = useState<'normal' | 'special'>('normal');
   const [normDiscTextMap, setNormDiscTextMap] = useState<Record<number, string>>({});
   const [activeHistoryLineIdx, setActiveHistoryLineIdx] = useState<number | null>(null);
   const [historyScope, setHistoryScope] = useState<'party' | 'all'>('party');
@@ -753,7 +754,37 @@ export function SalesView({
     return resolveLockedBatchForProduct(prod, stockBatches, undefined);
   };
 
-  const openNewInvoiceModal = () => {
+  const switchInvoiceEntryMode = (nextMode: 'normal' | 'special') => {
+    setInvoiceEntryMode(nextMode);
+    setNormDiscTextMap({});
+    setErrorMsg(null);
+    if (nextMode === 'normal') {
+      setLineItems((prev) =>
+        prev.map((li) => {
+          const prod = products.find((p) => p.id === li.productId);
+          const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
+          const tp = locked?.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice);
+          const gross = Math.max(0, li.quantity) * tp;
+          const safeNorm = Math.max(0, li.normalDiscountPct ?? calcDiscountPct(li.discountAmount, gross));
+          const dual = calcDualLineDiscount({
+            grossAmount: gross,
+            normalDiscountPct: safeNorm,
+            specialDiscountPct: 0,
+            allowNegativeNormal: false,
+          });
+          return {
+            ...li,
+            normalDiscountPct: dual.normalDiscountPct,
+            specialDiscountPct: 0,
+            discountAmount: dual.totalDiscountAmount,
+          };
+        })
+      );
+    }
+  };
+
+  const openNewInvoiceModal = (mode: 'normal' | 'special' = 'normal') => {
+    setInvoiceEntryMode(mode);
     setErrorMsg(null);
     setActiveHistoryLineIdx(null);
     setHistoryScope('party');
@@ -944,6 +975,7 @@ export function SalesView({
         ? applyOffersToDraftLines(applyContractsToDraftLines(draftLines, custId), custId, todayIso)
         : [];
       setLineItems(finalLines);
+      setInvoiceEntryMode('normal');
       setNormDiscTextMap({});
       setShowInvoiceModal(true);
       if (matched.length < sourceItems.length) {
@@ -1288,6 +1320,30 @@ export function SalesView({
       return;
     }
 
+    // Safety guard: Discount can NEVER drop below 0% (and Normal Invoice never allows negative)
+    const allowNegInMode = invoiceEntryMode === 'special';
+    for (const li of lineItems) {
+      if (!li.productId) continue;
+      const prod = products.find((p) => p.id === li.productId);
+      if (!prod) continue;
+      const locked = resolveLockedBatchForProduct(prod, stockBatches, li.batchNo);
+      const effectiveTp = locked.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice);
+      const gross = Math.max(0, li.quantity) * effectiveTp;
+      const normPct =
+        li.normalDiscountPct !== undefined
+          ? li.normalDiscountPct
+          : calcDiscountPct(li.discountAmount, gross);
+      const specPct = allowNegInMode ? Math.max(0, li.specialDiscountPct ?? 0) : 0;
+      if (!allowNegInMode && normPct < 0) {
+        setErrorMsg(`Normal Invoice mein minus discount allowed nahi (${prod.name}).`);
+        return;
+      }
+      if (normPct + specPct < 0) {
+        setErrorMsg(`Discount 0% se kam nahi ho sakta (${prod.name}).`);
+        return;
+      }
+    }
+
     // #4 Month-End / Period Accounting Lock
     const periodCheck = checkPeriodLock(effectiveRefDate, settings.periodLockDate);
     if (!periodCheck.allowed) {
@@ -1483,17 +1539,20 @@ export function SalesView({
           const effectiveTp = locked.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice);
           const qty = Math.max(1, li.quantity);
           const gross = Math.round(qty * effectiveTp * 100) / 100;
+          const allowNegInMode = invoiceEntryMode === 'special';
           const hasSplit = li.normalDiscountPct !== undefined || li.specialDiscountPct !== undefined;
           const dual = hasSplit
             ? calcDualLineDiscount({
                 grossAmount: gross,
-                normalDiscountPct: li.normalDiscountPct,
-                specialDiscountPct: li.specialDiscountPct,
+                normalDiscountPct: allowNegInMode ? li.normalDiscountPct : Math.max(0, li.normalDiscountPct ?? 0),
+                specialDiscountPct: allowNegInMode ? li.specialDiscountPct : 0,
+                allowNegativeNormal: allowNegInMode,
               })
             : calcDualLineDiscount({
                 grossAmount: gross,
                 normalDiscountPct: calcDiscountPct(li.discountAmount, gross),
                 specialDiscountPct: 0,
+                allowNegativeNormal: false,
               });
           const batchMatch = stockBatches.find(
             (b) =>
@@ -1921,17 +1980,20 @@ export function SalesView({
       const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
       const effectiveTp = locked?.isPriceLocked ? locked.tp : li.unitPrice;
       const gross = Math.max(0, li.quantity) * Math.max(0, effectiveTp);
+      const allowNegInMode = invoiceEntryMode === 'special';
       const hasSplit = li.normalDiscountPct !== undefined || li.specialDiscountPct !== undefined;
       const dual = hasSplit
         ? calcDualLineDiscount({
             grossAmount: gross,
-            normalDiscountPct: li.normalDiscountPct,
-            specialDiscountPct: li.specialDiscountPct,
+            normalDiscountPct: allowNegInMode ? li.normalDiscountPct : Math.max(0, li.normalDiscountPct ?? 0),
+            specialDiscountPct: allowNegInMode ? li.specialDiscountPct : 0,
+            allowNegativeNormal: allowNegInMode,
           })
         : calcDualLineDiscount({
             grossAmount: gross,
             normalDiscountPct: calcDiscountPct(li.discountAmount, gross),
             specialDiscountPct: 0,
+            allowNegativeNormal: false,
           });
       return {
         gross: acc.gross + gross,
@@ -2050,12 +2112,21 @@ export function SalesView({
               </button>
               <button
                 type="button"
-                onClick={openNewInvoiceModal}
+                onClick={() => openNewInvoiceModal('normal')}
                 disabled={customers.length === 0 || products.length === 0}
                 className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>{rbac.canIssueOrPayInvoice(role) ? 'New TP Invoice' : 'New Draft Invoice'}</span>
+                <span>{rbac.canIssueOrPayInvoice(role) ? 'Normal Invoice' : 'New Draft Invoice'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNewInvoiceModal('special')}
+                disabled={customers.length === 0 || products.length === 0}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Special Invoice</span>
               </button>
             </div>
           ) : (
@@ -2725,18 +2796,48 @@ export function SalesView({
       {showInvoiceModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[92vh] overflow-y-auto p-6">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">
-                  {rbac.canIssueOrPayInvoice(role) ? 'Create Distribution TP Invoice' : 'Create Draft Invoice'}
+                  {rbac.canIssueOrPayInvoice(role)
+                    ? invoiceEntryMode === 'special'
+                      ? 'Create Special TP Invoice'
+                      : 'Create Normal TP Invoice'
+                    : 'Create Draft Invoice'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   All billing runs on TP (MRP - 15%) with Batch/Exp, QTY + BON, Cartons/Packets, and u/s 236H WHT.
                 </p>
               </div>
-              <button type="button" onClick={() => setShowInvoiceModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => switchInvoiceEntryMode('normal')}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                      invoiceEntryMode === 'normal'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Normal Invoice
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchInvoiceEntryMode('special')}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                      invoiceEntryMode === 'special'
+                        ? 'bg-teal-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Special Invoice
+                  </button>
+                </div>
+                <button type="button" onClick={() => setShowInvoiceModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <form id="new-invoice-pos-form" onSubmit={handleCreateInvoice} className="mt-5 space-y-4">
@@ -3326,7 +3427,9 @@ export function SalesView({
                     <div className="col-span-1 text-right">TP / RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
                     <div className="col-span-1 text-right">BON</div>
-                    <div className="col-span-2 text-right">DISC % (NORM + SPEC)</div>
+                    <div className="col-span-2 text-right">
+                      {invoiceEntryMode === 'special' ? 'DISC % (NORM + SPEC)' : 'DISC % / VALUE'}
+                    </div>
                     <div className="col-span-1 text-right">DEL</div>
                   </div>
                   {lineItems.map((li, idx) => {
@@ -3671,26 +3774,100 @@ export function SalesView({
                       {(() => {
                         const lineTp = batchInfo.isPriceLocked ? batchInfo.tp : Math.max(0, li.unitPrice);
                         const lineGross = Math.max(0, li.quantity) * lineTp;
-                        const normPct =
+                        const isSpecialMode = invoiceEntryMode === 'special';
+                        const rawNormPct =
                           li.normalDiscountPct !== undefined
                             ? li.normalDiscountPct
                             : calcDiscountPct(li.discountAmount, lineGross);
-                        const specPct = li.specialDiscountPct ?? 0;
+                        const specPct = isSpecialMode ? Math.max(0, li.specialDiscountPct ?? 0) : 0;
                         const dual = calcDualLineDiscount({
                           grossAmount: lineGross,
-                          normalDiscountPct: normPct,
+                          normalDiscountPct: isSpecialMode ? rawNormPct : Math.max(0, rawNormPct),
                           specialDiscountPct: specPct,
+                          allowNegativeNormal: isSpecialMode,
                         });
+                        const normPct = dual.normalDiscountPct;
                         const totalFmt = formatDiscountPctAndValue(dual.totalDiscountAmount, lineGross);
+
+                        if (!isSpecialMode) {
+                          return (
+                            <div className="col-span-2 space-y-1">
+                              <div className="flex items-center gap-1">
+                                <div className="relative flex-1 min-w-0">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step="0.1"
+                                    data-pos-field={`norm-disc-${idx}`}
+                                    title="Discount % · Enter jumps to next line or adds new item"
+                                    placeholder="0"
+                                    value={normPct > 0 ? normPct : ''}
+                                    onKeyDown={(e) => {
+                                      if (e.key === '-' || e.key === 'Minus') {
+                                        e.preventDefault();
+                                        return;
+                                      }
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        const nextProd = document.querySelector<HTMLSelectElement>(
+                                          `[data-pos-field="prod-${idx + 1}"]`
+                                        );
+                                        if (nextProd) {
+                                          nextProd.focus();
+                                        } else {
+                                          addNewDraftLine(true);
+                                        }
+                                      }
+                                    }}
+                                    onChange={(e) => {
+                                      const nextNorm = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                                      const nextDual = calcDualLineDiscount({
+                                        grossAmount: lineGross,
+                                        normalDiscountPct: nextNorm,
+                                        specialDiscountPct: 0,
+                                        allowNegativeNormal: false,
+                                      });
+                                      const copy = [...lineItems];
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        normalDiscountPct: nextDual.normalDiscountPct,
+                                        specialDiscountPct: 0,
+                                        discountAmount: nextDual.totalDiscountAmount,
+                                        offerManualOverride: true,
+                                      };
+                                      setLineItems(copy);
+                                    }}
+                                    className={`w-full pl-1.5 pr-4 py-1.5 text-xs font-mono text-right border rounded-lg ${
+                                      li.appliedOfferId && !li.offerManualOverride && dual.normalDiscountAmount > 0
+                                        ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
+                                        : dual.normalDiscountAmount > 0
+                                        ? 'border-blue-300 bg-blue-50/40 text-blue-900 font-semibold'
+                                        : 'border-slate-300'
+                                    }`}
+                                  />
+                                  <span className="text-[9px] text-slate-500 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none">%</span>
+                                </div>
+                                <span
+                                  className="w-[58px] text-right font-mono text-[11px] text-slate-700 tabular-nums shrink-0"
+                                  title="Discount Value"
+                                >
+                                  {dual.totalDiscountAmount.toFixed(2)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
+
                         return (
                           <div className="col-span-2 space-y-1">
-                            {/* Normal Discount (supports negative e.g. -5% into Profit Pool) */}
+                            {/* Normal Discount (no minus hint shown; operator entry blocked if net < 0%) */}
                             <div className="flex items-center gap-1">
                               <span
                                 className={`w-4 text-[9px] font-bold shrink-0 ${
                                   normPct < 0 ? 'text-emerald-700' : 'text-blue-700'
                                 }`}
-                                title="Normal Discount % (allow minus e.g. -5% to add to Profit Pool)"
+                                title="Normal Discount %"
                               >
                                 N
                               </span>
@@ -3699,8 +3876,8 @@ export function SalesView({
                                   type="text"
                                   inputMode="decimal"
                                   data-pos-field={`norm-disc-${idx}`}
-                                  title="Normal Discount % (e.g. 3 or -5 for Profit Pool) · Enter moves to Special Discount"
-                                  placeholder="0 or -5"
+                                  title="Normal Discount % · Enter moves to Special Discount"
+                                  placeholder="0"
                                   value={
                                     normDiscTextMap[idx] !== undefined
                                       ? normDiscTextMap[idx]
@@ -3719,19 +3896,33 @@ export function SalesView({
                                   onChange={(e) => {
                                     const raw = e.target.value;
                                     if (!/^-?\d*\.?\d*$/.test(raw)) return;
+                                    if (raw.includes('-') && specPct <= 0) {
+                                      setErrorMsg('Discount 0% se kam nahi ho sakta (pehle Special % darj karein).');
+                                      return;
+                                    }
                                     setNormDiscTextMap((prev) => ({ ...prev, [idx]: raw }));
-                                    const parsed = raw === '' || raw === '-' || raw === '.' || raw === '-.' ? 0 : Number(raw);
+                                    const parsed =
+                                      raw === '' || raw === '-' || raw === '.' || raw === '-.'
+                                        ? 0
+                                        : Number(raw);
                                     if (!Number.isFinite(parsed)) return;
-                                    const nextNorm = Math.max(-100, Math.min(100, parsed));
                                     const nextDual = calcDualLineDiscount({
                                       grossAmount: lineGross,
-                                      normalDiscountPct: nextNorm,
+                                      normalDiscountPct: parsed,
                                       specialDiscountPct: specPct,
+                                      allowNegativeNormal: true,
                                     });
+                                    if (nextDual.wasClampedToZero) {
+                                      setErrorMsg('Discount 0% se kam nahi ho sakta.');
+                                      setNormDiscTextMap((prev) => ({
+                                        ...prev,
+                                        [idx]: nextDual.normalDiscountPct !== 0 ? String(nextDual.normalDiscountPct) : '',
+                                      }));
+                                    }
                                     const copy = [...lineItems];
                                     copy[idx] = {
                                       ...copy[idx],
-                                      normalDiscountPct: nextNorm,
+                                      normalDiscountPct: nextDual.normalDiscountPct,
                                       specialDiscountPct: specPct,
                                       discountAmount: nextDual.totalDiscountAmount,
                                       offerManualOverride: true,
@@ -3764,11 +3955,7 @@ export function SalesView({
                                     ? 'text-emerald-700 font-bold'
                                     : 'text-slate-700'
                                 }`}
-                                title={
-                                  dual.normalDiscountAmount < 0
-                                    ? `Added to Profit Pool: +${dual.negativeNormalPoolAmount.toFixed(2)}`
-                                    : 'Normal Discount Value'
-                                }
+                                title="Normal Discount Value"
                               >
                                 {dual.normalDiscountAmount.toFixed(2)}
                               </span>
@@ -3793,6 +3980,10 @@ export function SalesView({
                                   placeholder="0"
                                   value={specPct > 0 ? specPct : ''}
                                   onKeyDown={(e) => {
+                                    if (e.key === '-' || e.key === 'Minus') {
+                                      e.preventDefault();
+                                      return;
+                                    }
                                     if (e.key === 'Enter') {
                                       e.preventDefault();
                                       const nextProd = document.querySelector<HTMLSelectElement>(
@@ -3811,11 +4002,20 @@ export function SalesView({
                                       grossAmount: lineGross,
                                       normalDiscountPct: normPct,
                                       specialDiscountPct: nextSpec,
+                                      allowNegativeNormal: true,
                                     });
+                                    if (nextDual.wasClampedToZero) {
+                                      setNormDiscTextMap((prev) => {
+                                        if (!(idx in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next[idx];
+                                        return next;
+                                      });
+                                    }
                                     const copy = [...lineItems];
                                     copy[idx] = {
                                       ...copy[idx],
-                                      normalDiscountPct: normPct,
+                                      normalDiscountPct: nextDual.normalDiscountPct,
                                       specialDiscountPct: nextSpec,
                                       discountAmount: nextDual.totalDiscountAmount,
                                       offerManualOverride: true,
@@ -3838,16 +4038,9 @@ export function SalesView({
                               </span>
                             </div>
 
-                            {(dual.totalDiscountAmount > 0 || dual.negativeNormalPoolAmount > 0) && (
-                              <div className="text-right font-mono text-[9.5px] font-semibold leading-none space-y-0.5">
-                                {dual.negativeNormalPoolAmount > 0 && (
-                                  <div className="text-emerald-700">
-                                    +Profit Pool: {dual.negativeNormalPoolAmount.toFixed(2)}
-                                  </div>
-                                )}
-                                <div className="text-teal-700">
-                                  Print: {totalFmt.pctLabel} ({totalFmt.valueLabel})
-                                </div>
+                            {dual.totalDiscountAmount > 0 && (
+                              <div className="text-right font-mono text-[9.5px] font-semibold text-teal-700 leading-none">
+                                Print: {totalFmt.pctLabel} ({totalFmt.valueLabel})
                               </div>
                             )}
                           </div>
@@ -4166,42 +4359,46 @@ export function SalesView({
 
               <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="text-xs text-slate-600 space-y-0.5">
-                  {(draftDiscountBreakdown.total > 0 || draftDiscountBreakdown.negativeNormalPool > 0 || draftDiscountBreakdown.special > 0) && (
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                      <span>
-                        Normal Disc:{' '}
-                        <span
-                          className={`font-mono font-semibold ${
-                            draftDiscountBreakdown.normal < 0 ? 'text-emerald-700' : 'text-blue-800'
-                          }`}
-                        >
-                          {formatMoney(draftDiscountBreakdown.normal, currency)}
-                        </span>
-                      </span>
-                      {draftDiscountBreakdown.negativeNormalPool > 0 && (
-                        <>
-                          <span>·</span>
-                          <span className="font-mono font-semibold text-emerald-700">
-                            +Profit Pool: +{formatMoney(draftDiscountBreakdown.negativeNormalPool, currency)}
-                          </span>
-                        </>
-                      )}
-                      <span>·</span>
-                      <span>
-                        Special Disc:{' '}
-                        <span className="font-mono font-semibold text-amber-800">
-                          {formatMoney(draftDiscountBreakdown.special, currency)}
-                        </span>
-                      </span>
-                      <span>·</span>
-                      <span>
-                        Total (Print):{' '}
-                        <span className="font-mono font-semibold text-teal-800">
+                  {invoiceEntryMode === 'normal' ? (
+                    draftDiscountBreakdown.total > 0 && (
+                      <div className="text-[11px]">
+                        Discount:{' '}
+                        <span className="font-mono font-semibold text-blue-800">
                           {formatDiscountPctAndValue(draftDiscountBreakdown.total, draftDiscountBreakdown.gross).pctLabel} (
                           {formatMoney(draftDiscountBreakdown.total, currency)})
                         </span>
-                      </span>
-                    </div>
+                      </div>
+                    )
+                  ) : (
+                    (draftDiscountBreakdown.total > 0 || draftDiscountBreakdown.negativeNormalPool > 0 || draftDiscountBreakdown.special > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                        <span>
+                          Normal Disc:{' '}
+                          <span
+                            className={`font-mono font-semibold ${
+                              draftDiscountBreakdown.normal < 0 ? 'text-emerald-700' : 'text-blue-800'
+                            }`}
+                          >
+                            {formatMoney(draftDiscountBreakdown.normal, currency)}
+                          </span>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Special Disc:{' '}
+                          <span className="font-mono font-semibold text-amber-800">
+                            {formatMoney(draftDiscountBreakdown.special, currency)}
+                          </span>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Total (Print):{' '}
+                          <span className="font-mono font-semibold text-teal-800">
+                            {formatDiscountPctAndValue(draftDiscountBreakdown.total, draftDiscountBreakdown.gross).pctLabel} (
+                            {formatMoney(draftDiscountBreakdown.total, currency)})
+                          </span>
+                        </span>
+                      </div>
+                    )
                   )}
                   <div>
                     Net Subtotal (TP): <span className="font-mono text-slate-900">{formatMoney(draftSubtotal, currency)}</span> · WHT u/s 236H ({draftWhtMeta.whtRate.toFixed(2)}% — {draftWhtMeta.hasNtn ? 'NTN Saved' : 'No NTN'}):{' '}

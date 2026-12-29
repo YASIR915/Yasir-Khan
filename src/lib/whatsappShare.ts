@@ -86,6 +86,18 @@ export function buildWhatsAppWebUrl(phone: string, message: string): string {
   return `https://wa.me/?text=${encodedText}`;
 }
 
+/**
+ * Direct WhatsApp Web URL (skips the intermediate wa.me landing page on desktop PC).
+ */
+export function buildWhatsAppDirectWebUrl(phone: string, message: string): string {
+  const normalized = normalizeWhatsAppPhone(phone);
+  const encodedText = encodeURIComponent(message.trim());
+  if (normalized) {
+    return `https://web.whatsapp.com/send?phone=${normalized}&text=${encodedText}`;
+  }
+  return `https://web.whatsapp.com/`;
+}
+
 export function buildWhatsAppAppUrl(phone: string, message: string): string {
   const normalized = normalizeWhatsAppPhone(phone);
   const encodedText = encodeURIComponent(message.trim());
@@ -106,6 +118,17 @@ export function downloadPdfFile(file: File): void {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+export function downloadBlobFile(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
     return false;
@@ -116,6 +139,68 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export function canCopyImageToClipboard(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.write === 'function' &&
+    typeof ClipboardItem !== 'undefined'
+  );
+}
+
+export async function copyImageBlobToClipboard(blob: Blob): Promise<boolean> {
+  if (!canCopyImageToClipboard()) return false;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface RecentWhatsAppContact {
+  phone: string;
+  normalized: string;
+  label?: string;
+  usedAt: string;
+}
+
+const RECENT_WA_KEY = 'alharram_wa_recent_recipients_v1';
+
+export function loadRecentWhatsAppRecipients(): RecentWhatsAppContact[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(RECENT_WA_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as RecentWhatsAppContact[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentWhatsAppRecipient(phone: string, label?: string): RecentWhatsAppContact[] {
+  const normalized = normalizeWhatsAppPhone(phone);
+  if (!normalized) return loadRecentWhatsAppRecipients();
+  const existing = loadRecentWhatsAppRecipients().filter((c) => c.normalized !== normalized);
+  const next: RecentWhatsAppContact[] = [
+    {
+      phone: phone.trim(),
+      normalized,
+      label: label?.trim() || undefined,
+      usedAt: new Date().toISOString(),
+    },
+    ...existing,
+  ].slice(0, 8);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(RECENT_WA_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return next;
 }
 
 export function buildDefaultWhatsAppMessage(opts: {
