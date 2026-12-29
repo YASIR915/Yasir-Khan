@@ -65,6 +65,7 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   investments: 'V1',
   investor_portal: 'V2',
   tracking: 'T1',
+  office_geofence_hazri: 'G2',
   tax_register: 'T2',
   team: 'U1',
   audit: 'U2',

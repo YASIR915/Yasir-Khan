@@ -53,6 +53,14 @@ export interface UpdateManagerState {
   history: ReleaseHistoryEntry[];
   unsavedScopes: string[];
   previousCheckpoint: RollbackCheckpoint | null;
+  isNativeApk: boolean;
+}
+
+function detectNativeCapacitorApk(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+  );
 }
 
 const CHECKPOINT_STORAGE_KEY = 'alharram_rollback_checkpoint_v1';
@@ -121,6 +129,7 @@ class SafeUpdateManager {
     history: [...VERSION_HISTORY],
     unsavedScopes: [],
     previousCheckpoint: loadRollbackCheckpoint(),
+    isNativeApk: detectNativeCapacitorApk(),
   };
 
   getState = (): UpdateManagerState => this.state;
@@ -323,6 +332,7 @@ class SafeUpdateManager {
 
       if (shouldShowUpdate) {
         const { dirty, reasons } = this.hasActiveUnsavedWork();
+        const isBundledApkUpdate = this.state.isNativeApk && serverChanged;
         this.emit({
           remoteBuildId: info.buildId,
           latestVersion,
@@ -333,9 +343,11 @@ class SafeUpdateManager {
           hasServerUpdate: serverChanged,
           updateAvailable: true,
           lastCheckedAt: nowIso,
-          status: dirty ? 'waiting_unsaved' : 'ready_to_apply',
+          status: isBundledApkUpdate ? 'available' : dirty ? 'waiting_unsaved' : 'ready_to_apply',
           progressPct: 100,
-          statusMessage: dirty
+          statusMessage: isBundledApkUpdate
+            ? `New APK release ${latestRevision} (Build #${latestBuildNumber}) available on server. Install the updated APK to upgrade bundled offline screens.`
+            : dirty
             ? `Update ${latestRevision} available — paused while editing: ${reasons.join(', ')}`
             : `Update ${latestRevision} (Build #${latestBuildNumber}) downloaded and ready to apply safely.`,
         });

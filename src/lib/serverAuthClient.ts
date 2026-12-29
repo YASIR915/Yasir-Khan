@@ -5,6 +5,19 @@ import {
   APP_SOFTWARE_NAME,
   type ReleaseHistoryEntry,
 } from './version';
+import type {
+  GeofenceEvaluationResult,
+  WorkplaceAttendanceRecord,
+  WorkplaceAttendanceStatus,
+  WorkplaceGeofenceZone,
+  WorkplaceZoneType,
+} from './workplaceGeofenceEngine';
+import {
+  loadLocalDiscountPoolCache,
+  mergeDiscountPoolEntries,
+  saveLocalDiscountPoolCache,
+  type InvoiceDiscountPoolEntry,
+} from './discountPoolEngine';
 
 export interface StaffVaultRecord extends StaffCredentialView {
   passwordSalt: string;
@@ -613,3 +626,189 @@ export async function reviewBookerRecoveryRequest(
   );
   return data.request;
 }
+
+export async function fetchWorkplaceGeofenceData(): Promise<{
+  zones: WorkplaceGeofenceZone[];
+  records: WorkplaceAttendanceRecord[];
+}> {
+  const data = await apiFetch<{
+    zones?: WorkplaceGeofenceZone[];
+    records?: WorkplaceAttendanceRecord[];
+  }>('/api/erp/workplace-geofence-data');
+  return {
+    zones: Array.isArray(data.zones) ? data.zones : [],
+    records: Array.isArray(data.records) ? data.records : [],
+  };
+}
+
+export async function createWorkplaceGeofence(input: {
+  name: string;
+  zoneType: WorkplaceZoneType;
+  address?: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  shiftStart: string;
+  shiftEnd: string;
+  graceMinutes: number;
+  active?: boolean;
+}): Promise<WorkplaceGeofenceZone> {
+  const data = await apiFetch<{ zone: WorkplaceGeofenceZone }>('/api/erp/workplace-geofences', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return data.zone;
+}
+
+export async function updateWorkplaceGeofence(
+  id: string,
+  input: Partial<{
+    name: string;
+    zoneType: WorkplaceZoneType;
+    address: string;
+    lat: number;
+    lng: number;
+    radiusMeters: number;
+    shiftStart: string;
+    shiftEnd: string;
+    graceMinutes: number;
+    active: boolean;
+  }>
+): Promise<WorkplaceGeofenceZone> {
+  const data = await apiFetch<{ zone: WorkplaceGeofenceZone }>(
+    '/api/erp/workplace-geofences/' + encodeURIComponent(id),
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }
+  );
+  return data.zone;
+}
+
+export async function deleteWorkplaceGeofence(id: string): Promise<void> {
+  await apiFetch('/api/erp/workplace-geofences/' + encodeURIComponent(id), {
+    method: 'DELETE',
+  });
+}
+
+export async function submitWorkplaceCheckIn(input: {
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+  zoneId?: string;
+  authMethod?: 'webauthn_fingerprint' | 'gps_verified';
+  notes?: string;
+  dateKey?: string;
+  checkInTime?: string;
+}): Promise<{
+  record: WorkplaceAttendanceRecord;
+  evaluation: GeofenceEvaluationResult;
+  alreadyCheckedIn: boolean;
+}> {
+  return apiFetch('/api/erp/workplace-attendance/check-in', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function submitWorkplaceCheckOut(input: {
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+  notes?: string;
+  dateKey?: string;
+  checkOutTime?: string;
+}): Promise<{
+  record: WorkplaceAttendanceRecord;
+  evaluation: GeofenceEvaluationResult;
+}> {
+  return apiFetch('/api/erp/workplace-attendance/check-out', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function reviewWorkplaceAttendance(
+  id: string,
+  input: {
+    status: WorkplaceAttendanceStatus;
+    reviewNote?: string;
+  }
+): Promise<WorkplaceAttendanceRecord> {
+  const data = await apiFetch<{ record: WorkplaceAttendanceRecord }>(
+    '/api/erp/workplace-attendance/' + encodeURIComponent(id) + '/review',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }
+  );
+  return data.record;
+}
+
+export async function fetchInvoiceDiscountAdjustments(): Promise<InvoiceDiscountPoolEntry[]> {
+  const local = loadLocalDiscountPoolCache();
+  try {
+    const data = await apiFetch<{ entries?: InvoiceDiscountPoolEntry[] }>('/api/erp/invoice-discounts');
+    const serverEntries = Array.isArray(data.entries) ? data.entries : [];
+    const merged = mergeDiscountPoolEntries(serverEntries, local);
+    saveLocalDiscountPoolCache(merged);
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+export async function saveInvoiceDiscountBreakdown(
+  entry: InvoiceDiscountPoolEntry
+): Promise<InvoiceDiscountPoolEntry> {
+  const local = loadLocalDiscountPoolCache();
+  const nextLocal = mergeDiscountPoolEntries([entry], local);
+  saveLocalDiscountPoolCache(nextLocal);
+  try {
+    const data = await apiFetch<{ entry: InvoiceDiscountPoolEntry }>('/api/erp/invoice-discounts', {
+      method: 'POST',
+      body: JSON.stringify(entry),
+    });
+    if (data.entry) {
+      saveLocalDiscountPoolCache(mergeDiscountPoolEntries([data.entry], nextLocal));
+      return data.entry;
+    }
+  } catch {
+    // Keep saved in local cache when offline or unauthenticated
+  }
+  return entry;
+}
+
+export async function setInvoiceDiscountPoolStatus(
+  invoiceId: string,
+  status: 'active' | 'void'
+): Promise<void> {
+  if (!invoiceId) return;
+  const local = loadLocalDiscountPoolCache();
+  const updated = local.map((e) =>
+    e.invoiceId === invoiceId ? { ...e, status, updatedAt: new Date().toISOString() } : e
+  );
+  saveLocalDiscountPoolCache(updated);
+  try {
+    await apiFetch('/api/erp/invoice-discounts/' + encodeURIComponent(invoiceId) + '/status', {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
+  } catch {
+    // Best effort
+  }
+}
+
+export async function deleteInvoiceDiscountBreakdown(invoiceId: string): Promise<void> {
+  if (!invoiceId) return;
+  const local = loadLocalDiscountPoolCache();
+  saveLocalDiscountPoolCache(local.filter((e) => e.invoiceId !== invoiceId));
+  try {
+    await apiFetch('/api/erp/invoice-discounts/' + encodeURIComponent(invoiceId), {
+      method: 'DELETE',
+    });
+  } catch {
+    // Best effort
+  }
+}
+

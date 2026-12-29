@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Ban,
@@ -48,6 +48,13 @@ import {
 } from '../../lib/importExport';
 import { formatMoney, rbac } from '../../lib/rbac';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
+import {
+  flattenDiscountReportRows,
+  summarizeDiscountClaims,
+  type DiscountClaimViewMode,
+  type InvoiceDiscountPoolEntry,
+} from '../../lib/discountPoolEngine';
+import { fetchInvoiceDiscountAdjustments } from '../../lib/serverAuthClient';
 
 interface CustomerClaimsViewProps {
   role: UserRole;
@@ -65,7 +72,7 @@ interface CustomerClaimsViewProps {
   onOpenSettlementForClaim: (claimId: string) => void;
 }
 
-type ClaimTab = 'register' | 'company' | 'party';
+type ClaimTab = 'register' | 'company' | 'party' | 'discount_report';
 
 const WAITING_PRESETS = [20, 25, 30] as const;
 
@@ -91,6 +98,126 @@ export function CustomerClaimsView({
 
   const [tab, setTab] = useState<ClaimTab>('register');
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [discountPoolEntries, setDiscountPoolEntries] = useState<InvoiceDiscountPoolEntry[]>([]);
+  const [discountLoading, setDiscountLoading] = useState(false);
+  const [discountViewMode, setDiscountViewMode] = useState<DiscountClaimViewMode>('both');
+  const [discFromDate, setDiscFromDate] = useState('');
+  const [discToDate, setDiscToDate] = useState('');
+  const [discCompanyFilter, setDiscCompanyFilter] = useState('ALL');
+  const [discSearch, setDiscSearch] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setDiscountLoading(true);
+    fetchInvoiceDiscountAdjustments()
+      .then((entries) => {
+        if (active) setDiscountPoolEntries(entries);
+      })
+      .finally(() => {
+        if (active) setDiscountLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, invoices.length]);
+
+  const discountReportRows = useMemo(
+    () =>
+      flattenDiscountReportRows(discountPoolEntries, {
+        fromDate: discFromDate,
+        toDate: discToDate,
+        company: discCompanyFilter,
+        search: discSearch,
+      }),
+    [discountPoolEntries, discFromDate, discToDate, discCompanyFilter, discSearch]
+  );
+
+  const discountSummary = useMemo(
+    () => summarizeDiscountClaims(discountReportRows),
+    [discountReportRows]
+  );
+
+  const handleExportDiscountReport = (kind: 'excel' | 'pdf' | 'whatsapp') => {
+    const modeLabel: Record<DiscountClaimViewMode, string> = {
+      normal: 'Normal Discount & Bonus',
+      special: 'Special Discount',
+      both: 'Normal + Special (Separate)',
+      combined: 'Combined (Invoice Print)',
+    };
+    let headers: string[] = [];
+    let rows: Array<Array<string | number>> = [];
+    if (discountViewMode === 'normal') {
+      headers = ['Date', 'Inv #', 'Party', 'Item', 'Company', 'Qty', 'Bonus', 'Normal %', 'Normal Amt', '- Pool (+Profit)'];
+      rows = discountReportRows.map((r) => [
+        r.issueDate,
+        r.invoiceNumber,
+        r.customerName,
+        r.productName,
+        r.company,
+        r.qty,
+        r.bonus,
+        `${r.normalDiscountPct}%`,
+        r.normalDiscountAmount.toFixed(2),
+        r.negativeNormalPoolAmount.toFixed(2),
+      ]);
+    } else if (discountViewMode === 'special') {
+      headers = ['Date', 'Inv #', 'Party', 'Item', 'Company', 'Qty', 'Gross', 'Special %', 'Special Amt'];
+      rows = discountReportRows.map((r) => [
+        r.issueDate,
+        r.invoiceNumber,
+        r.customerName,
+        r.productName,
+        r.company,
+        r.qty,
+        r.grossAmount.toFixed(2),
+        `${r.specialDiscountPct}%`,
+        r.specialDiscountAmount.toFixed(2),
+      ]);
+    } else if (discountViewMode === 'combined') {
+      headers = ['Date', 'Inv #', 'Party', 'Item', 'Company', 'Qty', 'Bonus', 'Print %', 'Print Disc', 'Profit Effect'];
+      rows = discountReportRows.map((r) => [
+        r.issueDate,
+        r.invoiceNumber,
+        r.customerName,
+        r.productName,
+        r.company,
+        r.qty,
+        r.bonus,
+        `${r.totalDiscountPct}%`,
+        r.totalDiscountAmount.toFixed(2),
+        r.profitEffect.toFixed(2),
+      ]);
+    } else {
+      headers = ['Date', 'Inv #', 'Party', 'Item', 'Company', 'Qty', 'Bonus', 'Normal %', 'Normal Amt', 'Special %', 'Special Amt', 'Print %', 'Print Amt'];
+      rows = discountReportRows.map((r) => [
+        r.issueDate,
+        r.invoiceNumber,
+        r.customerName,
+        r.productName,
+        r.company,
+        r.qty,
+        r.bonus,
+        `${r.normalDiscountPct}%`,
+        r.normalDiscountAmount.toFixed(2),
+        `${r.specialDiscountPct}%`,
+        r.specialDiscountAmount.toFixed(2),
+        `${r.totalDiscountPct}%`,
+        r.totalDiscountAmount.toFixed(2),
+      ]);
+    }
+    const file = `discount_bonus_report_${discountViewMode}_${todayIso}`;
+    const title = `Discount & Bonus Claim Report — ${modeLabel[discountViewMode]}`;
+    const subtitle = `- Normal Pool (+Profit): ${formatMoney(discountSummary.totalNegativeNormalPool, currency)} · Special: ${formatMoney(discountSummary.totalSpecial, currency)} · Combined Print: ${formatMoney(discountSummary.totalCombinedPrinted, currency)} · Bonus Qty: ${discountSummary.totalBonusQty}`;
+    if (kind === 'excel') exportReportToExcel(file, 'DiscountReport', headers, rows);
+    else if (kind === 'pdf') exportReportToPdf(file, companyName, title, subtitle, headers, rows);
+    else {
+      openWhatsAppPdf({
+        title,
+        subtitle,
+        buildFile: () => createReportPdfFile(file, companyName, title, subtitle, headers, rows),
+      });
+    }
+  };
 
   // Create form state
   const [claimDate, setClaimDate] = useState(todayIso);
@@ -456,7 +583,7 @@ export function CustomerClaimsView({
       {/* Main layout */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* New Customer Claim Form */}
-        {canManage && (
+        {canManage && tab !== 'discount_report' && (
           <section className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -744,14 +871,15 @@ export function CustomerClaimsView({
         )}
 
         {/* Register & Summaries */}
-        <section className={`${canManage ? 'xl:col-span-8' : 'xl:col-span-12'} bg-white border border-slate-200 rounded-xl overflow-hidden`}>
+        <section className={`${canManage && tab !== 'discount_report' ? 'xl:col-span-8' : 'xl:col-span-12'} bg-white border border-slate-200 rounded-xl overflow-hidden`}>
           {/* Header tabs + exports */}
           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
               {([
                 ['register', 'Claims Register'],
                 ['company', 'Company Summary'],
                 ['party', 'Party Summary'],
+                ['discount_report', 'Discount & Bonus Report'],
               ] as const).map(([key, label]) => (
                 <button
                   key={key}
@@ -769,8 +897,8 @@ export function CustomerClaimsView({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleExport('excel')}
-                disabled={filteredClaims.length === 0}
+                onClick={() => (tab === 'discount_report' ? handleExportDiscountReport('excel') : handleExport('excel'))}
+                disabled={tab === 'discount_report' ? discountReportRows.length === 0 : filteredClaims.length === 0}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -778,8 +906,8 @@ export function CustomerClaimsView({
               </button>
               <button
                 type="button"
-                onClick={() => handleExport('pdf')}
-                disabled={filteredClaims.length === 0}
+                onClick={() => (tab === 'discount_report' ? handleExportDiscountReport('pdf') : handleExport('pdf'))}
+                disabled={tab === 'discount_report' ? discountReportRows.length === 0 : filteredClaims.length === 0}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg"
               >
                 <FileText className="w-3.5 h-3.5" />
@@ -787,8 +915,8 @@ export function CustomerClaimsView({
               </button>
               <button
                 type="button"
-                onClick={() => handleExport('whatsapp')}
-                disabled={filteredClaims.length === 0}
+                onClick={() => (tab === 'discount_report' ? handleExportDiscountReport('whatsapp') : handleExport('whatsapp'))}
+                disabled={tab === 'discount_report' ? discountReportRows.length === 0 : filteredClaims.length === 0}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
@@ -1050,6 +1178,251 @@ export function CustomerClaimsView({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {tab === 'discount_report' && (
+            <div className="space-y-4 p-4">
+              {/* View mode toggles */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
+                  {([
+                    ['normal', 'Normal (Disc + Bonus)'],
+                    ['special', 'Special Discount'],
+                    ['both', 'Both (Separate)'],
+                    ['combined', 'Combined (Print)'],
+                  ] as const).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setDiscountViewMode(mode)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                        discountViewMode === mode
+                          ? 'bg-teal-700 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {discountLoading
+                    ? 'Refreshing pool...'
+                    : `${discountSummary.invoiceCount} inv · ${discountSummary.lineCount} lines`}
+                </span>
+              </div>
+
+              {/* KPI Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+                  <div className="text-[10.5px] font-medium text-emerald-800">− Normal Pool (+Profit)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-emerald-700 tabular-nums">
+                    +{formatMoney(discountSummary.totalNegativeNormalPool, currency)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+                  <div className="text-[10.5px] font-medium text-blue-800">+ Normal Discount</div>
+                  <div className="mt-1 font-mono text-base font-bold text-blue-900 tabular-nums">
+                    {formatMoney(discountSummary.totalPositiveNormal, currency)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                  <div className="text-[10.5px] font-medium text-amber-800">Special Discount</div>
+                  <div className="mt-1 font-mono text-base font-bold text-amber-900 tabular-nums">
+                    {formatMoney(discountSummary.totalSpecial, currency)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-3">
+                  <div className="text-[10.5px] font-medium text-teal-800">Combined (Print Total)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-teal-900 tabular-nums">
+                    {formatMoney(discountSummary.totalCombinedPrinted, currency)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[10.5px] font-medium text-slate-600">Total Bonus Qty</div>
+                  <div className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                    {discountSummary.totalBonusQty.toLocaleString('en-PK')}
+                  </div>
+                </div>
+              </div>
+
+              {/* Filter Bar */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={discSearch}
+                    onChange={(e) => setDiscSearch(e.target.value)}
+                    placeholder="Search invoice #, party, item, company..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <select
+                  value={discCompanyFilter}
+                  onChange={(e) => setDiscCompanyFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="ALL">All Companies</option>
+                  {companies.map((c) => (
+                    <option key={c} value={c.toUpperCase()}>{c}</option>
+                  ))}
+                  <option value="GENERAL">GENERAL</option>
+                </select>
+                <input
+                  type="date"
+                  value={discFromDate}
+                  onChange={(e) => setDiscFromDate(e.target.value)}
+                  aria-label="Discount report from date"
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="date"
+                  value={discToDate}
+                  onChange={(e) => setDiscToDate(e.target.value)}
+                  aria-label="Discount report to date"
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+                {(discFromDate || discToDate || discCompanyFilter !== 'ALL' || discSearch) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscFromDate('');
+                      setDiscToDate('');
+                      setDiscCompanyFilter('ALL');
+                      setDiscSearch('');
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {/* Dynamic Table */}
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="py-2.5 px-3 font-medium">Date</th>
+                      <th className="py-2.5 px-3 font-medium">Inv #</th>
+                      <th className="py-2.5 px-3 font-medium">Party</th>
+                      <th className="py-2.5 px-3 font-medium">Item</th>
+                      <th className="py-2.5 px-3 font-medium">Company</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Qty</th>
+                      {discountViewMode !== 'special' && (
+                        <th className="py-2.5 px-3 font-medium text-right">Bonus</th>
+                      )}
+                      {(discountViewMode === 'normal' || discountViewMode === 'both') && (
+                        <>
+                          <th className="py-2.5 px-3 font-medium text-right">Normal %</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Normal Amt</th>
+                        </>
+                      )}
+                      {discountViewMode === 'normal' && (
+                        <th className="py-2.5 px-3 font-medium text-right">− Pool (+Profit)</th>
+                      )}
+                      {(discountViewMode === 'special' || discountViewMode === 'both') && (
+                        <>
+                          <th className="py-2.5 px-3 font-medium text-right">Special %</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Special Amt</th>
+                        </>
+                      )}
+                      {(discountViewMode === 'both' || discountViewMode === 'combined') && (
+                        <>
+                          <th className="py-2.5 px-3 font-medium text-right">Print %</th>
+                          <th className="py-2.5 px-3 font-medium text-right">Print Disc</th>
+                        </>
+                      )}
+                      {discountViewMode === 'combined' && (
+                        <th className="py-2.5 px-3 font-medium text-right">Profit Effect</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {discountReportRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={13} className="p-8 text-center text-slate-500">
+                          No saved invoice discount records match the current filters. Save a new Sales Invoice with Normal / Special discount or Bonus to track it here.
+                        </td>
+                      </tr>
+                    ) : (
+                      discountReportRows.map((r, idx) => (
+                        <tr key={`${r.entryId}_${idx}`} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">{r.issueDate}</td>
+                          <td className="py-2.5 px-3 font-mono font-medium text-slate-900 whitespace-nowrap">{r.invoiceNumber}</td>
+                          <td className="py-2.5 px-3 text-slate-800">{r.customerName}</td>
+                          <td className="py-2.5 px-3 text-slate-800">{r.productName}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{r.company}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">{r.qty}</td>
+                          {discountViewMode !== 'special' && (
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                              {r.bonus > 0 ? r.bonus : '—'}
+                            </td>
+                          )}
+                          {(discountViewMode === 'normal' || discountViewMode === 'both') && (
+                            <>
+                              <td
+                                className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                                  r.normalDiscountPct < 0 ? 'text-emerald-700' : 'text-blue-800'
+                                }`}
+                              >
+                                {r.normalDiscountPct}%
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                                  r.normalDiscountAmount < 0 ? 'text-emerald-700' : 'text-blue-800'
+                                }`}
+                              >
+                                {r.normalDiscountAmount.toFixed(2)}
+                              </td>
+                            </>
+                          )}
+                          {discountViewMode === 'normal' && (
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-700">
+                              {r.negativeNormalPoolAmount > 0 ? `+${r.negativeNormalPoolAmount.toFixed(2)}` : '—'}
+                            </td>
+                          )}
+                          {(discountViewMode === 'special' || discountViewMode === 'both') && (
+                            <>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-800 font-semibold">
+                                {r.specialDiscountPct}%
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-800 font-semibold">
+                                {r.specialDiscountAmount.toFixed(2)}
+                              </td>
+                            </>
+                          )}
+                          {(discountViewMode === 'both' || discountViewMode === 'combined') && (
+                            <>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-teal-800 font-semibold">
+                                {r.totalDiscountPct}%
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-teal-800 font-semibold">
+                                {r.totalDiscountAmount.toFixed(2)}
+                              </td>
+                            </>
+                          )}
+                          {discountViewMode === 'combined' && (
+                            <td
+                              className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold ${
+                                r.profitEffect > 0
+                                  ? 'text-emerald-700'
+                                  : r.profitEffect < 0
+                                  ? 'text-red-700'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {r.profitEffect > 0 ? `+${r.profitEffect.toFixed(2)}` : r.profitEffect.toFixed(2)}
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </section>

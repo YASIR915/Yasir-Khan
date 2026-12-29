@@ -37,6 +37,23 @@ const MODULE_RICH_META: Record<
   ModuleId,
   { subtitle: string; keywords: string[]; categoryOverride?: FeatureSearchCategory }
 > = {
+  office_geofence_hazri: {
+    subtitle: 'Store, Warehouse & Office GPS geofence check-in/out hazri, late rules & reports',
+    keywords: [
+      'geofence',
+      'geofencing',
+      'store hazri',
+      'office hazri',
+      'warehouse hazri',
+      'attendance',
+      'check in',
+      'check out',
+      'chutti',
+      'gps hazri',
+      'indoor staff',
+      'g2',
+    ],
+  },
   salesman_new: {
     subtitle: 'Create a new Salesman or Booker with strict auto-generated SM-0001 code',
     keywords: ['salesman', 'new salesman', 'booker', 'sm code', 'auto code', 'salesman master', 'm1'],

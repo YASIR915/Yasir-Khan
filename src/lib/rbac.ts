@@ -73,10 +73,12 @@ export const MR_ONLY_ALLOWED_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(
   'mr_sales',
   'returns_hub',
   'field_recovery',
+  'office_geofence_hazri',
 ]);
 
 export const WAREHOUSE_ONLY_MODULES: ModuleId[] = [
   'warehouse_receipts',
+  'office_geofence_hazri',
   'ccv_warehouse',
   'ccv_pending',
   'ccv_handed_over',
@@ -176,6 +178,7 @@ export function canAccessModule(
     case 'items':
     case 'profit':
     case 'tracking':
+    case 'office_geofence_hazri':
     case 'audit':
     case 'backup':
       return role === 'admin' || role === 'manager';

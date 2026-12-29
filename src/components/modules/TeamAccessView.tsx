@@ -1680,6 +1680,21 @@ export function TeamAccessView({ actor, currentUid, salesReps = [], onWorkspaceR
                       onClick={() =>
                         setCredForm({
                           ...credForm,
+                          department: 'Store & Office',
+                          jobTitle: credForm.jobTitle || 'Store / Office Staff',
+                          customAccess: true,
+                          allowedModules: ['office_geofence_hazri'],
+                        })
+                      }
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800"
+                    >
+                      Store / Office (Hazri Only)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCredForm({
+                          ...credForm,
                           customAccess: true,
                           allowedModules: [...BOOKER_ONLY_MODULES],
                         })

@@ -342,3 +342,67 @@ export function formatDiscountPctAndValue(
   };
 }
 
+export interface DualDiscountResult {
+  grossAmount: number;
+  normalDiscountPct: number;
+  normalDiscountAmount: number;
+  /** Positive magnitude when normalDiscountPct is negative (e.g. -5% -> +50 added to profit pool) */
+  negativeNormalPoolAmount: number;
+  specialDiscountPct: number;
+  specialDiscountAmount: number;
+  /** Sum of all positive discounts (normal if > 0 + special), deducted from profit */
+  positiveDiscountAmount: number;
+  /** Net impact on profit (+ adds to profit, - less from profit) */
+  profitDiscountEffect: number;
+  totalDiscountPct: number;
+  totalDiscountAmount: number;
+}
+
+/**
+ * Computes Normal Discount (supports negative e.g. -5% to add margin into the Profit Pool)
+ * + Special Discount independently on line gross, then combines them into one printed
+ * discount % and value (e.g. -5% Normal + 20% Special = 15% total on Print/PDF).
+ */
+export function calcDualLineDiscount(params: {
+  grossAmount: number;
+  normalDiscountPct?: number;
+  specialDiscountPct?: number;
+}): DualDiscountResult {
+  const gross = Math.max(0, Number(params.grossAmount) || 0);
+  const normalDiscountPct = Math.max(-100, Math.min(100, Number(params.normalDiscountPct) || 0));
+  const specialDiscountPct = Math.max(0, Math.min(100, Number(params.specialDiscountPct) || 0));
+
+  const rawNorm = Math.round(((gross * normalDiscountPct) / 100) * 100) / 100;
+  const rawSpec = Math.round(((gross * specialDiscountPct) / 100) * 100) / 100;
+
+  // Keep signed normal discount exact; cap positive special discount so total never exceeds gross
+  const normalDiscountAmount = normalDiscountPct >= 0 ? Math.min(gross, rawNorm) : rawNorm;
+  const maxAllowedSpec = Math.max(0, Math.round((gross - Math.max(0, normalDiscountAmount)) * 100) / 100);
+  const specialDiscountAmount = Math.min(maxAllowedSpec, rawSpec);
+
+  const negativeNormalPoolAmount =
+    normalDiscountAmount < 0 ? Math.round(Math.abs(normalDiscountAmount) * 100) / 100 : 0;
+  const positiveDiscountAmount =
+    Math.round(((normalDiscountAmount > 0 ? normalDiscountAmount : 0) + specialDiscountAmount) * 100) / 100;
+  const profitDiscountEffect = Math.round((negativeNormalPoolAmount - positiveDiscountAmount) * 100) / 100;
+
+  // Printed / Firestore discountAmount is non-negative net discount (e.g. -50 + 200 = 150 -> 15%)
+  const signedCombined = Math.round((normalDiscountAmount + specialDiscountAmount) * 100) / 100;
+  const totalDiscountAmount = Math.max(0, Math.min(gross, signedCombined));
+  const totalDiscountPct = calcDiscountPct(totalDiscountAmount, gross);
+
+  return {
+    grossAmount: gross,
+    normalDiscountPct,
+    normalDiscountAmount,
+    negativeNormalPoolAmount,
+    specialDiscountPct,
+    specialDiscountAmount,
+    positiveDiscountAmount,
+    profitDiscountEffect,
+    totalDiscountPct,
+    totalDiscountAmount,
+  };
+}
+
+

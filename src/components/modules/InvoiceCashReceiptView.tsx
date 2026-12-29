@@ -514,8 +514,17 @@ export function InvoiceCashReceiptView({
                     Due: <span className="font-mono">{selectedInvoice.dueDate || '—'}</span>
                   </div>
                   {selectedInvoice.accountOn === 'fake' && selectedInvoice.settlementPartyName && (
-                    <div className="text-[11px] font-medium text-amber-800 mt-1">
-                      Dual Account: Settled to <strong>{selectedInvoice.settlementPartyName}</strong>
+                    <div
+                      className={`text-[11px] font-medium mt-1 ${
+                        selectedInvoice.settlementPartyType?.toLowerCase() === 'med.rep'
+                          ? 'text-teal-800'
+                          : 'text-amber-800'
+                      }`}
+                    >
+                      {selectedInvoice.settlementPartyType?.toLowerCase() === 'med.rep'
+                        ? 'Med.Rep Account: Payment charged to '
+                        : 'Dual Account: Settled to '}
+                      <strong>{selectedInvoice.settlementPartyName}</strong>
                     </div>
                   )}
                 </div>

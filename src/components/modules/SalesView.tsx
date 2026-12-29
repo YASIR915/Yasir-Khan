@@ -85,6 +85,7 @@ import {
 import {
   calcDiscountAmountFromPct,
   calcDiscountPct,
+  calcDualLineDiscount,
   findPartyRateContract,
   formatDiscountPctAndValue,
   loadPartyRateContracts,
@@ -117,9 +118,15 @@ import {
   resolveWhtRateForParty,
 } from '../../lib/taxEngine';
 import {
+  buildCustomMedRepParty,
+  buildMedRepSettlementParties,
   buildUnifiedPartyList,
+  isMedRepSettlement,
   matchesPartyFilter,
+  MED_REP_SETTLEMENT_TYPE,
   resolveInvoiceParties,
+  type AccountOnFilterMode,
+  type AccountOnSelectMode,
   UnifiedParty,
 } from '../../lib/dualAccount';
 import { DualAccountConfigModal } from '../DualAccountConfigModal';
@@ -134,6 +141,12 @@ import {
   saveCustomer,
   updateInvoiceStatus,
 } from '../../lib/erpService';
+import { buildDiscountPoolEntry } from '../../lib/discountPoolEngine';
+import {
+  deleteInvoiceDiscountBreakdown,
+  saveInvoiceDiscountBreakdown,
+  setInvoiceDiscountPoolStatus,
+} from '../../lib/serverAuthClient';
 import {
   createDistributionInvoicePdfFile,
   exportBulkDistributionInvoicesPdf,
@@ -202,6 +215,8 @@ interface DraftInvoiceLine {
   quantity: number;
   bonus: number;
   cartons: number;
+  normalDiscountPct?: number;
+  specialDiscountPct?: number;
   discountAmount: number;
   appliedOfferId?: string;
   appliedOfferNumber?: string;
@@ -246,7 +261,7 @@ export function SalesView({
   const [convertPreselectId, setConvertPreselectId] = useState<string>('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
-  const [accountOnFilter, setAccountOnFilter] = useState<'ALL' | 'normal' | 'fake'>('ALL');
+  const [accountOnFilter, setAccountOnFilter] = useState<AccountOnFilterMode>('ALL');
   const [originalPartyFilter, setOriginalPartyFilter] = useState('');
   const [settlementPartyFilter, setSettlementPartyFilter] = useState('');
   const [dualModalParty, setDualModalParty] = useState<UnifiedParty | null>(null);
@@ -285,8 +300,11 @@ export function SalesView({
   // Invoice Modal
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
-  const [draftAccountOn, setDraftAccountOn] = useState<AccountOnMode>('normal');
+  const [draftAccountMode, setDraftAccountMode] = useState<AccountOnSelectMode>('normal');
+  const draftAccountOn: AccountOnMode = draftAccountMode === 'normal' ? 'normal' : 'fake';
   const [draftSettlementPartyId, setDraftSettlementPartyId] = useState('');
+  const [draftMedRepId, setDraftMedRepId] = useState('');
+  const [draftCustomMedRepName, setDraftCustomMedRepName] = useState('');
   const [bookerName, setBookerName] = useState('');
   const [selectedBookerObj, setSelectedBookerObj] = useState<SalesmanDocument | null>(null);
   const [salesmanName, setSalesmanName] = useState('');
@@ -296,6 +314,7 @@ export function SalesView({
   const [invoiceStatus, setInvoiceStatus] = useState<InvoiceStatus>('draft');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [lineItems, setLineItems] = useState<DraftInvoiceLine[]>([]);
+  const [normDiscTextMap, setNormDiscTextMap] = useState<Record<number, string>>({});
   const [activeHistoryLineIdx, setActiveHistoryLineIdx] = useState<number | null>(null);
   const [historyScope, setHistoryScope] = useState<'party' | 'all'>('party');
   const [invoiceLocks, setInvoiceLocks] = useState<InvoiceLockConfig>(() => loadInvoiceLocks(actor.uid));
@@ -375,6 +394,10 @@ export function SalesView({
   const unifiedParties = useMemo(
     () => buildUnifiedPartyList(customers, distributionSales),
     [customers, distributionSales]
+  );
+  const medRepParties = useMemo(
+    () => buildMedRepSettlementParties(salesReps),
+    [salesReps]
   );
 
   const salesmanOptions = useMemo(() => {
@@ -533,6 +556,7 @@ export function SalesView({
             originalName: resolved.originalName,
             settlementCode: resolved.settlementCode,
             settlementName: resolved.settlementName,
+            settlementPartyType: resolved.printedType,
             accountOn: resolved.accountOn,
           },
           {
@@ -606,11 +630,13 @@ export function SalesView({
 
   const syncDraftDualFromCustomer = (custId: string) => {
     const cust = customers.find((c) => c.id === custId);
+    setDraftMedRepId('');
+    setDraftCustomMedRepName('');
     if (cust?.accountOn === 'fake' && cust.settlementPartyName) {
-      setDraftAccountOn('fake');
+      setDraftAccountMode('fake');
       setDraftSettlementPartyId(cust.settlementPartyId || '');
     } else {
-      setDraftAccountOn('normal');
+      setDraftAccountMode('normal');
       setDraftSettlementPartyId('');
     }
   };
@@ -657,9 +683,16 @@ export function SalesView({
       const r = resolved[idx];
       if (!r) return li;
       if (r.appliedOffer) {
+        const offerGross = Math.max(0, li.quantity) * (Number(r.eligibleQty ? li.unitPrice : li.unitPrice) || 0);
+        const autoOfferDiscPct =
+          !li.offerManualOverride && offerGross > 0 && r.discountAmount > 0
+            ? calcDiscountPct(r.discountAmount, offerGross)
+            : 0;
         return {
           ...li,
           bonus: li.offerManualOverride ? li.bonus : r.bonusQty,
+          normalDiscountPct: li.offerManualOverride ? li.normalDiscountPct : autoOfferDiscPct,
+          specialDiscountPct: li.offerManualOverride ? li.specialDiscountPct : 0,
           discountAmount: li.offerManualOverride ? li.discountAmount : r.discountAmount,
           appliedOfferId: r.appliedOffer.id,
           appliedOfferNumber: r.appliedOffer.offerNumber,
@@ -675,6 +708,8 @@ export function SalesView({
       return {
         ...li,
         bonus: li.offerManualOverride ? li.bonus : 0,
+        normalDiscountPct: li.offerManualOverride ? li.normalDiscountPct : 0,
+        specialDiscountPct: li.offerManualOverride ? li.specialDiscountPct : 0,
         discountAmount: li.offerManualOverride ? li.discountAmount : 0,
         appliedOfferId: undefined,
         appliedOfferNumber: undefined,
@@ -764,10 +799,13 @@ export function SalesView({
         quantity: 1,
         bonus: 0,
         cartons: 0,
+        normalDiscountPct: 0,
+        specialDiscountPct: 0,
         discountAmount: 0,
       },
     ];
     setLineItems(initialLines);
+    setNormDiscTextMap({});
     setShowInvoiceModal(true);
   };
 
@@ -786,10 +824,12 @@ export function SalesView({
       const nextTp = !li.priceLocked && contract.contractTp > 0 ? contract.contractTp : li.unitPrice;
       const nextMrp = !li.priceLocked && contract.contractTp > 0 ? calcMrpFromTp(contract.contractTp) : li.mrp;
       const pct = contract.contractDiscountPct || 0;
-      const nextDisc =
-        !li.offerManualOverride && pct > 0
-          ? Math.round(nextTp * Math.max(1, li.quantity) * (pct / 100) * 100) / 100
-          : li.discountAmount;
+      const nextGross = Math.max(0, nextTp * Math.max(1, li.quantity));
+      const useContractDisc = !li.offerManualOverride && pct > 0;
+      const dual = useContractDisc
+        ? calcDualLineDiscount({ grossAmount: nextGross, normalDiscountPct: pct, specialDiscountPct: 0 })
+        : null;
+      const nextDisc = dual ? dual.totalDiscountAmount : li.discountAmount;
       const noteParts: string[] = [];
       if (!li.priceLocked && contract.contractTp > 0) noteParts.push(`TP ${contract.contractTp}`);
       if (pct > 0) noteParts.push(`Disc ${pct}%`);
@@ -800,6 +840,8 @@ export function SalesView({
         ...li,
         unitPrice: nextTp,
         mrp: nextMrp,
+        normalDiscountPct: dual ? pct : li.normalDiscountPct,
+        specialDiscountPct: dual ? 0 : li.specialDiscountPct,
         discountAmount: nextDisc,
         contractRateApplied: true,
         contractRateNote: noteParts.join(' · '),
@@ -820,9 +862,27 @@ export function SalesView({
       const cust = customers.find((c) => c.id === inv.customerId);
       const custId = cust?.id || inv.customerId || customers[0]?.id || '';
       setSelectedCustomerId(custId);
-      if (inv.accountOn === 'fake' && inv.settlementPartyId) {
-        setDraftAccountOn('fake');
+      if (isMedRepSettlement(inv)) {
+        setDraftAccountMode('med_rep');
+        setDraftSettlementPartyId('');
+        const matchedRep = medRepParties.find(
+          (r) =>
+            (inv.settlementPartyId && r.id === inv.settlementPartyId) ||
+            (inv.settlementPartyCode && r.custCode.toLowerCase() === inv.settlementPartyCode.toLowerCase()) ||
+            (inv.settlementPartyName && r.company.toLowerCase() === inv.settlementPartyName.toLowerCase())
+        );
+        if (matchedRep) {
+          setDraftMedRepId(matchedRep.id);
+          setDraftCustomMedRepName('');
+        } else {
+          setDraftMedRepId('__custom__');
+          setDraftCustomMedRepName(inv.settlementPartyName || '');
+        }
+      } else if (inv.accountOn === 'fake' && inv.settlementPartyId) {
+        setDraftAccountMode('fake');
         setDraftSettlementPartyId(inv.settlementPartyId);
+        setDraftMedRepId('');
+        setDraftCustomMedRepName('');
       } else {
         syncDraftDualFromCustomer(custId);
       }
@@ -864,6 +924,17 @@ export function SalesView({
           quantity: m.quantity,
           bonus: m.bonus,
           cartons: m.cartons,
+          normalDiscountPct:
+            m.discountAmount > 0
+              ? calcDiscountPct(
+                  m.discountAmount,
+                  Math.max(
+                    0,
+                    m.quantity * (locked.isPriceLocked ? locked.tp : m.unitPrice > 0 ? m.unitPrice : locked.tp)
+                  )
+                )
+              : 0,
+          specialDiscountPct: 0,
           discountAmount: m.discountAmount,
           offerManualOverride: m.bonus > 0 || m.discountAmount > 0,
         };
@@ -873,6 +944,7 @@ export function SalesView({
         ? applyOffersToDraftLines(applyContractsToDraftLines(draftLines, custId), custId, todayIso)
         : [];
       setLineItems(finalLines);
+      setNormDiscTextMap({});
       setShowInvoiceModal(true);
       if (matched.length < sourceItems.length) {
         setStatusNotice({
@@ -1058,6 +1130,8 @@ export function SalesView({
         quantity: 1,
         bonus: 0,
         cartons: 0,
+        normalDiscountPct: 0,
+        specialDiscountPct: 0,
         discountAmount: 0,
       },
     ];
@@ -1148,12 +1222,22 @@ export function SalesView({
         return;
       }
     }
-    const chosenSettlement =
-      draftAccountOn === 'fake'
+    const chosenSettlement: UnifiedParty | null =
+      draftAccountMode === 'fake'
         ? unifiedParties.find((p) => p.id === draftSettlementPartyId) || null
+        : draftAccountMode === 'med_rep'
+        ? draftMedRepId === '__custom__'
+          ? draftCustomMedRepName.trim()
+            ? buildCustomMedRepParty(draftCustomMedRepName.trim())
+            : null
+          : medRepParties.find((r) => r.id === draftMedRepId) || null
         : null;
-    if (draftAccountOn === 'fake' && !chosenSettlement) {
-      setErrorMsg('Please select a Payment / Settlement Account party for Fake Account mode.');
+    if (draftAccountMode === 'fake' && !chosenSettlement) {
+      setErrorMsg('Please select a Payment / Settlement Account party for Fake Party mode.');
+      return;
+    }
+    if (draftAccountMode === 'med_rep' && !chosenSettlement) {
+      setErrorMsg('Please select or enter a Medical Rep name for Med.Rep mode.');
       return;
     }
     const validLines = lineItems
@@ -1378,14 +1462,76 @@ export function SalesView({
         notes: invoiceNotes,
         dualAccount: {
           accountOn: draftAccountOn,
-          settlementParty: chosenSettlement,
+          settlementParty: draftAccountMode === 'med_rep' ? null : chosenSettlement,
           settlementPartyId: chosenSettlement?.id,
           settlementPartyCode: chosenSettlement?.custCode,
           settlementPartyName: chosenSettlement?.company,
+          settlementPartyType:
+            draftAccountMode === 'med_rep'
+              ? MED_REP_SETTLEMENT_TYPE
+              : chosenSettlement?.custType,
         },
         items: validLines,
       });
       setShowInvoiceModal(false);
+      // Persist signed Normal (incl. negative -% profit pool) + Special + Bonus breakdown to server/local pool
+      const discountLines = lineItems
+        .map((li) => {
+          const prod = products.find((p) => p.id === li.productId);
+          if (!prod) return null;
+          const locked = resolveLockedBatchForProduct(prod, stockBatches, li.batchNo);
+          const effectiveTp = locked.isPriceLocked ? locked.tp : Math.max(0, li.unitPrice);
+          const qty = Math.max(1, li.quantity);
+          const gross = Math.round(qty * effectiveTp * 100) / 100;
+          const hasSplit = li.normalDiscountPct !== undefined || li.specialDiscountPct !== undefined;
+          const dual = hasSplit
+            ? calcDualLineDiscount({
+                grossAmount: gross,
+                normalDiscountPct: li.normalDiscountPct,
+                specialDiscountPct: li.specialDiscountPct,
+              })
+            : calcDualLineDiscount({
+                grossAmount: gross,
+                normalDiscountPct: calcDiscountPct(li.discountAmount, gross),
+                specialDiscountPct: 0,
+              });
+          const batchMatch = stockBatches.find(
+            (b) =>
+              (b.prodCode && prod.sku && b.prodCode.trim().toLowerCase() === prod.sku.trim().toLowerCase()) ||
+              (b.prodName && prod.name && b.prodName.trim().toLowerCase() === prod.name.trim().toLowerCase())
+          );
+          return {
+            productId: prod.id,
+            sku: prod.sku,
+            productName: prod.name,
+            company: (batchMatch?.company || prod.category || 'GENERAL').toUpperCase(),
+            qty,
+            bonus: Math.max(0, li.bonus),
+            tp: effectiveTp,
+            grossAmount: gross,
+            normalDiscountPct: dual.normalDiscountPct,
+            normalDiscountAmount: dual.normalDiscountAmount,
+            specialDiscountPct: dual.specialDiscountPct,
+            specialDiscountAmount: dual.specialDiscountAmount,
+            totalDiscountPct: dual.totalDiscountPct,
+            totalDiscountAmount: dual.totalDiscountAmount,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      if (discountLines.length > 0) {
+        const poolEntry = buildDiscountPoolEntry({
+          invoiceId: createdId,
+          invoiceNumber: assignedInvoiceNumber,
+          issueDate,
+          customerId: customer.id,
+          customerCode: customer.custCode,
+          customerName: customer.company || customer.name,
+          salesmanName: selectedSalesmanObj?.name || salesmanName || undefined,
+          createdBy: actor.displayName,
+          lines: discountLines,
+        });
+        void saveInvoiceDiscountBreakdown(poolEntry);
+      }
       const q = await getOfflineQueue();
       const queuedOffline = q.some((it) => it.kind === 'create_invoice' && it.payload.clientDocId === createdId);
 
@@ -1541,6 +1687,11 @@ export function SalesView({
     setStatusNotice(null);
     try {
       await updateInvoiceStatus(actor, inv, next);
+      if (next === 'void') {
+        void setInvoiceDiscountPoolStatus(inv.id, 'void');
+      } else if (inv.status === 'void') {
+        void setInvoiceDiscountPoolStatus(inv.id, 'active');
+      }
       let cashBookNote = '';
       if (cust?.cashOnly && next === 'paid' && inv.status !== 'paid' && inv.totalAmount > 0) {
         const resolved = resolveInvoiceParties(inv, unifiedParties);
@@ -1764,17 +1915,48 @@ export function SalesView({
     }
   };
 
-  const draftSubtotal = lineItems.reduce((sum, li) => {
-    const prod = products.find((p) => p.id === li.productId);
-    const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
-    const effectiveTp = locked?.isPriceLocked ? locked.tp : li.unitPrice;
-    return sum + Math.max(0, li.quantity * effectiveTp - li.discountAmount);
-  }, 0);
+  const draftDiscountBreakdown = lineItems.reduce(
+    (acc, li) => {
+      const prod = products.find((p) => p.id === li.productId);
+      const locked = prod ? resolveLockedBatchForProduct(prod, stockBatches, li.batchNo) : null;
+      const effectiveTp = locked?.isPriceLocked ? locked.tp : li.unitPrice;
+      const gross = Math.max(0, li.quantity) * Math.max(0, effectiveTp);
+      const hasSplit = li.normalDiscountPct !== undefined || li.specialDiscountPct !== undefined;
+      const dual = hasSplit
+        ? calcDualLineDiscount({
+            grossAmount: gross,
+            normalDiscountPct: li.normalDiscountPct,
+            specialDiscountPct: li.specialDiscountPct,
+          })
+        : calcDualLineDiscount({
+            grossAmount: gross,
+            normalDiscountPct: calcDiscountPct(li.discountAmount, gross),
+            specialDiscountPct: 0,
+          });
+      return {
+        gross: acc.gross + gross,
+        normal: acc.normal + dual.normalDiscountAmount,
+        negativeNormalPool: acc.negativeNormalPool + dual.negativeNormalPoolAmount,
+        special: acc.special + dual.specialDiscountAmount,
+        positiveAll: acc.positiveAll + dual.positiveDiscountAmount,
+        total: acc.total + (hasSplit ? dual.totalDiscountAmount : Math.max(0, li.discountAmount)),
+        subtotal: acc.subtotal + Math.max(0, gross - (hasSplit ? dual.totalDiscountAmount : Math.max(0, li.discountAmount))),
+      };
+    },
+    { gross: 0, normal: 0, negativeNormalPool: 0, special: 0, positiveAll: 0, total: 0, subtotal: 0 }
+  );
+  const draftSubtotal = draftDiscountBreakdown.subtotal;
   const draftTax = (draftSubtotal * (settings.defaultTaxRate ?? 0)) / 100;
   const draftCustomerObj = customers.find((c) => c.id === selectedCustomerId) || null;
-  const draftSettlementObj =
-    draftAccountOn === 'fake'
+  const draftSettlementObj: UnifiedParty | null =
+    draftAccountMode === 'fake'
       ? unifiedParties.find((p) => p.id === draftSettlementPartyId) || null
+      : draftAccountMode === 'med_rep'
+      ? draftMedRepId === '__custom__'
+        ? draftCustomMedRepName.trim()
+          ? buildCustomMedRepParty(draftCustomMedRepName.trim())
+          : null
+        : medRepParties.find((r) => r.id === draftMedRepId) || null
       : null;
   const draftEffectiveNtn = resolveInvoiceEffectiveNtn({
     accountOn: draftAccountOn,
@@ -1916,12 +2098,13 @@ export function SalesView({
       <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5">
         <select
           value={accountOnFilter}
-          onChange={(e) => setAccountOnFilter(e.target.value as 'ALL' | 'normal' | 'fake')}
+          onChange={(e) => setAccountOnFilter(e.target.value as AccountOnFilterMode)}
           className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
         >
           <option value="ALL">Account On: All</option>
           <option value="normal">Normal Only</option>
-          <option value="fake">Fake (Dual Account)</option>
+          <option value="fake">Fake Party (Dual Account)</option>
+          <option value="med_rep">Med.Rep (Dual Account)</option>
         </select>
         <input
           type="text"
@@ -2170,12 +2353,28 @@ export function SalesView({
                             {resolved.originalCode ? `${resolved.originalCode}-` : ''}
                             {resolved.originalName}
                           </div>
-                          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                            {resolved.isFake ? 'Account On: Fake (Sales Owner)' : 'Normal Account'}
+                          <div
+                            className={`text-[11px] font-semibold uppercase tracking-wide ${
+                              resolved.isMedRep
+                                ? 'text-teal-700'
+                                : resolved.isFake
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {resolved.isMedRep
+                              ? 'Account On: Med.Rep (Sales Owner)'
+                              : resolved.isFake
+                              ? 'Account On: Fake Party (Sales Owner)'
+                              : 'Normal Account'}
                           </div>
                         </td>
                         <td className="py-2.5 px-4 text-xs">
-                          {resolved.isFake ? (
+                          {resolved.isMedRep ? (
+                            <div className="font-semibold text-teal-800">
+                              Med.Rep: {resolved.settlementName}
+                            </div>
+                          ) : resolved.isFake ? (
                             <div className="font-semibold text-amber-800">
                               {resolved.settlementCode ? `${resolved.settlementCode}-` : ''}
                               {resolved.settlementName}
@@ -2270,6 +2469,7 @@ export function SalesView({
                                   setStatusNotice(null);
                                   try {
                                     await deleteInvoice(actor, inv);
+                                    void deleteInvoiceDiscountBreakdown(inv.id);
                                     const revDocId = makeCashReversalDocId(inv.id);
                                     const hasLinkedReceipt = cashBookEntries.some(
                                       (e) => e.linkedInvoiceId === inv.id && e.type === 'in'
@@ -2784,21 +2984,34 @@ export function SalesView({
                       Account On
                     </label>
                     <select
-                      value={draftAccountOn}
+                      value={draftAccountMode}
                       disabled={!rbac.canChangeInvoiceSettlementAccount(role)}
                       onChange={(e) => {
-                        const mode = e.target.value as AccountOnMode;
-                        setDraftAccountOn(mode);
-                        if (mode === 'normal') setDraftSettlementPartyId('');
+                        const mode = e.target.value as AccountOnSelectMode;
+                        setDraftAccountMode(mode);
+                        if (mode === 'normal') {
+                          setDraftSettlementPartyId('');
+                          setDraftMedRepId('');
+                          setDraftCustomMedRepName('');
+                        } else if (mode === 'fake') {
+                          setDraftMedRepId('');
+                          setDraftCustomMedRepName('');
+                        } else if (mode === 'med_rep') {
+                          setDraftSettlementPartyId('');
+                          if (medRepParties.length === 0) {
+                            setDraftMedRepId('__custom__');
+                          }
+                        }
                       }}
                       className="w-full px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                     >
                       <option value="normal">Normal (All on Original Party)</option>
-                      <option value="fake">Fake (Dual Account)</option>
+                      <option value="fake">Fake Party (Dual Account)</option>
+                      <option value="med_rep">Med.Rep (Sales on Party · Payment on Med.Rep)</option>
                     </select>
                   </div>
 
-                  {draftAccountOn === 'fake' && (
+                  {draftAccountMode === 'fake' && (
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-semibold text-amber-900 mb-1">
                         Payment / Settlement &amp; Printed Account *
@@ -2820,15 +3033,62 @@ export function SalesView({
                       </select>
                     </div>
                   )}
+
+                  {draftAccountMode === 'med_rep' && (
+                    <div className="sm:col-span-2 space-y-2">
+                      <div>
+                        <label className="block text-xs font-semibold text-teal-900 mb-1">
+                          Medical Rep (Payment / Ledger Account) *
+                        </label>
+                        <select
+                          required
+                          value={draftMedRepId}
+                          disabled={!rbac.canChangeInvoiceSettlementAccount(role)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDraftMedRepId(val);
+                            if (val !== '__custom__') setDraftCustomMedRepName('');
+                          }}
+                          className="w-full px-3 py-2 text-xs font-medium border border-teal-300 rounded-lg bg-white disabled:bg-slate-100"
+                        >
+                          <option value="">-- Select Medical Rep --</option>
+                          {medRepParties.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.custCode ? `[${r.custCode}] ` : ''}
+                              {r.company}
+                            </option>
+                          ))}
+                          <option value="__custom__">+ Type Custom Med.Rep Name...</option>
+                        </select>
+                      </div>
+                      {draftMedRepId === '__custom__' && (
+                        <input
+                          type="text"
+                          required
+                          value={draftCustomMedRepName}
+                          onChange={(e) => setDraftCustomMedRepName(e.target.value)}
+                          placeholder="Enter Med.Rep Name (e.g. AHMED KHAN EVECEENA)"
+                          className="w-full px-3 py-2 text-xs font-medium border border-teal-300 rounded-lg bg-white"
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="text-[11px] text-slate-600">
-                  {draftAccountOn === 'fake' ? (
+                  {draftAccountMode === 'med_rep' ? (
+                    <span>
+                      <strong>Company Sales Shown On:</strong>{' '}
+                      {customers.find((c) => c.id === selectedCustomerId)?.company || '—'} ·{' '}
+                      <strong className="text-teal-800">Payment / Balance Charged To (Med.Rep):</strong>{' '}
+                      {draftSettlementObj?.company || 'Select or enter Medical Rep'}
+                    </span>
+                  ) : draftAccountMode === 'fake' ? (
                     <span>
                       <strong>Sales &amp; Approval:</strong>{' '}
                       {customers.find((c) => c.id === selectedCustomerId)?.company || '—'} ·{' '}
                       <strong className="text-amber-800">Payment &amp; Printed Invoice Customer:</strong>{' '}
-                      {unifiedParties.find((p) => p.id === draftSettlementPartyId)?.company || 'Select settlement party'}
+                      {draftSettlementObj?.company || 'Select settlement party'}
                     </span>
                   ) : (
                     <span>Normal Account: Sales, Approval, Payment &amp; Printed Invoice stay on Original Party.</span>
@@ -3059,14 +3319,14 @@ export function SalesView({
                 </div>
 
                 <div className="space-y-2 overflow-x-auto">
-                  <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[740px]">
+                  <div className="grid grid-cols-12 gap-1.5 text-[11px] font-semibold text-slate-500 px-1 min-w-[920px]">
                     <div className="col-span-3">ITEM</div>
                     <div className="col-span-2">BATCH &amp; EXP <span className="text-rose-600">*</span></div>
                     <div className="col-span-1 text-right">MRP</div>
-                    <div className="col-span-2 text-right">TP / RATE</div>
+                    <div className="col-span-1 text-right">TP / RATE</div>
                     <div className="col-span-1 text-right">QTY</div>
                     <div className="col-span-1 text-right">BON</div>
-                    <div className="col-span-1 text-right">DISC %</div>
+                    <div className="col-span-2 text-right">DISC % (NORM + SPEC)</div>
                     <div className="col-span-1 text-right">DEL</div>
                   </div>
                   {lineItems.map((li, idx) => {
@@ -3084,7 +3344,7 @@ export function SalesView({
                           options: [],
                         };
                     return (
-                    <div key={idx} className="space-y-1 min-w-[740px]">
+                    <div key={idx} className="space-y-1 min-w-[920px]">
                     <div className="grid grid-cols-12 gap-1.5 items-center">
                       <div className="col-span-3">
                         <SearchableSelect
@@ -3139,6 +3399,9 @@ export function SalesView({
                                   options: [],
                                 };
                             const copy = [...lineItems];
+                            const nextGross = Math.max(0, copy[idx].quantity) * Math.max(0, locked.tp);
+                            const nextNorm = copy[idx].normalDiscountPct ?? 0;
+                            const nextSpec = copy[idx].specialDiscountPct ?? 0;
                             copy[idx] = {
                               ...copy[idx],
                               productId: nextProdId,
@@ -3149,6 +3412,11 @@ export function SalesView({
                               priceLocked: locked.isPriceLocked,
                               unitPrice: locked.tp,
                               mrp: locked.mrp,
+                              discountAmount: calcDualLineDiscount({
+                                grossAmount: nextGross,
+                                normalDiscountPct: nextNorm,
+                                specialDiscountPct: nextSpec,
+                              }).totalDiscountAmount,
                               offerManualOverride: false,
                             };
                             setLineItems(
@@ -3178,6 +3446,7 @@ export function SalesView({
                                 const chosen = batchInfo.options.find((o) => o.batchNo === e.target.value);
                                 if (!chosen) return;
                                 const copy = [...lineItems];
+                                const nextGross = Math.max(0, copy[idx].quantity) * Math.max(0, chosen.tp);
                                 copy[idx] = {
                                   ...copy[idx],
                                   batchNo: chosen.batchNo,
@@ -3187,6 +3456,11 @@ export function SalesView({
                                   priceLocked: chosen.tp > 0 || chosen.mrp > 0,
                                   mrp: chosen.mrp,
                                   unitPrice: chosen.tp,
+                                  discountAmount: calcDualLineDiscount({
+                                    grossAmount: nextGross,
+                                    normalDiscountPct: copy[idx].normalDiscountPct,
+                                    specialDiscountPct: copy[idx].specialDiscountPct,
+                                  }).totalDiscountAmount,
                                   offerManualOverride: false,
                                 };
                                 setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
@@ -3262,23 +3536,36 @@ export function SalesView({
                           onChange={(e) => {
                             const mrpVal = Math.max(0, Number(e.target.value) || 0);
                             const copy = [...lineItems];
-                            copy[idx].mrp = mrpVal;
-                            copy[idx].unitPrice = calcTpFromMrp(mrpVal);
+                            const nextTp = calcTpFromMrp(mrpVal);
+                            const nextGross = Math.max(0, copy[idx].quantity) * Math.max(0, nextTp);
+                            copy[idx] = {
+                              ...copy[idx],
+                              mrp: mrpVal,
+                              unitPrice: nextTp,
+                              discountAmount:
+                                copy[idx].normalDiscountPct !== undefined || copy[idx].specialDiscountPct !== undefined
+                                  ? calcDualLineDiscount({
+                                      grossAmount: nextGross,
+                                      normalDiscountPct: copy[idx].normalDiscountPct,
+                                      specialDiscountPct: copy[idx].specialDiscountPct,
+                                    }).totalDiscountAmount
+                                  : copy[idx].discountAmount,
+                            };
                             setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                           }}
                           className="col-span-1 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
                         />
                       )}
                       {batchInfo.isPriceLocked ? (
-                        <div className="col-span-2 relative" title="Fixed TP from Purchase for this batch — cannot be edited in Invoice">
+                        <div className="col-span-1 relative" title="Fixed TP from Purchase for this batch — cannot be edited in Invoice">
                           <input
                             type="number"
                             readOnly
                             tabIndex={-1}
                             value={batchInfo.tp}
-                            className="w-full pl-2 pr-6 py-1.5 text-xs font-mono font-semibold text-right border border-emerald-300 bg-slate-100 text-emerald-900 rounded-lg cursor-not-allowed"
+                            className="w-full pl-1.5 pr-5 py-1.5 text-xs font-mono font-semibold text-right border border-emerald-300 bg-slate-100 text-emerald-900 rounded-lg cursor-not-allowed"
                           />
-                          <Lock className="w-3 h-3 text-emerald-700 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <Lock className="w-2.5 h-2.5 text-emerald-700 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         </div>
                       ) : (
                         <input
@@ -3289,11 +3576,23 @@ export function SalesView({
                           onChange={(e) => {
                             const tpVal = Math.max(0, Number(e.target.value) || 0);
                             const copy = [...lineItems];
-                            copy[idx].unitPrice = tpVal;
-                            copy[idx].mrp = calcMrpFromTp(tpVal);
+                            const nextGross = Math.max(0, copy[idx].quantity) * Math.max(0, tpVal);
+                            copy[idx] = {
+                              ...copy[idx],
+                              unitPrice: tpVal,
+                              mrp: calcMrpFromTp(tpVal),
+                              discountAmount:
+                                copy[idx].normalDiscountPct !== undefined || copy[idx].specialDiscountPct !== undefined
+                                  ? calcDualLineDiscount({
+                                      grossAmount: nextGross,
+                                      normalDiscountPct: copy[idx].normalDiscountPct,
+                                      specialDiscountPct: copy[idx].specialDiscountPct,
+                                    }).totalDiscountAmount
+                                  : copy[idx].discountAmount,
+                            };
                             setLineItems(applyOffersToDraftLines(copy, selectedCustomerId, issueDate));
                           }}
-                          className="col-span-2 px-2 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
+                          className="col-span-1 px-1.5 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-lg"
                         />
                       )}
                       <input
@@ -3312,9 +3611,21 @@ export function SalesView({
                         }}
                         onChange={(e) => {
                           const copy = [...lineItems];
+                          const nextQty = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                          const lineTp = batchInfo.isPriceLocked ? batchInfo.tp : Math.max(0, copy[idx].unitPrice);
+                          const nextGross = nextQty * lineTp;
+                          const hasSplit =
+                            copy[idx].normalDiscountPct !== undefined || copy[idx].specialDiscountPct !== undefined;
                           copy[idx] = {
                             ...copy[idx],
-                            quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                            quantity: nextQty,
+                            discountAmount: hasSplit
+                              ? calcDualLineDiscount({
+                                  grossAmount: nextGross,
+                                  normalDiscountPct: copy[idx].normalDiscountPct,
+                                  specialDiscountPct: copy[idx].specialDiscountPct,
+                                }).totalDiscountAmount
+                              : copy[idx].discountAmount,
                             offerManualOverride: false,
                           };
                           setLineItems(
@@ -3339,7 +3650,7 @@ export function SalesView({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            document.querySelector<HTMLInputElement>(`[data-pos-field="disc-${idx}"]`)?.focus();
+                            document.querySelector<HTMLInputElement>(`[data-pos-field="norm-disc-${idx}"]`)?.focus();
                           }
                         }}
                         onChange={(e) => {
@@ -3360,50 +3671,185 @@ export function SalesView({
                       {(() => {
                         const lineTp = batchInfo.isPriceLocked ? batchInfo.tp : Math.max(0, li.unitPrice);
                         const lineGross = Math.max(0, li.quantity) * lineTp;
-                        const lineDiscPct = calcDiscountPct(li.discountAmount, lineGross);
+                        const normPct =
+                          li.normalDiscountPct !== undefined
+                            ? li.normalDiscountPct
+                            : calcDiscountPct(li.discountAmount, lineGross);
+                        const specPct = li.specialDiscountPct ?? 0;
+                        const dual = calcDualLineDiscount({
+                          grossAmount: lineGross,
+                          normalDiscountPct: normPct,
+                          specialDiscountPct: specPct,
+                        });
+                        const totalFmt = formatDiscountPctAndValue(dual.totalDiscountAmount, lineGross);
                         return (
-                          <div className="col-span-1 relative">
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step="0.1"
-                              data-pos-field={`disc-${idx}`}
-                              title="Discount % · Enter jumps to next line or adds new item"
-                              placeholder="0"
-                              value={lineDiscPct > 0 ? lineDiscPct : ''}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  const nextProd = document.querySelector<HTMLSelectElement>(
-                                    `[data-pos-field="prod-${idx + 1}"]`
-                                  );
-                                  if (nextProd) {
-                                    nextProd.focus();
-                                  } else {
-                                    addNewDraftLine(true);
+                          <div className="col-span-2 space-y-1">
+                            {/* Normal Discount (supports negative e.g. -5% into Profit Pool) */}
+                            <div className="flex items-center gap-1">
+                              <span
+                                className={`w-4 text-[9px] font-bold shrink-0 ${
+                                  normPct < 0 ? 'text-emerald-700' : 'text-blue-700'
+                                }`}
+                                title="Normal Discount % (allow minus e.g. -5% to add to Profit Pool)"
+                              >
+                                N
+                              </span>
+                              <div className="relative flex-1 min-w-0">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  data-pos-field={`norm-disc-${idx}`}
+                                  title="Normal Discount % (e.g. 3 or -5 for Profit Pool) · Enter moves to Special Discount"
+                                  placeholder="0 or -5"
+                                  value={
+                                    normDiscTextMap[idx] !== undefined
+                                      ? normDiscTextMap[idx]
+                                      : normPct !== 0
+                                      ? String(normPct)
+                                      : ''
                                   }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      document
+                                        .querySelector<HTMLInputElement>(`[data-pos-field="spec-disc-${idx}"]`)
+                                        ?.focus();
+                                    }
+                                  }}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    if (!/^-?\d*\.?\d*$/.test(raw)) return;
+                                    setNormDiscTextMap((prev) => ({ ...prev, [idx]: raw }));
+                                    const parsed = raw === '' || raw === '-' || raw === '.' || raw === '-.' ? 0 : Number(raw);
+                                    if (!Number.isFinite(parsed)) return;
+                                    const nextNorm = Math.max(-100, Math.min(100, parsed));
+                                    const nextDual = calcDualLineDiscount({
+                                      grossAmount: lineGross,
+                                      normalDiscountPct: nextNorm,
+                                      specialDiscountPct: specPct,
+                                    });
+                                    const copy = [...lineItems];
+                                    copy[idx] = {
+                                      ...copy[idx],
+                                      normalDiscountPct: nextNorm,
+                                      specialDiscountPct: specPct,
+                                      discountAmount: nextDual.totalDiscountAmount,
+                                      offerManualOverride: true,
+                                    };
+                                    setLineItems(copy);
+                                  }}
+                                  onBlur={() => {
+                                    setNormDiscTextMap((prev) => {
+                                      if (!(idx in prev)) return prev;
+                                      const next = { ...prev };
+                                      delete next[idx];
+                                      return next;
+                                    });
+                                  }}
+                                  className={`w-full pl-1.5 pr-4 py-1 text-[11px] font-mono text-right border rounded ${
+                                    dual.normalDiscountAmount < 0
+                                      ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-bold'
+                                      : li.appliedOfferId && !li.offerManualOverride && dual.normalDiscountAmount > 0
+                                      ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
+                                      : dual.normalDiscountAmount > 0
+                                      ? 'border-blue-300 bg-blue-50/40 text-blue-900 font-semibold'
+                                      : 'border-slate-300'
+                                  }`}
+                                />
+                                <span className="text-[9px] text-slate-500 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none">%</span>
+                              </div>
+                              <span
+                                className={`w-[54px] text-right font-mono text-[10px] tabular-nums shrink-0 ${
+                                  dual.normalDiscountAmount < 0
+                                    ? 'text-emerald-700 font-bold'
+                                    : 'text-slate-700'
+                                }`}
+                                title={
+                                  dual.normalDiscountAmount < 0
+                                    ? `Added to Profit Pool: +${dual.negativeNormalPoolAmount.toFixed(2)}`
+                                    : 'Normal Discount Value'
                                 }
-                              }}
-                              onChange={(e) => {
-                                const pctVal = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-                                const copy = [...lineItems];
-                                copy[idx] = {
-                                  ...copy[idx],
-                                  discountAmount: calcDiscountAmountFromPct(pctVal, lineGross),
-                                  offerManualOverride: true,
-                                };
-                                setLineItems(copy);
-                              }}
-                              className={`w-full pl-2 pr-5 py-1.5 text-xs font-mono text-right border rounded-lg ${
-                                li.appliedOfferId && !li.offerManualOverride && li.discountAmount > 0
-                                  ? 'border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold'
-                                  : li.discountAmount > 0
-                                  ? 'border-blue-300 bg-blue-50/40 text-blue-900 font-semibold'
-                                  : 'border-slate-300'
-                              }`}
-                            />
-                            <span className="text-[10px] text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">%</span>
+                              >
+                                {dual.normalDiscountAmount.toFixed(2)}
+                              </span>
+                            </div>
+
+                            {/* Special Discount */}
+                            <div className="flex items-center gap-1">
+                              <span
+                                className="w-4 text-[9px] font-bold text-amber-700 shrink-0"
+                                title="Special Discount %"
+                              >
+                                S
+                              </span>
+                              <div className="relative flex-1 min-w-0">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  step="0.1"
+                                  data-pos-field={`spec-disc-${idx}`}
+                                  title="Special Discount % · Enter jumps to next line or adds new item"
+                                  placeholder="0"
+                                  value={specPct > 0 ? specPct : ''}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const nextProd = document.querySelector<HTMLSelectElement>(
+                                        `[data-pos-field="prod-${idx + 1}"]`
+                                      );
+                                      if (nextProd) {
+                                        nextProd.focus();
+                                      } else {
+                                        addNewDraftLine(true);
+                                      }
+                                    }
+                                  }}
+                                  onChange={(e) => {
+                                    const nextSpec = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                                    const nextDual = calcDualLineDiscount({
+                                      grossAmount: lineGross,
+                                      normalDiscountPct: normPct,
+                                      specialDiscountPct: nextSpec,
+                                    });
+                                    const copy = [...lineItems];
+                                    copy[idx] = {
+                                      ...copy[idx],
+                                      normalDiscountPct: normPct,
+                                      specialDiscountPct: nextSpec,
+                                      discountAmount: nextDual.totalDiscountAmount,
+                                      offerManualOverride: true,
+                                    };
+                                    setLineItems(copy);
+                                  }}
+                                  className={`w-full pl-1.5 pr-4 py-1 text-[11px] font-mono text-right border rounded ${
+                                    dual.specialDiscountAmount > 0
+                                      ? 'border-amber-400 bg-amber-50/50 text-amber-950 font-semibold'
+                                      : 'border-slate-300'
+                                  }`}
+                                />
+                                <span className="text-[9px] text-slate-500 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none">%</span>
+                              </div>
+                              <span
+                                className="w-[54px] text-right font-mono text-[10px] text-amber-800 tabular-nums shrink-0"
+                                title="Special Discount Value"
+                              >
+                                {dual.specialDiscountAmount.toFixed(2)}
+                              </span>
+                            </div>
+
+                            {(dual.totalDiscountAmount > 0 || dual.negativeNormalPoolAmount > 0) && (
+                              <div className="text-right font-mono text-[9.5px] font-semibold leading-none space-y-0.5">
+                                {dual.negativeNormalPoolAmount > 0 && (
+                                  <div className="text-emerald-700">
+                                    +Profit Pool: {dual.negativeNormalPoolAmount.toFixed(2)}
+                                  </div>
+                                )}
+                                <div className="text-teal-700">
+                                  Print: {totalFmt.pctLabel} ({totalFmt.valueLabel})
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })()}
@@ -3413,6 +3859,7 @@ export function SalesView({
                           setActiveHistoryLineIdx((prev) =>
                             prev === idx ? null : prev !== null && prev > idx ? prev - 1 : prev
                           );
+                          setNormDiscTextMap({});
                           setLineItems(
                             applyOffersToDraftLines(
                               lineItems.filter((_, i) => i !== idx),
@@ -3524,11 +3971,17 @@ export function SalesView({
                                           type="button"
                                           onClick={() => {
                                             const copy = [...lineItems];
+                                            const histQty = Math.max(1, Math.floor(h.qty || 1));
+                                            const histTp = !batchInfo.isPriceLocked && h.rate > 0 ? h.rate : copy[idx].unitPrice;
+                                            const histGross = histQty * Math.max(0, histTp);
+                                            const histDiscAmt = Math.max(0, h.discount || 0);
                                             const nextLine = {
                                               ...copy[idx],
-                                              quantity: Math.max(1, Math.floor(h.qty || 1)),
+                                              quantity: histQty,
                                               bonus: Math.max(0, h.bonus || 0),
-                                              discountAmount: Math.max(0, h.discount || 0),
+                                              normalDiscountPct: histDiscAmt > 0 ? calcDiscountPct(histDiscAmt, histGross) : 0,
+                                              specialDiscountPct: 0,
+                                              discountAmount: histDiscAmt,
                                               offerManualOverride: true,
                                             };
                                             if (!batchInfo.isPriceLocked && h.rate > 0) {
@@ -3713,6 +4166,43 @@ export function SalesView({
 
               <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="text-xs text-slate-600 space-y-0.5">
+                  {(draftDiscountBreakdown.total > 0 || draftDiscountBreakdown.negativeNormalPool > 0 || draftDiscountBreakdown.special > 0) && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                      <span>
+                        Normal Disc:{' '}
+                        <span
+                          className={`font-mono font-semibold ${
+                            draftDiscountBreakdown.normal < 0 ? 'text-emerald-700' : 'text-blue-800'
+                          }`}
+                        >
+                          {formatMoney(draftDiscountBreakdown.normal, currency)}
+                        </span>
+                      </span>
+                      {draftDiscountBreakdown.negativeNormalPool > 0 && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono font-semibold text-emerald-700">
+                            +Profit Pool: +{formatMoney(draftDiscountBreakdown.negativeNormalPool, currency)}
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>
+                        Special Disc:{' '}
+                        <span className="font-mono font-semibold text-amber-800">
+                          {formatMoney(draftDiscountBreakdown.special, currency)}
+                        </span>
+                      </span>
+                      <span>·</span>
+                      <span>
+                        Total (Print):{' '}
+                        <span className="font-mono font-semibold text-teal-800">
+                          {formatDiscountPctAndValue(draftDiscountBreakdown.total, draftDiscountBreakdown.gross).pctLabel} (
+                          {formatMoney(draftDiscountBreakdown.total, currency)})
+                        </span>
+                      </span>
+                    </div>
+                  )}
                   <div>
                     Net Subtotal (TP): <span className="font-mono text-slate-900">{formatMoney(draftSubtotal, currency)}</span> · WHT u/s 236H ({draftWhtMeta.whtRate.toFixed(2)}% — {draftWhtMeta.hasNtn ? 'NTN Saved' : 'No NTN'}):{' '}
                     <span className="font-mono text-slate-900">{formatMoney(draftWht, currency)}</span>
@@ -4153,6 +4643,16 @@ export function SalesView({
                       <div className="text-[11px] text-slate-600 mt-0.5">
                         {resolvedInspect.printedAddress || '—'}
                       </div>
+                      {resolvedInspect.isMedRep && (
+                        <div className="text-[11px] text-teal-800 font-medium mt-1 print:hidden">
+                          Company Sales Party:{' '}
+                          <strong>
+                            {resolvedInspect.originalCode ? `${resolvedInspect.originalCode}-` : ''}
+                            {resolvedInspect.originalName}
+                          </strong>{' '}
+                          · Payment on Med.Rep
+                        </div>
+                      )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 pt-2 border-t border-slate-200/80 text-[11px]">
                       <div className="flex items-baseline gap-1.5">

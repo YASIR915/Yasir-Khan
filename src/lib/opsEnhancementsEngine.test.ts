@@ -4,6 +4,7 @@ import {
   buildShortSupplyClaimText,
   calcDiscountAmountFromPct,
   calcDiscountPct,
+  calcDualLineDiscount,
   checkExpenseBudgetImpact,
   computeExpenseBudgetStatuses,
   computePoReceiveVariance,
@@ -136,4 +137,57 @@ describe('opsEnhancementsEngine', () => {
     assert.equal(fmt.combined, '7.5% / 150.00');
     assert.equal(formatDiscountPctAndValue(0, 2000).combined, '');
   });
+
+  it('computes dual normal + special discounts separately and combines to one print total', () => {
+    const res = calcDualLineDiscount({
+      grossAmount: 1000,
+      normalDiscountPct: 3,
+      specialDiscountPct: 7,
+    });
+    assert.equal(res.normalDiscountAmount, 30);
+    assert.equal(res.specialDiscountAmount, 70);
+    assert.equal(res.totalDiscountAmount, 100);
+    assert.equal(res.totalDiscountPct, 10);
+    assert.equal(formatDiscountPctAndValue(res.totalDiscountAmount, res.grossAmount).pctLabel, '10%');
+
+    const capped = calcDualLineDiscount({
+      grossAmount: 500,
+      normalDiscountPct: 60,
+      specialDiscountPct: 60,
+    });
+    assert.equal(capped.normalDiscountAmount, 300);
+    assert.equal(capped.specialDiscountAmount, 200);
+    assert.equal(capped.totalDiscountAmount, 500);
+    assert.equal(capped.totalDiscountPct, 100);
+  });
+
+  it('supports negative normal discount pooled into profit while combining print total', () => {
+    const combo = calcDualLineDiscount({
+      grossAmount: 1000,
+      normalDiscountPct: -5,
+      specialDiscountPct: 20,
+    });
+    assert.equal(combo.normalDiscountPct, -5);
+    assert.equal(combo.normalDiscountAmount, -50);
+    assert.equal(combo.negativeNormalPoolAmount, 50);
+    assert.equal(combo.specialDiscountAmount, 200);
+    assert.equal(combo.positiveDiscountAmount, 200);
+    assert.equal(combo.profitDiscountEffect, -150);
+    assert.equal(combo.totalDiscountAmount, 150);
+    assert.equal(combo.totalDiscountPct, 15);
+    assert.equal(formatDiscountPctAndValue(combo.totalDiscountAmount, combo.grossAmount).pctLabel, '15%');
+
+    const pureNeg = calcDualLineDiscount({
+      grossAmount: 1000,
+      normalDiscountPct: -5,
+      specialDiscountPct: 0,
+    });
+    assert.equal(pureNeg.normalDiscountAmount, -50);
+    assert.equal(pureNeg.negativeNormalPoolAmount, 50);
+    assert.equal(pureNeg.positiveDiscountAmount, 0);
+    assert.equal(pureNeg.profitDiscountEffect, 50);
+    assert.equal(pureNeg.totalDiscountAmount, 0);
+    assert.equal(pureNeg.totalDiscountPct, 0);
+  });
 });
+

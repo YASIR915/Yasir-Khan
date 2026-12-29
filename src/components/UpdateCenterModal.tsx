@@ -179,7 +179,14 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
               <span>Check for Updates</span>
             </button>
 
-            {updateState.updateAvailable && (
+            {updateState.updateAvailable && updateState.isNativeApk && updateState.hasServerUpdate ? (
+              <div className="w-full p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-950 space-y-1">
+                <div className="font-semibold">Bundled Android APK Update Required</div>
+                <p className="text-blue-900">
+                  Is phone mein installed APK <strong>{updateState.currentRevision} (Build #{updateState.currentBuildNumber})</strong> hai, jabke live server par <strong>{updateState.latestRevision} (Build #{updateState.latestBuildNumber})</strong> maujood hai. Offline APK ke andar naye features laane ke liye latest APK build install karein (GitHub Actions / Releases se).
+                </p>
+              </div>
+            ) : updateState.updateAvailable ? (
               <button
                 type="button"
                 disabled={isBusy || hasDirty}
@@ -189,7 +196,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                 <ArrowDownToLine className="w-3.5 h-3.5" />
                 <span>Backup &amp; Apply Update</span>
               </button>
-            )}
+            ) : null}
 
             {onOpenBackupCenter && (
               <button

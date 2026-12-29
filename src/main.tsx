@@ -74,6 +74,18 @@ if ('serviceWorker' in navigator && !isNativeCapacitorApp) {
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;
         updateManager.setSwRegistration(registration);
+        const checkSwUpdate = () => {
+          if (navigator.onLine) {
+            void registration.update().catch(() => {});
+          }
+        };
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            checkSwUpdate();
+          }
+        });
+        window.addEventListener('online', checkSwUpdate);
+        window.setInterval(checkSwUpdate, 10 * 60 * 1000);
       },
     });
   }

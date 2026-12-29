@@ -147,8 +147,8 @@ export function buildHaramkhtOrdersTxt(
     }
   }
 
-  // Exact line ending pattern from sample file: header terminated with \r, rows joined with \n
-  const content = rows.length > 0 ? `${resolvedBooker}\r${rows.join('\n')}` : `${resolvedBooker}\r`;
+  // Exact line ending pattern from sample file: header terminated with \r, each row terminated with \n
+  const content = rows.length > 0 ? `${resolvedBooker}\r${rows.join('\n')}\n` : `${resolvedBooker}\r`;
 
   return {
     fileName,

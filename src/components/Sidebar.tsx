@@ -217,6 +217,7 @@ export function Sidebar({
         { id: 'mr_sales', label: 'MR Sales (Area / Party)', icon: BarChart3 },
         { id: 'field_recovery', label: 'Field Recovery & Approvals', icon: Receipt },
         { id: 'tracking', label: 'Live Map & Attendance Sheet', icon: MapPin },
+        { id: 'office_geofence_hazri', label: 'Store & Office Geofence Hazri', icon: MapPin },
         { id: 'salary_slips', label: 'MR Salary Slip', icon: FileCheck2 },
         { id: 'hr_payroll_suite', label: 'HR, Loans & Commissions', icon: Award },
         { id: 'employee_joining', label: 'Employee Joining Form', icon: FileCheck2 },

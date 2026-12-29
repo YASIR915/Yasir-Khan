@@ -28,6 +28,16 @@ import {
   reviewBookerRecoveryRequest,
   submitBookerRecoveryRequest,
 } from '../../lib/serverAuthClient';
+import {
+  BOOKER_RECOVERY_CACHE_PREFIX,
+  buildFieldScopeKey,
+  enqueueFieldOutbox,
+  flushFieldOutbox,
+  isLikelyOfflineError,
+  listFieldOutboxForScope,
+  loadCachedSnapshot,
+  saveCachedSnapshot,
+} from '../../lib/offlineFieldCache';
 
 interface CombinedReturnCreditRow {
   id: string;
@@ -453,21 +463,103 @@ export function BookerMultipleReceiptsTab({
   const [reviewNote, setReviewNote] = useState('');
   const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
 
+  const scopeKey = useMemo(
+    () => buildFieldScopeKey({ role, actorName: isOperator ? 'operator' : 'booker' }),
+    [role, isOperator]
+  );
+  const cacheKey = `${BOOKER_RECOVERY_CACHE_PREFIX}${scopeKey}`;
+  const [queuedCount, setQueuedCount] = useState(0);
+
+  const syncQueuedRequests = useCallback(async (): Promise<number> => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+    const queued = listFieldOutboxForScope(scopeKey, ['booker_recovery_request']);
+    if (queued.length === 0) return 0;
+    const summary = await flushFieldOutbox(
+      async (entry) => {
+        try {
+          await submitBookerRecoveryRequest(
+            entry.payload as Parameters<typeof submitBookerRecoveryRequest>[0]
+          );
+          return { status: 'synced' };
+        } catch (err) {
+          if (isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+            return { status: 'retry', error: 'Offline' };
+          }
+          return {
+            status: 'drop',
+            error: err instanceof Error ? err.message : 'Rejected',
+          };
+        }
+      },
+      { scopeKey, kinds: ['booker_recovery_request'] }
+    );
+    setQueuedCount(listFieldOutboxForScope(scopeKey, ['booker_recovery_request']).length);
+    return summary.syncedCount;
+  }, [scopeKey]);
+
+  const buildQueuedLocalRequests = useCallback((): BookerRecoveryRequest[] => {
+    return listFieldOutboxForScope(scopeKey, ['booker_recovery_request']).map((entry) => {
+      const p = entry.payload as Partial<BookerRecoveryRequest>;
+      return {
+        id: entry.id,
+        requestNo: 'QUEUED-OFFLINE',
+        requestDate: entry.createdAt.slice(0, 10),
+        bookerUid: 'offline',
+        bookerName: 'Offline Queue',
+        custCode: String(p.custCode || ''),
+        custName: String(p.custName || 'Party'),
+        area: typeof p.area === 'string' ? p.area : undefined,
+        linkedInvoiceNo: typeof p.linkedInvoiceNo === 'string' ? p.linkedInvoiceNo : undefined,
+        amount: Number(p.amount) || 0,
+        paymentMethod: (p.paymentMethod as BookerRecoveryPaymentMethod) || 'Cash',
+        referenceNo: typeof p.referenceNo === 'string' ? p.referenceNo : undefined,
+        remarks: typeof p.remarks === 'string' ? p.remarks : undefined,
+        status: 'pending',
+        createdAt: entry.createdAt,
+        updatedAt: entry.createdAt,
+      };
+    });
+  }, [scopeKey]);
+
   const loadRequests = useCallback(async () => {
     setLoadingReqs(true);
     setReqError(null);
+    const localQueuedBefore = buildQueuedLocalRequests();
+    setQueuedCount(localQueuedBefore.length);
     try {
+      await syncQueuedRequests();
       const list = await fetchBookerRecoveryRequests();
-      setRequests(list);
+      const remainingLocal = buildQueuedLocalRequests();
+      setRequests([...remainingLocal, ...list]);
+      saveCachedSnapshot(cacheKey, list);
+      setQueuedCount(remainingLocal.length);
     } catch (err) {
-      setReqError(err instanceof Error ? err.message : 'Recovery requests load nahi ho saken.');
+      const cached = loadCachedSnapshot<BookerRecoveryRequest[]>(cacheKey);
+      const remainingLocal = buildQueuedLocalRequests();
+      setQueuedCount(remainingLocal.length);
+      if (cached && isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+        setRequests([...remainingLocal, ...cached.data]);
+        setReqError('Offline mode: cached recovery requests dikhai ja rahi hain.');
+      } else if (remainingLocal.length > 0 && isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+        setRequests(remainingLocal);
+        setReqError('Offline mode: queued recovery requests dikhai ja rahi hain.');
+      } else {
+        setReqError(err instanceof Error ? err.message : 'Recovery requests load nahi ho saken.');
+      }
     } finally {
       setLoadingReqs(false);
     }
-  }, []);
+  }, [cacheKey, syncQueuedRequests, buildQueuedLocalRequests]);
 
   useEffect(() => {
     void loadRequests();
+    const handleOnline = () => {
+      void loadRequests();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
   }, [loadRequests]);
 
   const sortedCustomers = useMemo(
@@ -498,30 +590,81 @@ export function BookerMultipleReceiptsTab({
       return;
     }
 
-    setSubmitting(true);
-    try {
-      const created = await submitBookerRecoveryRequest({
-        custCode: matchedCustomer?.custCode || '',
-        custName,
-        area: matchedCustomer?.address || '',
-        linkedInvoiceNo: linkedInvoiceNo.trim() || undefined,
-        amount: numericAmount,
-        paymentMethod,
-        referenceNo: referenceNo.trim() || undefined,
-        remarks: remarks.trim() || undefined,
-      });
-      setRequests((prev) => [created, ...prev]);
-      setReqSuccess(
-        `Recovery Request ${created.requestNo} (${formatMoney(created.amount, currency)}) bhej di gayi. Computer Operator approve karke DONE karega.`
-      );
+    const payload = {
+      custCode: matchedCustomer?.custCode || '',
+      custName,
+      area: matchedCustomer?.address || '',
+      linkedInvoiceNo: linkedInvoiceNo.trim() || undefined,
+      amount: numericAmount,
+      paymentMethod,
+      referenceNo: referenceNo.trim() || undefined,
+      remarks: remarks.trim() || undefined,
+    };
+    const clearForm = () => {
       setSelectedCustCode('');
       setManualPartyName('');
       setAmountInput('');
       setLinkedInvoiceNo('');
       setReferenceNo('');
       setRemarks('');
+    };
+    const queueOffline = () => {
+      const entry = enqueueFieldOutbox({
+        clientRef: `brq_${Date.now()}_${matchedCustomer?.custCode || 'm'}`,
+        kind: 'booker_recovery_request',
+        scopeKey,
+        label: `Recovery Req ${custName}`,
+        payload,
+      });
+      setQueuedCount(listFieldOutboxForScope(scopeKey, ['booker_recovery_request']).length);
+      const localReq: BookerRecoveryRequest = {
+        id: entry.id,
+        requestNo: 'QUEUED-OFFLINE',
+        requestDate: new Date().toISOString().slice(0, 10),
+        bookerUid: 'offline',
+        bookerName: 'Offline Queue',
+        custCode: payload.custCode,
+        custName: payload.custName,
+        area: payload.area,
+        linkedInvoiceNo: payload.linkedInvoiceNo,
+        amount: payload.amount,
+        paymentMethod: payload.paymentMethod,
+        referenceNo: payload.referenceNo,
+        remarks: payload.remarks,
+        status: 'pending',
+        createdAt: entry.createdAt,
+        updatedAt: entry.createdAt,
+      };
+      setRequests((prev) => [localReq, ...prev]);
+      clearForm();
+      setReqSuccess(
+        `Recovery Request (${formatMoney(numericAmount, currency)}) offline queue mein save ho gayi. Internet aane par auto-send hogi.`
+      );
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      queueOffline();
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const created = await submitBookerRecoveryRequest(payload);
+      setRequests((prev) => {
+        const next = [created, ...prev];
+        saveCachedSnapshot(cacheKey, next);
+        return next;
+      });
+      setReqSuccess(
+        `Recovery Request ${created.requestNo} (${formatMoney(created.amount, currency)}) bhej di gayi. Computer Operator approve karke DONE karega.`
+      );
+      clearForm();
     } catch (err) {
-      setReqError(err instanceof Error ? err.message : 'Recovery request submit nahi ho saki.');
+      if (isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+        queueOffline();
+      } else {
+        setReqError(err instanceof Error ? err.message : 'Recovery request submit nahi ho saki.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -622,7 +765,10 @@ export function BookerMultipleReceiptsTab({
           </div>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200">
             <Clock className="w-3.5 h-3.5" />
-            <span>Pending: {pendingReqCount}</span>
+            <span>
+              Pending: {pendingReqCount}
+              {queuedCount > 0 ? ` · ${queuedCount} Queued Offline` : ''}
+            </span>
           </span>
         </div>
 

@@ -33,6 +33,7 @@ import {
 } from '../../lib/erpService';
 import { buildUnifiedPartyList } from '../../lib/dualAccount';
 import {
+  appendSettlementPartiesFromInvoices,
   buildPartyLedger,
   buildSalesmanPartySummary,
   buildUnifiedInvoices,
@@ -133,8 +134,12 @@ export function PartyLedgerView({
   );
 
   const allParties = useMemo(
-    () => buildUnifiedPartyList(customers, distributionSales),
-    [customers, distributionSales]
+    () =>
+      appendSettlementPartiesFromInvoices(
+        buildUnifiedPartyList(customers, distributionSales),
+        unifiedInvoices
+      ),
+    [customers, distributionSales, unifiedInvoices]
   );
 
   const salesmanOptions = useMemo(() => {

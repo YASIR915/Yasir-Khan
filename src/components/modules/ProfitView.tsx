@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Calculator, Check, Download, FileText, Lock, MessageCircle, Search } from 'lucide-react';
 import {
   Customer,
@@ -27,6 +27,13 @@ import {
   doesSaleMatchGroupFilter,
   resolveItemGroup,
 } from '../../lib/itemGroups';
+import {
+  computeAdjustedProfitWithDiscounts,
+  flattenDiscountReportRows,
+  summarizeDiscountClaims,
+  type InvoiceDiscountPoolEntry,
+} from '../../lib/discountPoolEngine';
+import { fetchInvoiceDiscountAdjustments } from '../../lib/serverAuthClient';
 
 type ProfitDimension = 'item' | 'group' | 'area' | 'mr' | 'company' | 'doctor';
 
@@ -88,6 +95,21 @@ export function ProfitView({
   const [settlementPartyFilter, setSettlementPartyFilter] = useState('');
   const [rateSearch, setRateSearch] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [discountPoolEntries, setDiscountPoolEntries] = useState<InvoiceDiscountPoolEntry[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetchInvoiceDiscountAdjustments()
+      .then((entries) => {
+        if (active) setDiscountPoolEntries(entries);
+      })
+      .catch(() => {
+        // Offline cache already handled inside helper
+      });
+    return () => {
+      active = false;
+    };
+  }, [sales.length]);
 
   const groupLookup = useMemo(
     () => buildItemGroupLookup(itemRates, settings),
@@ -454,6 +476,22 @@ export function ProfitView({
       avgProfitPerPack,
     };
   }, [itemProfitRows, doctorProfitRows]);
+
+  const discountPoolSummary = useMemo(() => {
+    const rows = flattenDiscountReportRows(discountPoolEntries, {
+      fromDate: isCustomDateRange ? fromDate : '',
+      toDate: isCustomDateRange ? toDate : '',
+      monthKey: isCustomDateRange ? '' : salesMonthScope,
+      company: companyFilter,
+      search: rateSearch,
+    });
+    return summarizeDiscountClaims(rows);
+  }, [discountPoolEntries, isCustomDateRange, fromDate, toDate, salesMonthScope, companyFilter, rateSearch]);
+
+  const discountProfitAdjustment = useMemo(
+    () => computeAdjustedProfitWithDiscounts(profitSummary.netProfit, discountPoolSummary),
+    [profitSummary.netProfit, discountPoolSummary]
+  );
 
   // Helper to aggregate scopedSales by Group, Area, MR, or Company
   const buildDimensionRows = (mode: 'group' | 'area' | 'mr' | 'company'): DimensionAggregate[] => {
@@ -989,6 +1027,74 @@ export function ProfitView({
           </div>
           <div className="mt-1 text-xs text-slate-500">
             Avg {formatMoney(profitSummary.avgProfitPerPack, 'PKR')} / pack
+          </div>
+        </div>
+      </section>
+
+      {/* Discount Pool Adjustment Strip (- Normal Disc Add / + Discounts Less) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+              Invoice Discount Pool Adjustment (Normal −% Add / + Discounts Less)
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Negative Normal Discount (e.g. −5%) pooled into profit (+). Positive Normal &amp; Special discounts deducted from profit (−).
+            </p>
+          </div>
+          <span className="text-[11px] font-mono text-slate-500 shrink-0">
+            {discountPoolSummary.invoiceCount} inv · {discountPoolSummary.totalBonusQty} bonus qty
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+            <div className="text-[11px] font-medium text-emerald-800">Negative Normal Pool (+Profit)</div>
+            <div className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums">
+              +{formatMoney(discountProfitAdjustment.negativeNormalPoolAdd, 'PKR')}
+            </div>
+            <div className="text-[10.5px] text-emerald-700/80">
+              Collected from −% normal discounts
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+            <div className="text-[11px] font-medium text-amber-900">Positive Discounts (−Profit)</div>
+            <div className="mt-1 font-mono text-lg font-bold text-red-700 tabular-nums">
+              −{formatMoney(discountProfitAdjustment.positiveDiscountLess, 'PKR')}
+            </div>
+            <div className="text-[10.5px] text-amber-800">
+              Normal +{formatMoney(discountPoolSummary.totalPositiveNormal, 'PKR')} · Special {formatMoney(discountPoolSummary.totalSpecial, 'PKR')}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div className="text-[11px] font-medium text-slate-600">Net Discount Impact</div>
+            <div
+              className={`mt-1 font-mono text-lg font-bold tabular-nums ${
+                discountProfitAdjustment.netDiscountAdjustment >= 0 ? 'text-emerald-700' : 'text-red-700'
+              }`}
+            >
+              {discountProfitAdjustment.netDiscountAdjustment >= 0 ? '+' : ''}
+              {formatMoney(discountProfitAdjustment.netDiscountAdjustment, 'PKR')}
+            </div>
+            <div className="text-[10.5px] text-slate-500">
+              Printed Disc Total: {formatMoney(discountPoolSummary.totalCombinedPrinted, 'PKR')}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-teal-200 bg-teal-50/70 p-3">
+            <div className="text-[11px] font-medium text-teal-900">Adjusted Net Profit</div>
+            <div
+              className={`mt-1 font-mono text-lg font-bold tabular-nums ${
+                discountProfitAdjustment.adjustedNetProfit >= 0 ? 'text-teal-800' : 'text-red-700'
+              }`}
+            >
+              {formatMoney(discountProfitAdjustment.adjustedNetProfit, 'PKR')}
+            </div>
+            <div className="text-[10.5px] text-teal-700">
+              Base P&amp;L + Discount Pool Net
+            </div>
           </div>
         </div>
       </section>

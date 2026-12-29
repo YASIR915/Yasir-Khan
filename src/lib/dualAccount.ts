@@ -5,8 +5,14 @@ import {
   DistributionSale,
   Invoice,
   PurchaseOrder,
+  SalesRep,
   Vendor,
 } from '../types/erp';
+
+export const MED_REP_SETTLEMENT_TYPE = 'Med.Rep';
+
+export type AccountOnSelectMode = 'normal' | 'fake' | 'med_rep';
+export type AccountOnFilterMode = 'ALL' | 'normal' | 'fake' | 'med_rep';
 
 export interface UnifiedParty {
   id: string;
@@ -46,6 +52,70 @@ export function makeDistributionPartyId(custCode: string, custName: string): str
 
 export function normalizeAccountOn(val?: string | null): AccountOnMode {
   return val === 'fake' ? 'fake' : 'normal';
+}
+
+export function isMedRepSettlement(
+  obj?: { accountOn?: string | null; settlementPartyType?: string | null } | null
+): boolean {
+  if (!obj || obj.accountOn !== 'fake') return false;
+  return String(obj.settlementPartyType || '').trim().toLowerCase() === 'med.rep';
+}
+
+export function getAccountOnSelectMode(
+  obj?: { accountOn?: string | null; settlementPartyType?: string | null } | null
+): AccountOnSelectMode {
+  if (isMedRepSettlement(obj)) return 'med_rep';
+  return obj?.accountOn === 'fake' ? 'fake' : 'normal';
+}
+
+export function getAccountOnDisplayLabel(
+  obj?: { accountOn?: string | null; settlementPartyType?: string | null } | null
+): 'Normal' | 'Fake Party' | 'Med.Rep' {
+  if (isMedRepSettlement(obj)) return 'Med.Rep';
+  return obj?.accountOn === 'fake' ? 'Fake Party' : 'Normal';
+}
+
+export function buildMedRepSettlementParties(
+  salesReps: Array<Pick<SalesRep, 'id' | 'repCode' | 'repName' | 'phone' | 'areas' | 'status'>>
+): UnifiedParty[] {
+  const seen = new Set<string>();
+  const out: UnifiedParty[] = [];
+  const sorted = [...salesReps].sort(
+    (a, b) => Number(b.status === 'active') - Number(a.status === 'active') || a.repName.localeCompare(b.repName)
+  );
+  for (const rep of sorted) {
+    const cleanName = (rep.repName || '').trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: rep.id || `mr_${sanitizePartyDocId(rep.repCode || cleanName)}`,
+      custCode: (rep.repCode || '').trim(),
+      name: cleanName,
+      company: cleanName,
+      phone: rep.phone,
+      address: (rep.areas || []).filter(Boolean).join(', ') || undefined,
+      custType: MED_REP_SETTLEMENT_TYPE,
+      accountOn: 'normal',
+      source: 'directory',
+    });
+  }
+  return out;
+}
+
+export function buildCustomMedRepParty(repName: string, repCode?: string): UnifiedParty {
+  const cleanName = (repName || '').trim();
+  const cleanCode = (repCode || '').trim();
+  return {
+    id: `mr_${sanitizePartyDocId(cleanCode || cleanName)}`,
+    custCode: cleanCode || 'MR',
+    name: cleanName,
+    company: cleanName,
+    custType: MED_REP_SETTLEMENT_TYPE,
+    accountOn: 'normal',
+    source: 'directory',
+  };
 }
 
 export function buildUnifiedPartyList(
@@ -212,6 +282,8 @@ export function resolveDualAccountSelection(
 export interface ResolvedInvoiceParties {
   accountOn: AccountOnMode;
   isFake: boolean;
+  isMedRep: boolean;
+  accountModeLabel: 'Normal' | 'Fake Party' | 'Med.Rep';
   originalId: string;
   originalCode: string;
   originalName: string;
@@ -258,8 +330,9 @@ export function resolveInvoiceParties(
   }
 
   const isFake = accountOn === 'fake' && Boolean(settName);
+  const isMedRep = isFake && isMedRepSettlement({ accountOn, settlementPartyType: inv.settlementPartyType });
   const settParty =
-    isFake && allParties.length > 0
+    isFake && !isMedRep && allParties.length > 0
       ? findPartyInDirectory(allParties, { id: settId, custCode: settCode, name: settName })
       : undefined;
 
@@ -267,6 +340,8 @@ export function resolveInvoiceParties(
     return {
       accountOn: 'normal',
       isFake: false,
+      isMedRep: false,
+      accountModeLabel: 'Normal',
       originalId,
       originalCode,
       originalName,
@@ -288,6 +363,8 @@ export function resolveInvoiceParties(
   return {
     accountOn: 'fake',
     isFake: true,
+    isMedRep,
+    accountModeLabel: isMedRep ? 'Med.Rep' : 'Fake Party',
     originalId,
     originalCode,
     originalName,
@@ -298,7 +375,9 @@ export function resolveInvoiceParties(
     printedName: settName || settParty?.company || originalName,
     printedAddress: inv.settlementPartyAddress || settParty?.address || '—',
     printedNtn: inv.settlementPartyNtn || settParty?.ntn || '—',
-    printedType: inv.settlementPartyType || settParty?.custType || inv.partyType || 'Pharmacy',
+    printedType: isMedRep
+      ? inv.settlementPartyType || MED_REP_SETTLEMENT_TYPE
+      : inv.settlementPartyType || settParty?.custType || inv.partyType || 'Pharmacy',
     printedLicenseNo: inv.settlementLicenseNo || settParty?.licenseNo || '—',
     printedLicenseExpiry: inv.settlementLicenseExpiry || settParty?.licenseExpiry || '—',
     printedForm9No: inv.settlementForm9No || settParty?.form9No || '—',
@@ -449,17 +528,24 @@ export function matchesPartyFilter(
     originalName?: string;
     settlementCode?: string;
     settlementName?: string;
+    settlementPartyType?: string;
     accountOn?: AccountOnMode;
   },
   filters: {
-    accountOnFilter?: 'ALL' | 'normal' | 'fake';
+    accountOnFilter?: AccountOnFilterMode;
     originalQuery?: string;
     settlementQuery?: string;
   }
 ): boolean {
   if (filters.accountOnFilter && filters.accountOnFilter !== 'ALL') {
     const mode = candidate.accountOn || 'normal';
-    if (mode !== filters.accountOnFilter) return false;
+    const isMedRep = isMedRepSettlement({
+      accountOn: mode,
+      settlementPartyType: candidate.settlementPartyType,
+    });
+    if (filters.accountOnFilter === 'normal' && mode !== 'normal') return false;
+    if (filters.accountOnFilter === 'med_rep' && !isMedRep) return false;
+    if (filters.accountOnFilter === 'fake' && (mode !== 'fake' || isMedRep)) return false;
   }
   if (filters.originalQuery?.trim()) {
     const q = filters.originalQuery.trim().toLowerCase();

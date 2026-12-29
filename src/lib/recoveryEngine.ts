@@ -36,6 +36,7 @@ export interface UnifiedRecoveryInvoice {
   settlementPartyId: string;
   settlementPartyCode: string;
   settlementPartyName: string;
+  settlementPartyType?: string;
   area: string;
   city: string;
   region: string;
@@ -442,6 +443,7 @@ export function buildUnifiedInvoices(params: {
       settlementPartyId: resolvedDual.settlementId,
       settlementPartyCode: resolvedDual.settlementCode,
       settlementPartyName: resolvedDual.settlementName,
+      settlementPartyType: resolvedDual.isMedRep ? resolvedDual.printedType : resolvedDual.isFake ? resolvedDual.printedType : undefined,
       area: geo.area,
       city: geo.city,
       region: geo.region,
@@ -611,8 +613,15 @@ export function buildPartyLedger(params: {
       p.id.toLowerCase() === qLower
   );
 
-  const partyCode = matchedParty?.custCode || partyCodeOrName;
-  const partyName = matchedParty?.company || partyCodeOrName;
+  const fallbackLedgerInv = !matchedParty
+    ? unifiedInvoices.find(
+        (inv) =>
+          inv.ledgerCustCode.trim().toLowerCase() === qLower ||
+          inv.ledgerCustName.trim().toLowerCase() === qLower
+      )
+    : undefined;
+  const partyCode = matchedParty?.custCode || fallbackLedgerInv?.ledgerCustCode || partyCodeOrName;
+  const partyName = matchedParty?.company || fallbackLedgerInv?.ledgerCustName || partyCodeOrName;
   const geo = parsePartyGeography(undefined, undefined, matchedParty?.address);
   const accountOn: AccountOnMode = matchedParty?.accountOn || 'normal';
   const settlementPartyName =
@@ -1552,4 +1561,48 @@ export function buildRecoveryAnalytics(params: {
     collectionVsSalesPerformance,
     cashCollectionSummary,
   };
+}
+
+/**
+ * Ensures settlement-only accounts (such as Medical Reps invoiced via Account On = Med.Rep)
+ * appear in Party Ledger and Recovery receipt pickers even if no Customer doc exists for them.
+ */
+export function appendSettlementPartiesFromInvoices(
+  baseParties: UnifiedParty[],
+  unifiedInvoices: UnifiedRecoveryInvoice[]
+): UnifiedParty[] {
+  const existingKeys = new Set<string>();
+  for (const p of baseParties) {
+    if (p.custCode) existingKeys.add(p.custCode.trim().toLowerCase());
+    if (p.company) existingKeys.add(p.company.trim().toLowerCase());
+    if (p.name) existingKeys.add(p.name.trim().toLowerCase());
+  }
+
+  const extras: UnifiedParty[] = [];
+  for (const inv of unifiedInvoices) {
+    if (inv.accountOn !== 'fake') continue;
+    const settCode = (inv.ledgerCustCode || '').trim();
+    const settName = (inv.ledgerCustName || '').trim();
+    if (!settName && !settCode) continue;
+    if (
+      (settCode && existingKeys.has(settCode.toLowerCase())) ||
+      (settName && existingKeys.has(settName.toLowerCase()))
+    ) {
+      continue;
+    }
+    if (settCode) existingKeys.add(settCode.toLowerCase());
+    if (settName) existingKeys.add(settName.toLowerCase());
+    extras.push({
+      id: inv.settlementPartyId || `sett_${settCode || settName}`,
+      custCode: settCode,
+      name: settName || settCode,
+      company: settName || settCode,
+      custType: inv.settlementPartyType || 'Med.Rep',
+      accountOn: 'normal',
+      source: 'distribution',
+    });
+  }
+
+  if (extras.length === 0) return baseParties;
+  return [...baseParties, ...extras].sort((a, b) => a.company.localeCompare(b.company));
 }

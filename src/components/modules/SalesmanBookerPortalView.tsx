@@ -44,6 +44,17 @@ import {
 import { getActiveBearerToken, resolveApiUrl } from '../../lib/serverAuthClient';
 import { exportRowsToExcel, exportRowsToPdf } from '../../lib/erpExtensionsStore';
 import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
+import {
+  buildFieldScopeKey,
+  enqueueFieldOutbox,
+  flushFieldOutbox,
+  formatCachedTime,
+  isLikelyOfflineError,
+  listFieldOutboxForScope,
+  loadCachedSnapshot,
+  SALESMAN_PORTAL_CACHE_PREFIX,
+  saveCachedSnapshot,
+} from '../../lib/offlineFieldCache';
 
 interface SalesmanBookerPortalViewProps {
   role: UserRole;
@@ -133,6 +144,10 @@ export function SalesmanBookerPortalView({
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<PortalApiPayload | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
+  const [isOfflineData, setIsOfflineData] = useState(false);
+  const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
+  const [syncingOffline, setSyncingOffline] = useState(false);
 
   // Filters
   const [areaFilter, setAreaFilter] = useState<string>('ALL');
@@ -188,14 +203,40 @@ export function SalesmanBookerPortalView({
     window.setTimeout(() => setToast(null), 4000);
   }, []);
 
+  const activeScopeKey = useMemo(
+    () =>
+      buildFieldScopeKey({
+        role,
+        actorName,
+        salesmanKey: isAdminOrMgr ? selectedSalesmanKey : '',
+      }),
+    [role, actorName, isAdminOrMgr, selectedSalesmanKey]
+  );
+
+  const refreshPendingOfflineCount = useCallback(
+    (scopeOverride?: string) => {
+      const targetScope = scopeOverride || activeScopeKey;
+      const queued = listFieldOutboxForScope(targetScope, [
+        'salesman_booking',
+        'salesman_return',
+        'salesman_recovery',
+      ]);
+      setPendingOfflineCount(queued.length);
+    },
+    [activeScopeKey]
+  );
+
   const loadPortalData = useCallback(
     async (salesmanKeyOverride?: string) => {
+      const keyToUse = isAdminOrMgr
+        ? (salesmanKeyOverride !== undefined ? salesmanKeyOverride : selectedSalesmanKey)
+        : '';
+      const scopeKey = buildFieldScopeKey({ role, actorName, salesmanKey: keyToUse });
+      const cacheKey = `${SALESMAN_PORTAL_CACHE_PREFIX}${scopeKey}`;
+      refreshPendingOfflineCount(scopeKey);
       setLoading(true);
       try {
         const token = await getActiveBearerToken();
-        const keyToUse = isAdminOrMgr
-          ? (salesmanKeyOverride !== undefined ? salesmanKeyOverride : selectedSalesmanKey)
-          : '';
         const qs = keyToUse ? `?salesmanKey=${encodeURIComponent(keyToUse)}` : '';
         const res = await fetch(resolveApiUrl(`/api/erp/salesman-portal-data${qs}`), {
           headers: { Authorization: `Bearer ${token || ''}` },
@@ -205,23 +246,106 @@ export function SalesmanBookerPortalView({
           throw new Error(err?.error || `Failed to load portal data (HTTP ${res.status}).`);
         }
         const payload = (await res.json()) as PortalApiPayload;
+        const nowIso = new Date().toISOString();
         setData(payload);
+        setCachedAt(nowIso);
+        setIsOfflineData(false);
+        saveCachedSnapshot(cacheKey, payload, undefined, nowIso);
         // Auto-select first salesman for Admin/Manager if none selected yet
         if (isAdminOrMgr && !keyToUse && payload.salesmanDirectory.length > 0 && !selectedSalesmanKey) {
           setSelectedSalesmanKey('__all__');
         }
       } catch (err) {
-        showToast('err', err instanceof Error ? err.message : 'Unable to load portal.');
+        const cached = loadCachedSnapshot<PortalApiPayload>(cacheKey);
+        if (cached && isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+          setData(cached.data);
+          setCachedAt(cached.cachedAt);
+          setIsOfflineData(true);
+          showToast('ok', `Offline cache loaded (${formatCachedTime(cached.cachedAt)}).`);
+        } else {
+          showToast('err', err instanceof Error ? err.message : 'Unable to load portal.');
+        }
       } finally {
         setLoading(false);
       }
     },
-    [isAdminOrMgr, selectedSalesmanKey, showToast]
+    [isAdminOrMgr, selectedSalesmanKey, role, actorName, refreshPendingOfflineCount, showToast]
+  );
+
+  const syncOfflineFieldEntries = useCallback(
+    async (silent = false) => {
+      if (syncingOffline) return;
+      const queued = listFieldOutboxForScope(activeScopeKey, [
+        'salesman_booking',
+        'salesman_return',
+        'salesman_recovery',
+      ]);
+      if (queued.length === 0) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!silent) showToast('err', 'Internet connect nahi hai — queued entries safe hain.');
+        return;
+      }
+      setSyncingOffline(true);
+      try {
+        const token = await getActiveBearerToken();
+        const summary = await flushFieldOutbox(
+          async (entry) => {
+            const endpoint =
+              entry.kind === 'salesman_booking'
+                ? '/api/erp/salesman-portal-booking'
+                : entry.kind === 'salesman_return'
+                ? '/api/erp/salesman-portal-return'
+                : '/api/erp/field-recoveries';
+            const res = await fetch(resolveApiUrl(endpoint), {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token || ''}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(entry.payload),
+            });
+            if (res.ok) return { status: 'synced' };
+            const json = await res.json().catch(() => ({}));
+            const msg = typeof json?.error === 'string' ? json.error : `HTTP ${res.status}`;
+            if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429) {
+              return { status: 'drop', error: msg };
+            }
+            return { status: 'retry', error: msg };
+          },
+          {
+            scopeKey: activeScopeKey,
+            kinds: ['salesman_booking', 'salesman_return', 'salesman_recovery'],
+          }
+        );
+        refreshPendingOfflineCount();
+        if (summary.syncedCount > 0) {
+          showToast('ok', `${summary.syncedCount} offline field entr${summary.syncedCount === 1 ? 'y' : 'ies'} sync ho gayi!`);
+          await loadPortalData();
+          if (onReloadWorkspace) void onReloadWorkspace();
+        } else if (summary.errors.length > 0 && !silent) {
+          showToast('err', summary.errors[0]);
+        }
+      } finally {
+        setSyncingOffline(false);
+      }
+    },
+    [activeScopeKey, syncingOffline, refreshPendingOfflineCount, loadPortalData, onReloadWorkspace, showToast]
   );
 
   useEffect(() => {
     void loadPortalData();
   }, [loadPortalData]);
+
+  useEffect(() => {
+    refreshPendingOfflineCount();
+    const handleOnline = () => {
+      void syncOfflineFieldEntries(true);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [refreshPendingOfflineCount, syncOfflineFieldEntries]);
 
   const snapshot = useMemo(() => {
     if (!data) {
@@ -489,6 +613,30 @@ export function SalesmanBookerPortalView({
       showToast('err', 'Kam az kam 1 item add karein.');
       return;
     }
+    const payload = {
+      custCode: party.custCode,
+      custName: party.custName,
+      partyAddress: party.address || party.area,
+      orderDate: today,
+      notes: bookNotes.trim(),
+      items: bookCart,
+    };
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (!isOnline) {
+      enqueueFieldOutbox({
+        clientRef: `bk_${Date.now()}_${party.custCode || 'p'}`,
+        kind: 'salesman_booking',
+        scopeKey: activeScopeKey,
+        label: `Booking ${party.custName}`,
+        payload,
+      });
+      refreshPendingOfflineCount();
+      setBookCart([]);
+      setBookNotes('');
+      setBookItemQuery('');
+      showToast('ok', 'Booking offline queue mein save ho gayi — internet aane par auto-sync hogi.');
+      return;
+    }
     setBookBusy(true);
     try {
       const token = await getActiveBearerToken();
@@ -498,14 +646,7 @@ export function SalesmanBookerPortalView({
           Authorization: `Bearer ${token || ''}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          custCode: party.custCode,
-          custName: party.custName,
-          partyAddress: party.address || party.area,
-          orderDate: today,
-          notes: bookNotes.trim(),
-          items: bookCart,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Booking submit nahi hui.');
@@ -516,7 +657,22 @@ export function SalesmanBookerPortalView({
       await loadPortalData();
       if (onReloadWorkspace) void onReloadWorkspace();
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Booking error.');
+      if (isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+        enqueueFieldOutbox({
+          clientRef: `bk_${Date.now()}_${party.custCode || 'p'}`,
+          kind: 'salesman_booking',
+          scopeKey: activeScopeKey,
+          label: `Booking ${party.custName}`,
+          payload,
+        });
+        refreshPendingOfflineCount();
+        setBookCart([]);
+        setBookNotes('');
+        setBookItemQuery('');
+        showToast('ok', 'Network down — Booking offline queue mein save ho gayi, auto-sync hogi.');
+      } else {
+        showToast('err', err instanceof Error ? err.message : 'Booking error.');
+      }
     } finally {
       setBookBusy(false);
     }
@@ -535,6 +691,45 @@ export function SalesmanBookerPortalView({
       showToast('err', 'Item aur return quantity (> 0) select karein.');
       return;
     }
+    const payload = {
+      partyCode: party.custCode,
+      partyName: party.custName,
+      partyAddress: party.address || party.area,
+      prodCode: retSelectedItem.prodCode,
+      prodName: retSelectedItem.prodName,
+      company: retSelectedItem.company,
+      batchCode: retBatch.trim(),
+      expiryDate: retExpiry.trim(),
+      qty: qtyNum,
+      rate: retSelectedItem.tpRate,
+      condition: retCondition,
+      refNo: retInvoiceNo.trim(),
+      remarks: retRemarks.trim(),
+      returnDate: today,
+    };
+    const clearReturnForm = () => {
+      setRetSelectedItem(null);
+      setRetItemQuery('');
+      setRetBatch('');
+      setRetExpiry('');
+      setRetQty('');
+      setRetInvoiceNo('');
+      setRetRemarks('');
+    };
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (!isOnline) {
+      enqueueFieldOutbox({
+        clientRef: `ret_${Date.now()}_${party.custCode || 'p'}`,
+        kind: 'salesman_return',
+        scopeKey: activeScopeKey,
+        label: `Return ${party.custName}`,
+        payload,
+      });
+      refreshPendingOfflineCount();
+      clearReturnForm();
+      showToast('ok', 'Return request offline queue mein save ho gayi — internet aane par auto-sync hogi.');
+      return;
+    }
     setRetBusy(true);
     try {
       const token = await getActiveBearerToken();
@@ -544,37 +739,29 @@ export function SalesmanBookerPortalView({
           Authorization: `Bearer ${token || ''}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          partyCode: party.custCode,
-          partyName: party.custName,
-          partyAddress: party.address || party.area,
-          prodCode: retSelectedItem.prodCode,
-          prodName: retSelectedItem.prodName,
-          company: retSelectedItem.company,
-          batchCode: retBatch.trim(),
-          expiryDate: retExpiry.trim(),
-          qty: qtyNum,
-          rate: retSelectedItem.tpRate,
-          condition: retCondition,
-          refNo: retInvoiceNo.trim(),
-          remarks: retRemarks.trim(),
-          returnDate: today,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Return request submit nahi hui.');
-      setRetSelectedItem(null);
-      setRetItemQuery('');
-      setRetBatch('');
-      setRetExpiry('');
-      setRetQty('');
-      setRetInvoiceNo('');
-      setRetRemarks('');
+      clearReturnForm();
       showToast('ok', `Return ${json?.record?.returnNumber || ''} PENDING bhej di gayi hai.`);
       await loadPortalData();
       if (onReloadWorkspace) void onReloadWorkspace();
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Return error.');
+      if (isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+        enqueueFieldOutbox({
+          clientRef: `ret_${Date.now()}_${party.custCode || 'p'}`,
+          kind: 'salesman_return',
+          scopeKey: activeScopeKey,
+          label: `Return ${party.custName}`,
+          payload,
+        });
+        refreshPendingOfflineCount();
+        clearReturnForm();
+        showToast('ok', 'Network down — Return request offline queue mein save ho gayi.');
+      } else {
+        showToast('err', err instanceof Error ? err.message : 'Return error.');
+      }
     } finally {
       setRetBusy(false);
     }
@@ -593,6 +780,37 @@ export function SalesmanBookerPortalView({
       showToast('err', 'Recovery amount 0 se zyada likhein.');
       return;
     }
+    const payload = {
+      collectionDate: today,
+      custCode: party.custCode,
+      custName: party.custName,
+      area: party.area,
+      invoiceNo: recInvoiceNo.trim() || undefined,
+      paymentMethod: recMethod,
+      referenceNo: recRefNo.trim() || undefined,
+      amount: amt,
+      remarks: recRemarks.trim() || `Area: ${party.area}`,
+    };
+    const clearRecoveryForm = () => {
+      setRecAmount('');
+      setRecInvoiceNo('');
+      setRecRefNo('');
+      setRecRemarks('');
+    };
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (!isOnline) {
+      enqueueFieldOutbox({
+        clientRef: `rec_${Date.now()}_${party.custCode || 'p'}`,
+        kind: 'salesman_recovery',
+        scopeKey: activeScopeKey,
+        label: `Recovery ${party.custName}`,
+        payload,
+      });
+      refreshPendingOfflineCount();
+      clearRecoveryForm();
+      showToast('ok', 'Recovery offline queue mein save ho gayi — internet aane par auto-sync hogi.');
+      return;
+    }
     setRecBusy(true);
     try {
       const token = await getActiveBearerToken();
@@ -602,28 +820,28 @@ export function SalesmanBookerPortalView({
           Authorization: `Bearer ${token || ''}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          collectionDate: today,
-          custCode: party.custCode,
-          custName: party.custName,
-          area: party.area,
-          invoiceNo: recInvoiceNo.trim() || undefined,
-          paymentMethod: recMethod,
-          referenceNo: recRefNo.trim() || undefined,
-          amount: amt,
-          remarks: recRemarks.trim() || `Area: ${party.area}`,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Recovery submit nahi hui.');
-      setRecAmount('');
-      setRecInvoiceNo('');
-      setRecRefNo('');
-      setRecRemarks('');
+      clearRecoveryForm();
       showToast('ok', `Recovery ${json?.record?.receiptRef || ''} PENDING bhej di gayi — Computer Operator approve karenge.`);
       await loadPortalData();
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Recovery error.');
+      if (isLikelyOfflineError(err, typeof navigator !== 'undefined' ? navigator.onLine : true)) {
+        enqueueFieldOutbox({
+          clientRef: `rec_${Date.now()}_${party.custCode || 'p'}`,
+          kind: 'salesman_recovery',
+          scopeKey: activeScopeKey,
+          label: `Recovery ${party.custName}`,
+          payload,
+        });
+        refreshPendingOfflineCount();
+        clearRecoveryForm();
+        showToast('ok', 'Network down — Recovery offline queue mein save ho gayi.');
+      } else {
+        showToast('err', err instanceof Error ? err.message : 'Recovery error.');
+      }
     } finally {
       setRecBusy(false);
     }
@@ -824,6 +1042,35 @@ export function SalesmanBookerPortalView({
         {!isAdminOrMgr && (
           <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] font-medium text-blue-900">
             Booker Rule: Mobile se sirf apne assigned area ki <strong>Booking</strong>, <strong>Cash Recovery</strong>, aur <strong>Sales Return</strong> request bhejein. Approval, bonus, invoice, aur final ledger posting <strong>Computer Operator</strong> karenge.
+          </div>
+        )}
+
+        {(isOfflineData || pendingOfflineCount > 0) && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950">
+            <div>
+              {isOfflineData ? (
+                <span>
+                  Offline Cache Active — Last synced <strong>{formatCachedTime(cachedAt)}</strong>.
+                </span>
+              ) : (
+                <span>Internet wapas aa gaya hai.</span>
+              )}
+              {pendingOfflineCount > 0 && (
+                <span className="ml-1.5 font-semibold">
+                  ({pendingOfflineCount} pending offline entr{pendingOfflineCount === 1 ? 'y' : 'ies'} ready to sync)
+                </span>
+              )}
+            </div>
+            {pendingOfflineCount > 0 && (
+              <button
+                type="button"
+                disabled={syncingOffline}
+                onClick={() => void syncOfflineFieldEntries(false)}
+                className="rounded-md bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                {syncingOffline ? 'Syncing...' : 'Sync Now'}
+              </button>
+            )}
           </div>
         )}
 

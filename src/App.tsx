@@ -61,6 +61,7 @@ import { SalesView } from './components/modules/SalesView';
 import { TaxRegisterView } from './components/modules/TaxRegisterView';
 import { MobileBookerView } from './components/modules/MobileBookerView';
 import { FieldTrackingView } from './components/modules/FieldTrackingView';
+import { WorkplaceGeofenceView } from './components/modules/WorkplaceGeofenceView';
 import { InventoryView } from './components/modules/InventoryView';
 import { ProcurementView } from './components/modules/ProcurementView';
 import { FinanceView } from './components/modules/FinanceView';
@@ -293,6 +294,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   tax_register: 'Tax Register (WHT 0.5% NTN / 2.5% Non-NTN)',
   booker: 'My Targets & 9 AM / 5 PM CP Hazri',
   tracking: 'Live Field Map, Telemetry & Attendance Sheet',
+  office_geofence_hazri: 'Store & Office Geofence Hazri (Check-In / Out)',
   inventory: 'Inventory & Stock',
   procurement: 'Procurement & Companies',
   finance: 'Finance & Expenses',
@@ -1606,9 +1608,17 @@ function ErpWorkspace() {
         !canAccessModule(effectiveRole, 'booker', customModules)
           ? 'salesman_portal'
           : null;
+      const preferredOfficeHazri =
+        effectiveRole === 'employee' &&
+        canAccessModule(effectiveRole, 'office_geofence_hazri', customModules) &&
+        !canAccessModule(effectiveRole, 'salesman_portal', customModules) &&
+        !canAccessModule(effectiveRole, 'booker', customModules)
+          ? 'office_geofence_hazri'
+          : null;
       const firstAllowed =
         preferredWarehouse ||
         preferredBookerPortal ||
+        preferredOfficeHazri ||
         ALL_MODULES_META.find((m) => canAccessModule(effectiveRole, m.id, customModules))?.id ||
         'booker';
       setActiveModule(firstAllowed);
@@ -3080,8 +3090,20 @@ function ErpWorkspace() {
               bookerOrders={bookerOrders}
               quotaExceeded={quotaExceeded}
               onReload={loadWorkspaceData}
+              onOpenOfficeGeofence={() => setActiveModule('office_geofence_hazri')}
             />
           )}
+
+          {activeModule === 'office_geofence_hazri' &&
+            canAccessModule(effectiveRole, 'office_geofence_hazri', customModules) && (
+              <WorkplaceGeofenceView
+                role={effectiveRole}
+                actorUid={actor.uid}
+                actorName={actor.displayName}
+                actorEmail={activeGoogleEmail}
+                companyName={settings.companyName}
+              />
+            )}
 
           {activeModule === 'inventory' && (
             <InventoryView

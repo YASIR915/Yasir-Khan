@@ -19,6 +19,7 @@ export type ModuleId =
   | 'mr_sales'
   | 'field_recovery'
   | 'tracking'
+  | 'office_geofence_hazri'
   | 'inventory'
   | 'procurement'
   | 'finance'
@@ -158,6 +159,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'mr_sales', label: 'MR Sales (Area / Party / Date)', category: 'Operations' },
   { id: 'field_recovery', label: 'Field Recovery & Operator Approvals', category: 'Operations' },
   { id: 'tracking', label: 'Live Field Map & Attendance Sheet', category: 'Operations' },
+  { id: 'office_geofence_hazri', label: 'Store & Office Geofence Hazri', category: 'Operations' },
   { id: 'inventory', label: 'Inventory & SKU Catalog', category: 'Operations' },
   { id: 'procurement', label: 'Procurement & Companies', category: 'Operations' },
   { id: 'finance', label: 'Finance & Expenses', category: 'Operations' },

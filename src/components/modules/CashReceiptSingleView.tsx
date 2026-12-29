@@ -31,6 +31,7 @@ import {
 import { getOfflineQueue, OFFLINE_QUEUE_EVENT } from '../../lib/offlineQueue';
 import { buildUnifiedPartyList } from '../../lib/dualAccount';
 import {
+  appendSettlementPartiesFromInvoices,
   buildUnifiedInvoices,
   invoiceMatchesSalesman,
   roundMoney,
@@ -154,8 +155,12 @@ export function CashReceiptSingleView({
   );
 
   const allParties = useMemo(
-    () => buildUnifiedPartyList(customers, distributionSales),
-    [customers, distributionSales]
+    () =>
+      appendSettlementPartiesFromInvoices(
+        buildUnifiedPartyList(customers, distributionSales),
+        unifiedInvoices
+      ),
+    [customers, distributionSales, unifiedInvoices]
   );
 
   const salesmanOptions = useMemo(() => {

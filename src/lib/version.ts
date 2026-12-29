@@ -11,11 +11,11 @@ export interface ReleaseHistoryEntry {
 export const APP_SOFTWARE_NAME = 'AL-HARRAM MANAGEMENT SYSTEM';
 export const APP_SHORT_NAME = 'Al-Harram ERP';
 export const APP_COMPANY_NAME = 'AL-HARRAM ENTERPRISES, KOHAT.';
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 export const APP_REVISION_LABEL = `Rev. ${APP_VERSION}`;
 export const APP_HEADER_TITLE = `${APP_SOFTWARE_NAME} (${APP_REVISION_LABEL})`;
-export const APP_BUILD_NUMBER = '1002';
-export const APP_BUILD_DATE = '2026-12-28';
+export const APP_BUILD_NUMBER = '1003';
+export const APP_BUILD_DATE = '2026-12-29';
 
 export const VERSION_HISTORY: ReleaseHistoryEntry[] = [
   {
@@ -23,6 +23,21 @@ export const VERSION_HISTORY: ReleaseHistoryEntry[] = [
     revision: APP_REVISION_LABEL,
     buildNumber: APP_BUILD_NUMBER,
     buildDate: APP_BUILD_DATE,
+    channel: 'stable',
+    summary: 'Offline Field Sync, APK Update Detection, Mandatory Batch/Expiry Guard & Booker .TXT Sync Export',
+    notes: [
+      'Added offline snapshot caching and auto-sync outbox for Booker/Salesman Portal (booking, return, recovery) and Recovery Requests.',
+      'Restored production Service Worker update checks on reopen/online and added APK-aware update guidance for bundled Capacitor builds.',
+      'Added mandatory Batch & Expiry validation across Stock IN/OUT (Purchase, Sales Invoice, Availability, Inventory, Mobile Booker).',
+      'Added dedicated Booker/Salesman vs MR login presets and area isolation controls inside Team & Access.',
+      'Added exact haramkht .TXT order sync export matching legacy timestamp format and verified trailing newline parity.',
+    ],
+  },
+  {
+    version: '1.1.0',
+    revision: 'Rev. 1.1.0',
+    buildNumber: '1002',
+    buildDate: '2026-12-28',
     channel: 'stable',
     summary: 'Warehouse Return Summary, Invoice-Wise Sales Returns, Salesman + Booker Hub & Field Recovery Approvals',
     notes: [

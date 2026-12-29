@@ -23,7 +23,19 @@ import {
   serializeCcvChecklistState,
   validateCcvTransition,
 } from './src/lib/ccvEngine.ts';
+import {
+  computeShiftDurationMinutes,
+  computeWorkplaceCheckInStatus,
+  evaluateWorkplaceGeofence,
+  isValidLatLng,
+  parseTimeToMinutes,
+  type WorkplaceAttendanceRecord,
+  type WorkplaceAttendanceStatus,
+  type WorkplaceGeofenceZone,
+  type WorkplaceZoneType,
+} from './src/lib/workplaceGeofenceEngine.ts';
 import { validateSalesmanSelection } from './src/lib/salesmanEngine.ts';
+import type { InvoiceDiscountLineEntry, InvoiceDiscountPoolEntry } from './src/lib/discountPoolEngine.ts';
 import { getCustomDomainOrigins, isValidDomain, normalizeDomainInput } from './src/lib/domainUtils.ts';
 import type {
   CCVDocument,
@@ -196,6 +208,9 @@ interface PersistedServerState {
   extensions?: Record<string, unknown>;
   pendingMutations: PendingMutation[];
   recoveryRequests?: BookerRecoveryRequest[];
+  workplaceGeofences?: WorkplaceGeofenceZone[];
+  workplaceAttendance?: WorkplaceAttendanceRecord[];
+  invoiceDiscountAdjustments?: InvoiceDiscountPoolEntry[];
 }
 
 function ensureDataDir() {
@@ -219,6 +234,9 @@ function loadState(): PersistedServerState {
       workspace: {},
       pendingMutations: [],
       recoveryRequests: [],
+      workplaceGeofences: [],
+      workplaceAttendance: [],
+      invoiceDiscountAdjustments: [],
     };
   }
   try {
@@ -229,6 +247,9 @@ function loadState(): PersistedServerState {
       extensions: parsed.extensions && typeof parsed.extensions === 'object' ? parsed.extensions : undefined,
       pendingMutations: Array.isArray(parsed.pendingMutations) ? parsed.pendingMutations : [],
       recoveryRequests: Array.isArray(parsed.recoveryRequests) ? parsed.recoveryRequests : [],
+      workplaceGeofences: Array.isArray(parsed.workplaceGeofences) ? parsed.workplaceGeofences : [],
+      workplaceAttendance: Array.isArray(parsed.workplaceAttendance) ? parsed.workplaceAttendance : [],
+      invoiceDiscountAdjustments: Array.isArray(parsed.invoiceDiscountAdjustments) ? parsed.invoiceDiscountAdjustments : [],
     };
   } catch {
     return {
@@ -236,6 +257,9 @@ function loadState(): PersistedServerState {
       workspace: {},
       pendingMutations: [],
       recoveryRequests: [],
+      workplaceGeofences: [],
+      workplaceAttendance: [],
+      invoiceDiscountAdjustments: [],
     };
   }
 }
@@ -1423,6 +1447,657 @@ async function createServer() {
     });
 
     res.json({ request: updated });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Store & Office Team Geofencing Attendance (Server-Authoritative GPS Check)
+  // ---------------------------------------------------------------------------
+  const ALLOWED_WORKPLACE_TYPES = new Set<WorkplaceZoneType>(['store', 'office', 'warehouse']);
+  const ALLOWED_WORKPLACE_STATUSES = new Set<WorkplaceAttendanceStatus>([
+    'present',
+    'late',
+    'outside_fence',
+    'excused',
+  ]);
+
+  const getServerLocalDateTime = (rawDate?: string, rawTime?: string) => {
+    const now = new Date();
+    const dateKey =
+      typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())
+        ? rawDate.trim()
+        : now.toISOString().slice(0, 10);
+    const fallbackTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const timeKey =
+      typeof rawTime === 'string' && parseTimeToMinutes(rawTime.trim()) !== null
+        ? rawTime.trim()
+        : fallbackTime;
+    return { dateKey, timeKey, nowIso: now.toISOString() };
+  };
+
+  app.get('/api/erp/workplace-geofence-data', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const allZones = Array.isArray(state.workplaceGeofences) ? state.workplaceGeofences : [];
+    const allRecords = Array.isArray(state.workplaceAttendance) ? state.workplaceAttendance : [];
+    const isAdminOrMgr = caller.role === 'admin' || caller.role === 'manager';
+    const zones = isAdminOrMgr ? allZones : allZones.filter((z) => z.active);
+    const records = (isAdminOrMgr ? allRecords : allRecords.filter((r) => r.uid === caller.uid))
+      .slice()
+      .sort((a, b) => {
+        const dCmp = (b.dateKey || '').localeCompare(a.dateKey || '');
+        if (dCmp !== 0) return dCmp;
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      });
+    res.json({ zones, records });
+  });
+
+  app.post('/api/erp/workplace-geofences', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Administrator or Manager can create geofence locations.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    const zoneTypeRaw = typeof body.zoneType === 'string' ? body.zoneType.trim() : 'office';
+    const address = typeof body.address === 'string' ? body.address.trim().slice(0, 180) : '';
+    const lat = Number(body.lat);
+    const lng = Number(body.lng);
+    const radiusRaw = Number(body.radiusMeters);
+    const shiftStartRaw = typeof body.shiftStart === 'string' ? body.shiftStart.trim() : '09:00';
+    const shiftEndRaw = typeof body.shiftEnd === 'string' ? body.shiftEnd.trim() : '17:00';
+    const graceRaw = Number(body.graceMinutes);
+
+    if (!name) {
+      res.status(400).json({ error: 'Location name is required (e.g. Main Office / Main Store).' });
+      return;
+    }
+    if (!ALLOWED_WORKPLACE_TYPES.has(zoneTypeRaw as WorkplaceZoneType)) {
+      res.status(400).json({ error: 'Invalid location type.' });
+      return;
+    }
+    if (!isValidLatLng(lat, lng)) {
+      res.status(400).json({ error: 'Valid GPS latitude and longitude are required.' });
+      return;
+    }
+    if (!Number.isFinite(radiusRaw) || radiusRaw < 20 || radiusRaw > 2000) {
+      res.status(400).json({ error: 'Radius must be between 20 and 2000 meters.' });
+      return;
+    }
+    if (parseTimeToMinutes(shiftStartRaw) === null || parseTimeToMinutes(shiftEndRaw) === null) {
+      res.status(400).json({ error: 'Shift start/end must use HH:MM 24-hour format.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const created: WorkplaceGeofenceZone = {
+      id: `wgz_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      name,
+      zoneType: zoneTypeRaw as WorkplaceZoneType,
+      address: address || undefined,
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      radiusMeters: Math.round(radiusRaw),
+      shiftStart: shiftStartRaw,
+      shiftEnd: shiftEndRaw,
+      graceMinutes: Number.isFinite(graceRaw) ? Math.max(0, Math.min(180, Math.round(graceRaw))) : 15,
+      active: body.active !== false,
+      createdByUid: caller.uid,
+      createdByName: caller.displayName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const state = loadState();
+    const zones = Array.isArray(state.workplaceGeofences) ? state.workplaceGeofences : [];
+    state.workplaceGeofences = [created, ...zones];
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'office_geofence_hazri',
+      action: 'geofence.created',
+      targetId: created.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(201).json({ zone: created });
+  });
+
+  app.put('/api/erp/workplace-geofences/:id', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Administrator or Manager can update geofence locations.' });
+      return;
+    }
+    const zoneId = String(req.params.id || '').trim();
+    const state = loadState();
+    const zones = Array.isArray(state.workplaceGeofences) ? state.workplaceGeofences : [];
+    const idx = zones.findIndex((z) => z.id === zoneId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Geofence location not found.' });
+      return;
+    }
+    const prev = zones[idx];
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const lat = body.lat !== undefined ? Number(body.lat) : prev.lat;
+    const lng = body.lng !== undefined ? Number(body.lng) : prev.lng;
+    const radiusMeters = body.radiusMeters !== undefined ? Number(body.radiusMeters) : prev.radiusMeters;
+    const zoneTypeRaw = typeof body.zoneType === 'string' ? body.zoneType.trim() : prev.zoneType;
+    const shiftStart = typeof body.shiftStart === 'string' ? body.shiftStart.trim() : prev.shiftStart;
+    const shiftEnd = typeof body.shiftEnd === 'string' ? body.shiftEnd.trim() : prev.shiftEnd;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : prev.name;
+
+    if (!name || !ALLOWED_WORKPLACE_TYPES.has(zoneTypeRaw as WorkplaceZoneType)) {
+      res.status(400).json({ error: 'Valid name and location type are required.' });
+      return;
+    }
+    if (!isValidLatLng(lat, lng) || !Number.isFinite(radiusMeters) || radiusMeters < 20 || radiusMeters > 2000) {
+      res.status(400).json({ error: 'Valid coordinates and radius (20–2000m) are required.' });
+      return;
+    }
+    if (parseTimeToMinutes(shiftStart) === null || parseTimeToMinutes(shiftEnd) === null) {
+      res.status(400).json({ error: 'Invalid shift start/end format.' });
+      return;
+    }
+
+    const updated: WorkplaceGeofenceZone = {
+      ...prev,
+      name,
+      zoneType: zoneTypeRaw as WorkplaceZoneType,
+      address:
+        typeof body.address === 'string'
+          ? body.address.trim().slice(0, 180) || undefined
+          : prev.address,
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      radiusMeters: Math.round(radiusMeters),
+      shiftStart,
+      shiftEnd,
+      graceMinutes:
+        body.graceMinutes !== undefined && Number.isFinite(Number(body.graceMinutes))
+          ? Math.max(0, Math.min(180, Math.round(Number(body.graceMinutes))))
+          : prev.graceMinutes,
+      active: typeof body.active === 'boolean' ? body.active : prev.active,
+      updatedAt: new Date().toISOString(),
+    };
+    state.workplaceGeofences = zones.map((z, i) => (i === idx ? updated : z));
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'office_geofence_hazri',
+      action: 'geofence.updated',
+      targetId: updated.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ zone: updated });
+  });
+
+  app.delete('/api/erp/workplace-geofences/:id', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Administrator or Manager can remove geofence locations.' });
+      return;
+    }
+    const zoneId = String(req.params.id || '').trim();
+    const state = loadState();
+    const zones = Array.isArray(state.workplaceGeofences) ? state.workplaceGeofences : [];
+    const next = zones.filter((z) => z.id !== zoneId);
+    if (next.length === zones.length) {
+      res.status(404).json({ error: 'Geofence location not found.' });
+      return;
+    }
+    state.workplaceGeofences = next;
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'office_geofence_hazri',
+      action: 'geofence.deleted',
+      targetId: zoneId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ deleted: true, id: zoneId });
+  });
+
+  app.post('/api/erp/workplace-attendance/check-in', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const lat = Number(body.lat);
+    const lng = Number(body.lng);
+    const accuracyMeters = Number.isFinite(Number(body.accuracyMeters))
+      ? Math.max(1, Math.min(5000, Math.round(Number(body.accuracyMeters))))
+      : undefined;
+    const preferredZoneId = typeof body.zoneId === 'string' ? body.zoneId.trim() : undefined;
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 240) : '';
+    const authMethod: 'webauthn_fingerprint' | 'gps_verified' =
+      body.authMethod === 'webauthn_fingerprint' ? 'webauthn_fingerprint' : 'gps_verified';
+
+    if (!isValidLatLng(lat, lng)) {
+      res.status(400).json({ error: 'Live GPS coordinates are required to mark geofence attendance.' });
+      return;
+    }
+
+    const state = loadState();
+    const zones = Array.isArray(state.workplaceGeofences) ? state.workplaceGeofences : [];
+    const activeZones = zones.filter((z) => z.active);
+    if (activeZones.length === 0) {
+      res.status(400).json({
+        error: 'No Store or Office geofence has been configured yet. Ask Admin/Manager to save a location first.',
+      });
+      return;
+    }
+
+    const { dateKey, timeKey, nowIso } = getServerLocalDateTime(
+      typeof body.dateKey === 'string' ? body.dateKey : undefined,
+      typeof body.checkInTime === 'string' ? body.checkInTime : undefined
+    );
+
+    const evaluation = evaluateWorkplaceGeofence(lat, lng, activeZones, preferredZoneId);
+    const refZone = evaluation.matchedZone || evaluation.nearestZone;
+    const status = computeWorkplaceCheckInStatus(
+      timeKey,
+      refZone?.shiftStart || '09:00',
+      refZone?.graceMinutes ?? 15,
+      evaluation.insideFence
+    );
+
+    const recordId = `wga_${caller.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)}_${dateKey}`;
+    const records = Array.isArray(state.workplaceAttendance) ? state.workplaceAttendance : [];
+    const existingIdx = records.findIndex((r) => r.id === recordId);
+    const existing = existingIdx >= 0 ? records[existingIdx] : null;
+    const department = state.credentials.find((c) => c.id === caller.uid || c.username === caller.username)?.department;
+
+    const record: WorkplaceAttendanceRecord = {
+      id: recordId,
+      uid: caller.uid,
+      staffName: caller.displayName,
+      staffRole: caller.role,
+      department: department || existing?.department,
+      dateKey,
+      zoneId: refZone?.id,
+      zoneName: refZone?.name,
+      zoneType: refZone?.zoneType,
+      checkInTime: existing?.checkInTime || timeKey,
+      checkInLat: existing?.checkInLat ?? Number(lat.toFixed(6)),
+      checkInLng: existing?.checkInLng ?? Number(lng.toFixed(6)),
+      checkInAccuracyMeters: existing?.checkInAccuracyMeters ?? accuracyMeters,
+      checkInDistanceMeters: existing?.checkInDistanceMeters ?? evaluation.distanceMeters ?? undefined,
+      checkInInsideFence: existing?.checkInInsideFence ?? evaluation.insideFence,
+      checkInAuthMethod: existing?.checkInAuthMethod ?? authMethod,
+      checkOutTime: existing?.checkOutTime,
+      checkOutLat: existing?.checkOutLat,
+      checkOutLng: existing?.checkOutLng,
+      checkOutAccuracyMeters: existing?.checkOutAccuracyMeters,
+      checkOutDistanceMeters: existing?.checkOutDistanceMeters,
+      checkOutInsideFence: existing?.checkOutInsideFence,
+      totalMinutes: existing?.totalMinutes,
+      status: existing?.status === 'excused' ? 'excused' : existing ? existing.status : status,
+      notes: notes || existing?.notes,
+      reviewNote: existing?.reviewNote,
+      reviewedByName: existing?.reviewedByName,
+      reviewedAt: existing?.reviewedAt,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (existingIdx >= 0) {
+      state.workplaceAttendance = records.map((r, i) => (i === existingIdx ? record : r));
+    } else {
+      state.workplaceAttendance = [record, ...records];
+    }
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'office_geofence_hazri',
+      action: 'attendance.check_in',
+      targetId: record.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(existing ? 200 : 201).json({
+      record,
+      evaluation,
+      alreadyCheckedIn: Boolean(existing?.checkInTime),
+    });
+  });
+
+  app.post('/api/erp/workplace-attendance/check-out', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const lat = Number(body.lat);
+    const lng = Number(body.lng);
+    const accuracyMeters = Number.isFinite(Number(body.accuracyMeters))
+      ? Math.max(1, Math.min(5000, Math.round(Number(body.accuracyMeters))))
+      : undefined;
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 240) : '';
+
+    if (!isValidLatLng(lat, lng)) {
+      res.status(400).json({ error: 'Live GPS coordinates are required to mark check-out.' });
+      return;
+    }
+
+    const { dateKey, timeKey, nowIso } = getServerLocalDateTime(
+      typeof body.dateKey === 'string' ? body.dateKey : undefined,
+      typeof body.checkOutTime === 'string' ? body.checkOutTime : undefined
+    );
+
+    const state = loadState();
+    const zones = (Array.isArray(state.workplaceGeofences) ? state.workplaceGeofences : []).filter((z) => z.active);
+    const recordId = `wga_${caller.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)}_${dateKey}`;
+    const records = Array.isArray(state.workplaceAttendance) ? state.workplaceAttendance : [];
+    const existingIdx = records.findIndex((r) => r.id === recordId);
+    const existing = existingIdx >= 0 ? records[existingIdx] : null;
+
+    const evaluation = evaluateWorkplaceGeofence(lat, lng, zones, existing?.zoneId);
+    const refZone = evaluation.matchedZone || evaluation.nearestZone;
+    const totalMinutes = computeShiftDurationMinutes(existing?.checkInTime, timeKey) ?? undefined;
+
+    const updated: WorkplaceAttendanceRecord = existing
+      ? {
+          ...existing,
+          checkOutTime: timeKey,
+          checkOutLat: Number(lat.toFixed(6)),
+          checkOutLng: Number(lng.toFixed(6)),
+          checkOutAccuracyMeters: accuracyMeters,
+          checkOutDistanceMeters: evaluation.distanceMeters ?? undefined,
+          checkOutInsideFence: evaluation.insideFence,
+          totalMinutes,
+          notes: notes || existing.notes,
+          updatedAt: nowIso,
+        }
+      : {
+          id: recordId,
+          uid: caller.uid,
+          staffName: caller.displayName,
+          staffRole: caller.role,
+          dateKey,
+          zoneId: refZone?.id,
+          zoneName: refZone?.name,
+          zoneType: refZone?.zoneType,
+          checkOutTime: timeKey,
+          checkOutLat: Number(lat.toFixed(6)),
+          checkOutLng: Number(lng.toFixed(6)),
+          checkOutAccuracyMeters: accuracyMeters,
+          checkOutDistanceMeters: evaluation.distanceMeters ?? undefined,
+          checkOutInsideFence: evaluation.insideFence,
+          status: evaluation.insideFence ? 'present' : 'outside_fence',
+          notes: notes || 'Check-out recorded without prior check-in',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+    if (existingIdx >= 0) {
+      state.workplaceAttendance = records.map((r, i) => (i === existingIdx ? updated : r));
+    } else {
+      state.workplaceAttendance = [updated, ...records];
+    }
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'office_geofence_hazri',
+      action: 'attendance.check_out',
+      targetId: updated.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ record: updated, evaluation });
+  });
+
+  app.post('/api/erp/workplace-attendance/:id/review', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Administrator or Manager can override attendance status.' });
+      return;
+    }
+    const recordId = String(req.params.id || '').trim();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const statusRaw = typeof body.status === 'string' ? body.status.trim() : '';
+    const reviewNote = typeof body.reviewNote === 'string' ? body.reviewNote.trim().slice(0, 240) : '';
+    if (!ALLOWED_WORKPLACE_STATUSES.has(statusRaw as WorkplaceAttendanceStatus)) {
+      res.status(400).json({ error: 'Invalid attendance status.' });
+      return;
+    }
+
+    const state = loadState();
+    const records = Array.isArray(state.workplaceAttendance) ? state.workplaceAttendance : [];
+    const idx = records.findIndex((r) => r.id === recordId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Attendance record not found.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const updated: WorkplaceAttendanceRecord = {
+      ...records[idx],
+      status: statusRaw as WorkplaceAttendanceStatus,
+      reviewNote: reviewNote || undefined,
+      reviewedByName: caller.displayName,
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.workplaceAttendance = records.map((r, i) => (i === idx ? updated : r));
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'office_geofence_hazri',
+      action: 'attendance.reviewed',
+      targetId: updated.id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ record: updated });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Invoice Dual Discount Pool (Normal signed incl. negative -% profit pool + Special + Bonus)
+  // ---------------------------------------------------------------------------
+  const clampNum = (val: unknown, min: number, max: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.round(Math.max(min, Math.min(max, n)) * 100) / 100;
+  };
+  const safeStr = (val: unknown, maxLen = 160): string =>
+    typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+
+  app.get('/api/erp/invoice-discounts', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const entries = Array.isArray(state.invoiceDiscountAdjustments)
+      ? state.invoiceDiscountAdjustments
+      : [];
+    res.json({ entries });
+  });
+
+  app.post('/api/erp/invoice-discounts', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const invoiceId = safeStr(body.invoiceId, 120);
+    const invoiceNumber = safeStr(body.invoiceNumber, 80);
+    if (!invoiceId || !invoiceNumber) {
+      res.status(400).json({ error: 'Valid invoiceId and invoiceNumber are required.' });
+      return;
+    }
+    const rawLines = Array.isArray(body.lines) ? body.lines : [];
+    const lines: InvoiceDiscountLineEntry[] = rawLines.slice(0, 300).map((item) => {
+      const ln = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      return {
+        productId: safeStr(ln.productId, 120),
+        sku: safeStr(ln.sku, 60) || undefined,
+        productName: safeStr(ln.productName, 160) || 'Item',
+        company: safeStr(ln.company, 80) || 'GENERAL',
+        qty: Math.max(0, Math.round(Number(ln.qty) || 0)),
+        bonus: Math.max(0, Math.round(Number(ln.bonus) || 0)),
+        tp: clampNum(ln.tp, 0, 10000000),
+        grossAmount: clampNum(ln.grossAmount, 0, 100000000),
+        normalDiscountPct: clampNum(ln.normalDiscountPct, -100, 100),
+        normalDiscountAmount: clampNum(ln.normalDiscountAmount, -100000000, 100000000),
+        specialDiscountPct: clampNum(ln.specialDiscountPct, 0, 100),
+        specialDiscountAmount: clampNum(ln.specialDiscountAmount, 0, 100000000),
+        totalDiscountPct: clampNum(ln.totalDiscountPct, 0, 100),
+        totalDiscountAmount: clampNum(ln.totalDiscountAmount, 0, 100000000),
+      };
+    });
+
+    const totalGross = lines.reduce((s, l) => s + l.grossAmount, 0);
+    const totalNormalDiscountAmount = lines.reduce((s, l) => s + l.normalDiscountAmount, 0);
+    const totalNegativeNormalPoolAmount = lines.reduce(
+      (s, l) => s + (l.normalDiscountAmount < 0 ? Math.abs(l.normalDiscountAmount) : 0),
+      0
+    );
+    const totalPositiveNormalDiscountAmount = lines.reduce(
+      (s, l) => s + (l.normalDiscountAmount > 0 ? l.normalDiscountAmount : 0),
+      0
+    );
+    const totalSpecialDiscountAmount = lines.reduce((s, l) => s + l.specialDiscountAmount, 0);
+    const totalCombinedDiscountAmount = lines.reduce((s, l) => s + l.totalDiscountAmount, 0);
+    const totalBonusQty = lines.reduce((s, l) => s + l.bonus, 0);
+    const nowIso = new Date().toISOString();
+    const issueDateRaw = safeStr(body.issueDate, 20);
+    const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(issueDateRaw) ? issueDateRaw : nowIso.slice(0, 10);
+    const status: 'active' | 'void' = body.status === 'void' ? 'void' : 'active';
+
+    const entry: InvoiceDiscountPoolEntry = {
+      id: invoiceId,
+      invoiceId,
+      invoiceNumber,
+      issueDate,
+      customerId: safeStr(body.customerId, 120) || undefined,
+      customerCode: safeStr(body.customerCode, 60) || undefined,
+      customerName: safeStr(body.customerName, 160) || 'Customer',
+      salesmanName: safeStr(body.salesmanName, 120) || undefined,
+      totalGross: clampNum(totalGross, 0, 1000000000),
+      totalNormalDiscountAmount: clampNum(totalNormalDiscountAmount, -1000000000, 1000000000),
+      totalNegativeNormalPoolAmount: clampNum(totalNegativeNormalPoolAmount, 0, 1000000000),
+      totalPositiveDiscountAmount: clampNum(totalPositiveNormalDiscountAmount + totalSpecialDiscountAmount, 0, 1000000000),
+      totalPositiveNormalDiscountAmount: clampNum(totalPositiveNormalDiscountAmount, 0, 1000000000),
+      totalSpecialDiscountAmount: clampNum(totalSpecialDiscountAmount, 0, 1000000000),
+      totalCombinedDiscountAmount: clampNum(totalCombinedDiscountAmount, 0, 1000000000),
+      totalBonusQty,
+      status,
+      lines,
+      createdBy: caller.displayName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const state = loadState();
+    const existing = Array.isArray(state.invoiceDiscountAdjustments)
+      ? state.invoiceDiscountAdjustments
+      : [];
+    const idx = existing.findIndex((e) => e.invoiceId === invoiceId);
+    if (idx >= 0) {
+      entry.createdAt = existing[idx].createdAt || nowIso;
+      state.invoiceDiscountAdjustments = existing.map((e, i) => (i === idx ? entry : e));
+    } else {
+      state.invoiceDiscountAdjustments = [entry, ...existing].slice(0, 5000);
+    }
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'sales',
+      action: 'invoice_discount.upserted',
+      targetId: invoiceId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(idx >= 0 ? 200 : 201).json({ entry });
+  });
+
+  app.post('/api/erp/invoice-discounts/:invoiceId/status', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const invoiceId = safeStr(req.params.invoiceId, 120);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const status: 'active' | 'void' = body.status === 'void' ? 'void' : 'active';
+    const state = loadState();
+    const existing = Array.isArray(state.invoiceDiscountAdjustments)
+      ? state.invoiceDiscountAdjustments
+      : [];
+    const idx = existing.findIndex((e) => e.invoiceId === invoiceId);
+    if (idx < 0) {
+      res.json({ updated: false });
+      return;
+    }
+    const updated: InvoiceDiscountPoolEntry = {
+      ...existing[idx],
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    state.invoiceDiscountAdjustments = existing.map((e, i) => (i === idx ? updated : e));
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'sales',
+      action: 'invoice_discount.status',
+      targetId: invoiceId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ updated: true, entry: updated });
+  });
+
+  app.delete('/api/erp/invoice-discounts/:invoiceId', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const invoiceId = safeStr(req.params.invoiceId, 120);
+    const state = loadState();
+    const existing = Array.isArray(state.invoiceDiscountAdjustments)
+      ? state.invoiceDiscountAdjustments
+      : [];
+    state.invoiceDiscountAdjustments = existing.filter((e) => e.invoiceId !== invoiceId);
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'sales',
+      action: 'invoice_discount.deleted',
+      targetId: invoiceId,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ deleted: true });
   });
 
   // Manager / Admin: Save 30-minute auto-backup or manual backup bundle onto local server disk (.data/backups/)

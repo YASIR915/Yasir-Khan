@@ -65,6 +65,7 @@ interface FieldTrackingViewProps {
   bookerOrders: BookerOrder[];
   quotaExceeded: boolean;
   onReload: () => Promise<void>;
+  onOpenOfficeGeofence?: () => void;
 }
 
 function enumerateDatesInclusive(fromStr: string, toStr: string, maxDays = 62): string[] {
@@ -213,6 +214,7 @@ export function FieldTrackingView({
   bookerOrders,
   quotaExceeded,
   onReload,
+  onOpenOfficeGeofence,
 }: FieldTrackingViewProps) {
   const { openWhatsAppPdf } = useWhatsAppShare();
   const canManage = rbac.canManageMRs(role);
@@ -980,6 +982,16 @@ export function FieldTrackingView({
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh Live Data</span>
           </button>
+          {onOpenOfficeGeofence && (
+            <button
+              type="button"
+              onClick={onOpenOfficeGeofence}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              <span>Store &amp; Office Hazri</span>
+            </button>
+          )}
         </div>
       </section>
 
