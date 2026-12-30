@@ -18,6 +18,22 @@ import {
   saveLocalDiscountPoolCache,
   type InvoiceDiscountPoolEntry,
 } from './discountPoolEngine';
+import {
+  loadLocalCreditPolicyCache,
+  saveLocalCreditPolicyCache,
+  type CreditPolicyConfig,
+} from './creditPolicyEngine';
+import {
+  loadLocalAutoMailCache,
+  saveLocalAutoMailCache,
+  type AutoMailDateScope,
+  type AutoMailFrequency,
+  type AutoMailRecipientRule,
+  type AutoMailRecipientType,
+  type AutoMailReportType,
+  type AutoMailSendLog,
+  type PreparedAutoMailPayload,
+} from './autoMailEngine';
 
 export interface StaffVaultRecord extends StaffCredentialView {
   passwordSalt: string;
@@ -811,4 +827,103 @@ export async function deleteInvoiceDiscountBreakdown(invoiceId: string): Promise
     // Best effort
   }
 }
+
+export async function fetchCreditPolicy(): Promise<CreditPolicyConfig> {
+  const local = loadLocalCreditPolicyCache();
+  try {
+    const data = await apiFetch<{ policy?: CreditPolicyConfig }>('/api/erp/credit-policy');
+    if (data.policy) {
+      saveLocalCreditPolicyCache(data.policy);
+      return data.policy;
+    }
+  } catch {
+    // Fallback to local cache offline
+  }
+  return local;
+}
+
+export async function saveCreditPolicy(policy: CreditPolicyConfig): Promise<CreditPolicyConfig> {
+  saveLocalCreditPolicyCache(policy);
+  const data = await apiFetch<{ policy: CreditPolicyConfig }>('/api/erp/credit-policy', {
+    method: 'PUT',
+    body: JSON.stringify(policy),
+  });
+  saveLocalCreditPolicyCache(data.policy);
+  return data.policy;
+}
+
+export async function clearCreditPolicyLedger(input: {
+  bucket: 'med_rep' | 'salesman' | 'party';
+  key: string;
+  name: string;
+  monthKey?: string;
+}): Promise<CreditPolicyConfig> {
+  const data = await apiFetch<{ policy: CreditPolicyConfig }>('/api/erp/credit-policy/clear-ledger', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  saveLocalCreditPolicyCache(data.policy);
+  return data.policy;
+}
+
+export async function fetchAutoMailData(): Promise<{
+  rules: AutoMailRecipientRule[];
+  logs: AutoMailSendLog[];
+  smtpConfigured: boolean;
+}> {
+  const local = loadLocalAutoMailCache();
+  try {
+    const data = await apiFetch<{
+      rules?: AutoMailRecipientRule[];
+      logs?: AutoMailSendLog[];
+      smtpConfigured?: boolean;
+    }>('/api/erp/automail');
+    const rules = Array.isArray(data.rules) ? data.rules : [];
+    const logs = Array.isArray(data.logs) ? data.logs : [];
+    saveLocalAutoMailCache({ rules, logs });
+    return { rules, logs, smtpConfigured: Boolean(data.smtpConfigured) };
+  } catch {
+    return { ...local, smtpConfigured: false };
+  }
+}
+
+export async function saveAutoMailRule(input: {
+  id?: string;
+  name: string;
+  email: string;
+  recipientType: AutoMailRecipientType;
+  companyFilter: string;
+  partyFilter?: string;
+  reportType: AutoMailReportType;
+  dateScope?: AutoMailDateScope;
+  frequency: AutoMailFrequency;
+  active: boolean;
+  notes?: string;
+}): Promise<AutoMailRecipientRule> {
+  const data = await apiFetch<{ rule: AutoMailRecipientRule }>('/api/erp/automail/rules', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return data.rule;
+}
+
+export async function deleteAutoMailRule(id: string): Promise<void> {
+  await apiFetch('/api/erp/automail/rules/' + encodeURIComponent(id), {
+    method: 'DELETE',
+  });
+}
+
+export async function sendAutoMailBatch(items: PreparedAutoMailPayload[]): Promise<{
+  smtpConfigured: boolean;
+  sentCount: number;
+  failedCount: number;
+  notConfiguredCount: number;
+  logs: AutoMailSendLog[];
+}> {
+  return apiFetch('/api/erp/automail/send', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
+
 

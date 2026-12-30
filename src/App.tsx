@@ -117,6 +117,8 @@ import { EmployeeJoiningFormView } from './components/modules/EmployeeJoiningFor
 import { FleetComplianceView } from './components/modules/FleetComplianceView';
 import { FollowUpClaimsSlaView } from './components/modules/FollowUpClaimsSlaView';
 import { SmartAnalyticsView } from './components/modules/SmartAnalyticsView';
+import { CreditLimitsPolicyView } from './components/modules/CreditLimitsPolicyView';
+import { AutoMailPolicyView } from './components/modules/AutoMailPolicyView';
 import {
   fetchExtensionsFromServer,
   loadExtensionsLocal,
@@ -319,6 +321,8 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   fleet_compliance: 'Fleet Fuel, Certificates & Narcotics Register',
   followup_claims_sla: 'Payment Follow-Ups & Company Claim SLA',
   smart_analytics: 'Smart Analytics & Custom Report Builder',
+  credit_policy: 'Credit Limits & Monthly Closing Day Policy',
+  automail_policy: 'AutoMail Policy (Daily SSR & Send All)',
 };
 
 function ErpWorkspace() {
@@ -2306,6 +2310,7 @@ function ErpWorkspace() {
               stockBatches={stockBatches}
               itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
               salesReps={salesReps}
+              onOpenAutoMail={() => setActiveModule('automail_policy')}
             />
           )}
 
@@ -3102,6 +3107,45 @@ function ErpWorkspace() {
                 actorName={actor.displayName}
                 actorEmail={activeGoogleEmail}
                 companyName={settings.companyName}
+              />
+            )}
+
+          {activeModule === 'credit_policy' &&
+            canAccessModule(effectiveRole, 'credit_policy', customModules) && (
+              <CreditLimitsPolicyView
+                role={effectiveRole}
+                companyName={settings.companyName}
+                currency={settings.currency}
+                customers={customers}
+                salesmen={salesmen}
+                salesReps={salesReps}
+                invoices={invoices}
+              />
+            )}
+
+          {activeModule === 'automail_policy' &&
+            canAccessModule(effectiveRole, 'automail_policy', customModules) && (
+              <AutoMailPolicyView
+                role={effectiveRole}
+                companyName={settings.companyName}
+                companies={effectiveCompanies}
+                currency={settings.currency}
+                settings={settings}
+                customers={customers}
+                products={products}
+                salesReps={salesReps}
+                distributionSales={distributionSales}
+                invoices={invoices}
+                pharmaReturns={pharmaReturns}
+                stockBatches={stockBatches}
+                itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+                cashBookEntries={cashBookEntries}
+                expenses={expenses}
+                purchaseOrders={purchaseOrders}
+                pdcCheques={pdcCheques}
+                damagedStock={damagedStock}
+                attendanceLogs={attendanceLogs}
+                investments={investments}
               />
             )}
 

@@ -51,6 +51,8 @@ import {
   PhoneCall,
   Sparkles,
   Award,
+  Mail,
+  ShieldCheck,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -204,6 +206,7 @@ export function Sidebar({
         { id: 'aging_profit', label: 'Aging & Route Profit', icon: Clock },
         { id: 'smart_analytics', label: 'Analytics & Report Builder', icon: Sparkles },
         { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', icon: PhoneCall },
+        { id: 'automail_policy', label: 'AutoMail Policy (Daily SSR)', icon: Mail },
       ],
     },
     {
@@ -228,6 +231,7 @@ export function Sidebar({
       label: 'Admin & Settings',
       icon: Settings,
       items: [
+        { id: 'credit_policy', label: 'Credit Limits & Closing Day', icon: ShieldCheck },
         { id: 'team', label: 'Team & Access', icon: Users },
         { id: 'compliance_log', label: 'Cold-Chain & Narcotics', icon: ThermometerSnowflake },
         { id: 'batch_recall', label: 'Batch Recall & Quarantine', icon: Ban },

@@ -179,6 +179,8 @@ export function canAccessModule(
     case 'profit':
     case 'tracking':
     case 'office_geofence_hazri':
+    case 'credit_policy':
+    case 'automail_policy':
     case 'audit':
     case 'backup':
       return role === 'admin' || role === 'manager';

@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo, useState } from 'react';
-import { CalendarCheck2, Download, FileText, Lock, MessageCircle, PackageCheck, Printer, Search } from 'lucide-react';
+import { CalendarCheck2, Download, FileText, Lock, Mail, MessageCircle, PackageCheck, Printer, Search } from 'lucide-react';
 import {
   Customer,
   DistributionSale,
@@ -47,6 +47,7 @@ interface SSRReportViewProps {
   pharmaReturns?: PharmaReturn[];
   stockBatches: StockBatch[];
   itemRates: ItemNetRate[];
+  onOpenAutoMail?: () => void;
 }
 
 function fmtInt(n: number): string {
@@ -76,6 +77,7 @@ export function SSRReportView({
   pharmaReturns = [],
   stockBatches,
   itemRates,
+  onOpenAutoMail,
 }: SSRReportViewProps) {
   const { openWhatsAppPdf } = useWhatsAppShare();
   const canView = rbac.isManagerOrAdmin(role);
@@ -831,6 +833,16 @@ export function SSRReportView({
               <MessageCircle className="w-3.5 h-3.5" />
               <span>WhatsApp PDF</span>
             </button>
+            {onOpenAutoMail && (
+              <button
+                type="button"
+                onClick={onOpenAutoMail}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>AutoMail SSR</span>
+              </button>
+            )}
           </div>
         </div>
 

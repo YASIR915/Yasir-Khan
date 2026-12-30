@@ -68,7 +68,9 @@ export type ModuleId =
   | 'employee_joining'
   | 'fleet_compliance'
   | 'followup_claims_sla'
-  | 'smart_analytics';
+  | 'smart_analytics'
+  | 'credit_policy'
+  | 'automail_policy';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -170,6 +172,8 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'fleet_compliance', label: 'Fleet, Certificates & Narcotics', category: 'Operations' },
   { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', category: 'Operations' },
   { id: 'smart_analytics', label: 'Smart Analytics & Report Builder', category: 'Reports' },
+  { id: 'credit_policy', label: 'Credit Limits & Closing Day', category: 'Governance' },
+  { id: 'automail_policy', label: 'AutoMail Policy (Daily SSR)', category: 'Reports' },
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m) & Server Save', category: 'Governance' },

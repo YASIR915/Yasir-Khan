@@ -143,7 +143,14 @@ import {
 } from '../../lib/erpService';
 import { buildDiscountPoolEntry } from '../../lib/discountPoolEngine';
 import {
+  DEFAULT_CREDIT_POLICY,
+  computeOutstandingMaps,
+  evaluateCreditAndClosingPolicy,
+  type CreditPolicyConfig,
+} from '../../lib/creditPolicyEngine';
+import {
   deleteInvoiceDiscountBreakdown,
+  fetchCreditPolicy,
   saveInvoiceDiscountBreakdown,
   setInvoiceDiscountPoolStatus,
 } from '../../lib/serverAuthClient';
@@ -319,10 +326,25 @@ export function SalesView({
   const [activeHistoryLineIdx, setActiveHistoryLineIdx] = useState<number | null>(null);
   const [historyScope, setHistoryScope] = useState<'party' | 'all'>('party');
   const [invoiceLocks, setInvoiceLocks] = useState<InvoiceLockConfig>(() => loadInvoiceLocks(actor.uid));
+  const [creditPolicy, setCreditPolicy] = useState<CreditPolicyConfig>(DEFAULT_CREDIT_POLICY);
 
   useEffect(() => {
     setInvoiceLocks(loadInvoiceLocks(actor.uid));
   }, [actor.uid]);
+
+  useEffect(() => {
+    let active = true;
+    fetchCreditPolicy()
+      .then((pol) => {
+        if (active) setCreditPolicy(pol);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [showInvoiceModal]);
+
+  const outstandingMaps = useMemo(() => computeOutstandingMaps(invoices), [invoices]);
 
   // Invoice Inspect Modal (Distribution Layout)
   const [inspectInvoice, setInspectInvoice] = useState<Invoice | null>(null);
@@ -1389,6 +1411,30 @@ export function SalesView({
     if (!creditCheck.allowed) {
       setErrorMsg(`BLOCKED BY CREDIT LIMIT LOCK — ${creditCheck.reason}`);
       return;
+    }
+
+    // 3-Tier Credit Policy (Med.Rep / Salesman / Party) & Monthly Closing Day Lock
+    const policyEval = evaluateCreditAndClosingPolicy({
+      policy: creditPolicy,
+      refDateIso: effectiveRefDate,
+      invoiceAmount: submitGrandTotal,
+      customer,
+      salesmanName: selectedSalesmanObj?.name || salesmanName,
+      salesmanCode: selectedSalesmanObj?.salesmanCode,
+      medRepName: draftAccountMode === 'med_rep' ? chosenSettlement?.company : undefined,
+      isMedRepMode: draftAccountMode === 'med_rep',
+      outstanding: outstandingMaps,
+    });
+    if (!policyEval.allowed) {
+      const canOverrideSpecial =
+        invoiceEntryMode === 'special' && (role === 'admin' || role === 'manager');
+      if (!canOverrideSpecial) {
+        const prefix = policyEval.closingDayBlocked
+          ? 'BLOCKED BY CLOSING DAY POLICY'
+          : 'BLOCKED BY CREDIT LIMIT POLICY';
+        setErrorMsg(`${prefix} — ${policyEval.blockedReasons.join(' • ')}`);
+        return;
+      }
     }
 
     for (const li of lineItems) {
@@ -2988,6 +3034,17 @@ export function SalesView({
                     const refDate = issueDate || new Date().toISOString().slice(0, 10);
                     const creditRes = checkCreditLimitLock(selCust, draftGrandTotal, invoiceLocks.creditLimitLock);
                     const overdueRes = checkOverdueBillsLock(selCust, invoices, refDate, invoiceLocks.maxOverdueDays);
+                    const policyEval = evaluateCreditAndClosingPolicy({
+                      policy: creditPolicy,
+                      refDateIso: refDate,
+                      invoiceAmount: draftGrandTotal,
+                      customer: selCust,
+                      salesmanName: selectedSalesmanObj?.name || salesmanName,
+                      salesmanCode: selectedSalesmanObj?.salesmanCode,
+                      medRepName: draftAccountMode === 'med_rep' ? draftSettlementObj?.company : undefined,
+                      isMedRepMode: draftAccountMode === 'med_rep',
+                      outstanding: outstandingMaps,
+                    });
                     const dupRes = checkDuplicateSameDayLock(selCust, refDate, invoices, invoiceLocks.blockDuplicateSameDay);
                     const softDups = !invoiceLocks.blockDuplicateSameDay
                       ? findSameDayDuplicateInvoices(selCust, refDate, invoices)
@@ -2997,6 +3054,21 @@ export function SalesView({
                         {!creditRes.allowed && (
                           <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold bg-rose-50 border-rose-300 text-rose-800">
                             CREDIT LIMIT LOCK: {creditRes.reason}
+                          </div>
+                        )}
+                        {!policyEval.allowed && (
+                          <div
+                            className={`mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                              invoiceEntryMode === 'special' && (role === 'admin' || role === 'manager')
+                                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                : 'bg-rose-50 border-rose-300 text-rose-800'
+                            }`}
+                          >
+                            {policyEval.closingDayBlocked ? 'CLOSING DAY LOCK' : 'CREDIT POLICY LOCK'}:{' '}
+                            {policyEval.blockedReasons.join(' • ')}
+                            {invoiceEntryMode === 'special' && (role === 'admin' || role === 'manager')
+                              ? ' (Admin/Manager Special Invoice override enabled)'
+                              : ' — Normal Invoice blocked.'}
                           </div>
                         )}
                         {!overdueRes.allowed && (

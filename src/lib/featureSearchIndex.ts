@@ -54,6 +54,33 @@ const MODULE_RICH_META: Record<
       'g2',
     ],
   },
+  credit_policy: {
+    subtitle: 'Med.Rep, Salesman & Party credit limits plus Monthly Closing Day ledger-clear lock',
+    keywords: [
+      'credit limit',
+      'med rep credit limit',
+      'salesman credit limit',
+      'party credit limit',
+      'closing day',
+      'ledger clear',
+      'normal invoice block',
+      'monthly closing',
+    ],
+  },
+  automail_policy: {
+    subtitle: 'Daily SSR, sales, ledger & overdue AutoMail rules with one-click Send AutoMail',
+    keywords: [
+      'automail',
+      'auto mail',
+      'daily ssr email',
+      'send automail',
+      'email policy',
+      'ssr email',
+      'smtp',
+      'scheduled mail',
+    ],
+    categoryOverride: 'Reports',
+  },
   salesman_new: {
     subtitle: 'Create a new Salesman or Booker with strict auto-generated SM-0001 code',
     keywords: ['salesman', 'new salesman', 'booker', 'sm code', 'auto code', 'salesman master', 'm1'],

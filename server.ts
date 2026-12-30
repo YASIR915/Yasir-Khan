@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import nodemailer from 'nodemailer';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import {
@@ -36,6 +37,23 @@ import {
 } from './src/lib/workplaceGeofenceEngine.ts';
 import { validateSalesmanSelection } from './src/lib/salesmanEngine.ts';
 import type { InvoiceDiscountLineEntry, InvoiceDiscountPoolEntry } from './src/lib/discountPoolEngine.ts';
+import {
+  DEFAULT_CREDIT_POLICY,
+  normalizePolicyKey,
+  sanitizeCreditPolicy,
+  type CreditPolicyConfig,
+} from './src/lib/creditPolicyEngine.ts';
+import {
+  isAllowedAutoMailReportType,
+  isValidEmail,
+  stripHeaderCrlf,
+  type AutoMailDateScope,
+  type AutoMailFrequency,
+  type AutoMailRecipientRule,
+  type AutoMailRecipientType,
+  type AutoMailReportType,
+  type AutoMailSendLog,
+} from './src/lib/autoMailEngine.ts';
 import { getCustomDomainOrigins, isValidDomain, normalizeDomainInput } from './src/lib/domainUtils.ts';
 import type {
   CCVDocument,
@@ -211,6 +229,9 @@ interface PersistedServerState {
   workplaceGeofences?: WorkplaceGeofenceZone[];
   workplaceAttendance?: WorkplaceAttendanceRecord[];
   invoiceDiscountAdjustments?: InvoiceDiscountPoolEntry[];
+  creditPolicy?: CreditPolicyConfig;
+  autoMailRules?: AutoMailRecipientRule[];
+  autoMailLogs?: AutoMailSendLog[];
 }
 
 function ensureDataDir() {
@@ -237,6 +258,9 @@ function loadState(): PersistedServerState {
       workplaceGeofences: [],
       workplaceAttendance: [],
       invoiceDiscountAdjustments: [],
+      creditPolicy: { ...DEFAULT_CREDIT_POLICY },
+      autoMailRules: [],
+      autoMailLogs: [],
     };
   }
   try {
@@ -250,6 +274,9 @@ function loadState(): PersistedServerState {
       workplaceGeofences: Array.isArray(parsed.workplaceGeofences) ? parsed.workplaceGeofences : [],
       workplaceAttendance: Array.isArray(parsed.workplaceAttendance) ? parsed.workplaceAttendance : [],
       invoiceDiscountAdjustments: Array.isArray(parsed.invoiceDiscountAdjustments) ? parsed.invoiceDiscountAdjustments : [],
+      creditPolicy: sanitizeCreditPolicy(parsed.creditPolicy),
+      autoMailRules: Array.isArray(parsed.autoMailRules) ? parsed.autoMailRules : [],
+      autoMailLogs: Array.isArray(parsed.autoMailLogs) ? parsed.autoMailLogs : [],
     };
   } catch {
     return {
@@ -260,6 +287,9 @@ function loadState(): PersistedServerState {
       workplaceGeofences: [],
       workplaceAttendance: [],
       invoiceDiscountAdjustments: [],
+      creditPolicy: { ...DEFAULT_CREDIT_POLICY },
+      autoMailRules: [],
+      autoMailLogs: [],
     };
   }
 }
@@ -2098,6 +2128,333 @@ async function createServer() {
       actorName: caller.displayName,
     });
     res.json({ deleted: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Credit Limits (Med.Rep / Salesman / Party) & Monthly Closing Day Policy
+  // ---------------------------------------------------------------------------
+  app.get('/api/erp/credit-policy', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({ policy: sanitizeCreditPolicy(state.creditPolicy) });
+  });
+
+  app.put('/api/erp/credit-policy', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const sanitized = sanitizeCreditPolicy(req.body);
+    sanitized.updatedBy = caller.displayName;
+    sanitized.updatedAt = new Date().toISOString();
+    const state = loadState();
+    state.creditPolicy = sanitized;
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'credit_policy',
+      action: 'credit_policy.updated',
+      targetId: 'global',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ policy: sanitized });
+  });
+
+  app.post('/api/erp/credit-policy/clear-ledger', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const bucket = body.bucket;
+    const key = normalizePolicyKey(typeof body.key === 'string' ? body.key : '');
+    const name = safeStr(body.name, 160);
+    const monthKeyRaw = safeStr(body.monthKey, 10);
+    const monthKey = /^\d{4}-\d{2}$/.test(monthKeyRaw) ? monthKeyRaw : new Date().toISOString().slice(0, 7);
+    if (!key || !name || (bucket !== 'med_rep' && bucket !== 'salesman' && bucket !== 'party')) {
+      res.status(400).json({ error: 'Valid bucket, key, and name are required.' });
+      return;
+    }
+    const state = loadState();
+    const policy = sanitizeCreditPolicy(state.creditPolicy);
+    const listKey =
+      bucket === 'med_rep' ? 'medRepLimits' : bucket === 'salesman' ? 'salesmanLimits' : 'partyLimits';
+    const existingList = policy[listKey];
+    const idx = existingList.findIndex((r) => normalizePolicyKey(r.key) === key);
+    const nowIso = new Date().toISOString();
+    if (idx >= 0) {
+      existingList[idx] = { ...existingList[idx], clearedMonthKey: monthKey, updatedAt: nowIso };
+    } else {
+      existingList.push({ key, name, creditLimit: 0, clearedMonthKey: monthKey, updatedAt: nowIso });
+    }
+    policy.updatedBy = caller.displayName;
+    policy.updatedAt = nowIso;
+    state.creditPolicy = policy;
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'credit_policy',
+      action: 'credit_policy.ledger_cleared',
+      targetId: key,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ policy });
+  });
+
+  // ---------------------------------------------------------------------------
+  // AutoMail Policy (Daily SSR / Sales / Ledger / Overdue via Server SMTP)
+  // ---------------------------------------------------------------------------
+  const isSmtpConfigured = (): boolean =>
+    Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
+
+  const ALLOWED_AUTOMAIL_FREQ = new Set<AutoMailFrequency>(['daily', 'weekly', 'monthly']);
+  const ALLOWED_AUTOMAIL_DATE_SCOPES = new Set<AutoMailDateScope>(['today', 'month', 'last_30', 'all']);
+  const ALLOWED_AUTOMAIL_RECIPIENT_TYPES = new Set<AutoMailRecipientType>(['customer', 'company', 'med_rep', 'management']);
+
+  app.get('/api/erp/automail', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({
+      rules: Array.isArray(state.autoMailRules) ? state.autoMailRules : [],
+      logs: Array.isArray(state.autoMailLogs) ? state.autoMailLogs.slice(0, 150) : [],
+      smtpConfigured: isSmtpConfigured(),
+      smtpFromConfigured: Boolean(process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim()),
+    });
+  });
+
+  app.post('/api/erp/automail/rules', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const name = safeStr(body.name, 140);
+    const email = safeStr(body.email, 180).toLowerCase();
+    const reportTypeRaw = safeStr(body.reportType, 40) as AutoMailReportType;
+    const freqRaw = safeStr(body.frequency, 20) as AutoMailFrequency;
+    const recTypeRaw = safeStr(body.recipientType, 20) as AutoMailRecipientType;
+    if (!name || !isValidEmail(email)) {
+      res.status(400).json({ error: 'Valid recipient name and email address are required.' });
+      return;
+    }
+    const reportType: AutoMailReportType = isAllowedAutoMailReportType(reportTypeRaw) ? reportTypeRaw : 'ssr';
+    const dateScopeRaw = safeStr(body.dateScope, 20) as AutoMailDateScope;
+    const dateScope: AutoMailDateScope | undefined = ALLOWED_AUTOMAIL_DATE_SCOPES.has(dateScopeRaw)
+      ? dateScopeRaw
+      : undefined;
+    const frequency: AutoMailFrequency = ALLOWED_AUTOMAIL_FREQ.has(freqRaw) ? freqRaw : 'daily';
+    const recipientType: AutoMailRecipientType = ALLOWED_AUTOMAIL_RECIPIENT_TYPES.has(recTypeRaw) ? recTypeRaw : 'customer';
+    const nowIso = new Date().toISOString();
+    const id = safeStr(body.id, 100) || `amp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const state = loadState();
+    const rules = Array.isArray(state.autoMailRules) ? state.autoMailRules : [];
+    const existingIdx = rules.findIndex((r) => r.id === id);
+    const rule: AutoMailRecipientRule = {
+      id,
+      name,
+      email,
+      recipientType,
+      companyFilter: (safeStr(body.companyFilter, 80) || 'ALL').toUpperCase(),
+      partyFilter: safeStr(body.partyFilter, 120) || undefined,
+      reportType,
+      dateScope,
+      frequency,
+      active: body.active !== false,
+      notes: safeStr(body.notes, 240) || undefined,
+      lastSentAt: existingIdx >= 0 ? rules[existingIdx].lastSentAt : undefined,
+      lastStatus: existingIdx >= 0 ? rules[existingIdx].lastStatus : undefined,
+      createdAt: existingIdx >= 0 ? rules[existingIdx].createdAt : nowIso,
+      updatedAt: nowIso,
+    };
+    state.autoMailRules =
+      existingIdx >= 0
+        ? rules.map((r, i) => (i === existingIdx ? rule : r))
+        : [rule, ...rules].slice(0, 200);
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'automail_policy',
+      action: 'automail.rule_saved',
+      targetId: id,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.status(existingIdx >= 0 ? 200 : 201).json({ rule });
+  });
+
+  app.delete('/api/erp/automail/rules/:id', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const id = safeStr(req.params.id, 100);
+    const state = loadState();
+    const rules = Array.isArray(state.autoMailRules) ? state.autoMailRules : [];
+    state.autoMailRules = rules.filter((r) => r.id !== id);
+    saveState(state);
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/erp/automail/send', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Administrator or Manager access required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'No email payloads supplied.' });
+      return;
+    }
+
+    const state = loadState();
+    const savedRules = Array.isArray(state.autoMailRules) ? state.autoMailRules : [];
+    const savedRuleMap = new Map(savedRules.filter((r) => r.active).map((r) => [r.id, r]));
+    const smtpReady = isSmtpConfigured();
+
+    let transporter: ReturnType<typeof nodemailer.createTransport> | null = null;
+    const fromAddr = process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim() || '';
+    if (smtpReady) {
+      const port = Number(process.env.SMTP_PORT) || 587;
+      transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST!.trim(),
+        port,
+        secure: port === 465,
+        auth: {
+          user: process.env.SMTP_USER!.trim(),
+          pass: process.env.SMTP_PASS!.trim(),
+        },
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const newLogs: AutoMailSendLog[] = [];
+    let sentCount = 0;
+    let failedCount = 0;
+    let notConfiguredCount = 0;
+
+    for (const raw of rawItems.slice(0, 100)) {
+      const it = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+      const ruleId = safeStr(it.ruleId, 100);
+      // Security: Only deliver to active recipient emails saved in server policy (blocks arbitrary relay)
+      const rule = savedRuleMap.get(ruleId);
+      if (!rule || !isValidEmail(rule.email)) continue;
+
+      const subject = stripHeaderCrlf(safeStr(it.subject, 200)) || `${rule.reportType.toUpperCase()} Report`;
+      const textBody = typeof it.textBody === 'string' ? it.textBody.slice(0, 40000) : '';
+      const htmlBody = typeof it.htmlBody === 'string' ? it.htmlBody.slice(0, 120000) : undefined;
+      const attName = safeStr(it.attachmentFileName, 100).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'report.csv';
+      const attCsv = typeof it.attachmentCsv === 'string' ? it.attachmentCsv.slice(0, 2000000) : '';
+
+      let status: AutoMailSendLog['status'] = 'smtp_not_configured';
+      let msg = '';
+
+      if (transporter) {
+        try {
+          await transporter.sendMail({
+            from: fromAddr,
+            to: rule.email,
+            subject,
+            text: textBody,
+            html: htmlBody,
+            attachments: attCsv
+              ? [{ filename: attName.endsWith('.csv') ? attName : `${attName}.csv`, content: attCsv, contentType: 'text/csv; charset=utf-8' }]
+              : undefined,
+          });
+          status = 'sent';
+          sentCount += 1;
+          msg = 'Delivered via server SMTP';
+        } catch (err) {
+          status = 'failed';
+          failedCount += 1;
+          msg = err instanceof Error ? err.message.slice(0, 180) : 'SMTP delivery failed';
+        }
+      } else {
+        notConfiguredCount += 1;
+        msg = 'Server SMTP env vars (SMTP_HOST/SMTP_USER/SMTP_PASS) not configured yet';
+      }
+
+      newLogs.push({
+        id: `aml_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        ruleId: rule.id,
+        recipientName: rule.name,
+        recipientEmail: rule.email,
+        reportType: rule.reportType,
+        companyFilter: rule.companyFilter,
+        subject,
+        status,
+        message: msg,
+        sentAt: nowIso,
+        actorName: caller.displayName,
+      });
+
+      const rIdx = savedRules.findIndex((r) => r.id === rule.id);
+      if (rIdx >= 0) {
+        savedRules[rIdx] = {
+          ...savedRules[rIdx],
+          lastSentAt: nowIso,
+          lastStatus: status,
+          updatedAt: nowIso,
+        };
+      }
+    }
+
+    state.autoMailRules = savedRules;
+    const prevLogs = Array.isArray(state.autoMailLogs) ? state.autoMailLogs : [];
+    state.autoMailLogs = [...newLogs, ...prevLogs].slice(0, 300);
+    saveState(state);
+
+    broadcastLiveEvent({
+      module: 'automail_policy',
+      action: 'automail.sent_batch',
+      targetId: `${sentCount}/${newLogs.length}`,
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({
+      smtpConfigured: smtpReady,
+      sentCount,
+      failedCount,
+      notConfiguredCount,
+      logs: newLogs,
+    });
   });
 
   // Manager / Admin: Save 30-minute auto-backup or manual backup bundle onto local server disk (.data/backups/)
