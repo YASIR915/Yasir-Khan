@@ -122,6 +122,7 @@ import { AutoMailPolicyView } from './components/modules/AutoMailPolicyView';
 import { LossPreventionHubView } from './components/modules/LossPreventionHubView';
 import { ItemLedgerView } from './components/modules/ccv/ItemLedgerView';
 import { DiscountClaimReportView } from './components/modules/DiscountClaimReportView';
+import { SasDataExportView } from './components/modules/SasDataExportView';
 import {
   fetchExtensionsFromServer,
   loadExtensionsLocal,
@@ -329,6 +330,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   automail_policy: 'AutoMail Policy (Daily SSR & Send All)',
   loss_prevention_hub: 'Loss Prevention Hub (Reminders, Expiry Claims & Dead Stock)',
   discount_claim_report: 'Discount Claim Report (Normal / Special / % Rules & Formats)',
+  sas_export: 'SAS Data Export (3-File ZIP · STOCK / inv / cust)',
 };
 
 function ErpWorkspace() {
@@ -3202,6 +3204,22 @@ function ErpWorkspace() {
                 itemRates={itemRates}
                 distributionSales={distributionSales}
                 pharmaReturns={pharmaReturns}
+              />
+            )}
+
+          {activeModule === 'sas_export' &&
+            canAccessModule(effectiveRole, 'sas_export', customModules) && (
+              <SasDataExportView
+                companyName={companyDisplayName}
+                currency={settings.currency}
+                companies={effectiveCompanies}
+                customers={customers}
+                products={products}
+                stockBatches={stockBatches}
+                distributionSales={distributionSales}
+                pharmaReturns={pharmaReturns}
+                damagedStock={damagedStock}
+                itemRates={itemRates}
               />
             )}
 

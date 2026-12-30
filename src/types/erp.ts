@@ -73,7 +73,8 @@ export type ModuleId =
   | 'automail_policy'
   | 'loss_prevention_hub'
   | 'item_ledger'
-  | 'discount_claim_report';
+  | 'discount_claim_report'
+  | 'sas_export';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -180,6 +181,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'automail_policy', label: 'AutoMail Policy (Daily SSR)', category: 'Reports' },
   { id: 'loss_prevention_hub', label: 'Loss Prevention & Alerts', category: 'Reports' },
   { id: 'discount_claim_report', label: 'Discount Claim Report', category: 'Reports' },
+  { id: 'sas_export', label: 'SAS Data Export (ZIP)', category: 'Reports' },
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m) & Server Save', category: 'Governance' },

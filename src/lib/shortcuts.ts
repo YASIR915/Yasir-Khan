@@ -71,6 +71,7 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   automail_policy: 'M9',
   loss_prevention_hub: 'P9',
   discount_claim_report: 'Q1',
+  sas_export: 'X1',
   tax_register: 'T2',
   team: 'U1',
   audit: 'U2',

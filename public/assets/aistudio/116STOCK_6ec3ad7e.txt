@@ -1,0 +1,101 @@
+dstbid date       itemid    itemname                                           batch             closing      INTRANSIT       SHORTAGE        EXPIRED
+116    30/12/2026 6535      ACETAMOL 1000MG/100ML INFUSION                     26L100                320              0              0              0
+116    30/12/2026 3605      APTIZYME SYP 120ML                                 AZ-25-495               2              0              0              0
+116    30/12/2026 6126      CAMVIS 20MG TAB                                    26G030                 64              0              0              0
+116    30/12/2026 6126      CAMVIS 20MG TAB                                    26A040                 17              0              0              0
+116    30/12/2026 6882      CEFZON 1GM IV INJ                                  26J121                789              0              0              0
+116    30/12/2026 6883      CEFZON 250MG IM INJ                                26J124                441              0              0              0
+116    30/12/2026 6884      CEFZON 500 MG IM INJ                               26J113                245              0              0              0
+116    30/12/2026 6925      CEFZON 500MG IV ING                                26J131                528              0              0              0
+116    30/12/2026 5891      CONZI 100MG/2ML INJ                                25G124                 75              0              0              0
+116    30/12/2026 3614      CORTIZONE 100MG INJ                                26K046                 45              0              0              0
+116    30/12/2026 3614      CORTIZONE 100MG INJ                                26M007                210              0              0              0
+116    30/12/2026 3615      CORTIZONE 250MG INJ                                26E070                  1              0              0              0
+116    30/12/2026 3615      CORTIZONE 250MG INJ                                26K044                 47              0              0              0
+116    30/12/2026 3615      CORTIZONE 250MG INJ                                26K016                 65              0              0              0
+116    30/12/2026 3616      CORTIZONE 500MG INJ                                26H003                 44              0              0              0
+116    30/12/2026 3616      CORTIZONE 500MG INJ                                26A037                 10              0              0              0
+116    30/12/2026 3616      CORTIZONE 500MG INJ                                26H003.                25              0              0              0
+116    30/12/2026 6536      COXYZIN . TAB                                      26K067                 48              0              0              0
+116    30/12/2026 6536      COXYZIN . TAB                                      26K077                 69              0              0              0
+116    30/12/2026 6573      DEXLAP 30MG CAP                                    26J072                208              0              0              0
+116    30/12/2026 6573      DEXLAP 30MG CAP                                    26J071                133              0              0              0
+116    30/12/2026 6537      DEXLAP 60MG CAP                                    26J112                182              0              0              0
+116    30/12/2026 6537      DEXLAP 60MG CAP                                    26K075                104              0              0              0
+116    30/12/2026 6881      DOSTON 8MG/4ML 5S  INJ                             26H111                688              0              0              0
+116    30/12/2026 6538      ESOPEP 20MG CAP                                    26F004                337              0              0              0
+116    30/12/2026 6539      ESOPEP 40MG CAP                                    26G016                198              0              0              0
+116    30/12/2026 6539      ESOPEP 40MG CAP                                    26J053                588              0              0              0
+116    30/12/2026 6540      ESOPEP 40MG INJ                                    25C007                  2              0              0              0
+116    30/12/2026 6540      ESOPEP 40MG INJ                                    26G097                229              0              0              0
+116    30/12/2026 6540      ESOPEP 40MG INJ                                    26G093                290              0              0              0
+116    30/12/2026 6540      ESOPEP 40MG INJ                                    26G100                  3              0              0              0
+116    30/12/2026 6540      ESOPEP 40MG INJ                                    24H064                 10              0              0              0
+116    30/12/2026 6540      ESOPEP 40MG INJ                                    24M012                  8              0              0              0
+116    30/12/2026 6541      ETORAC 30MG/10S INJ                                26J010                  3              0              0              0
+116    30/12/2026 6541      ETORAC 30MG/10S INJ                                26K011                150              0              0              0
+116    30/12/2026 6541      ETORAC 30MG/10S INJ                                26K012               1440              0              0              0
+116    30/12/2026 3624      FLEXERIL 100MG SYP                                 26L082                 25              0              0              0
+116    30/12/2026 3624      FLEXERIL 100MG SYP                                 26L021                623              0              0              0
+116    30/12/2026 3624      FLEXERIL 100MG SYP                                 26L077               1239              0              0              0
+116    30/12/2026 3626      FLEXERIL 400MG CAP                                 26G053                104              0              0              0
+116    30/12/2026 3626      FLEXERIL 400MG CAP                                 26K063                155              0              0              0
+116    30/12/2026 3625      FLEXERIL DS SYP                                    26L060                586              0              0              0
+116    30/12/2026 3625      FLEXERIL DS SYP                                    26K105                 29              0              0              0
+116    30/12/2026 3627      FUNGIBAN 150MG CAP                                 26J025                 51              0              0              0
+116    30/12/2026 3627      FUNGIBAN 150MG CAP                                 26K058                660              0              0              0
+116    30/12/2026 3640      G-MOX 400MG TAB 5S                                 -                       0              0              0              0
+116    30/12/2026 3637      GLOBOCID SYP 120ML                                 GB-24.280               2              0              0              0
+116    30/12/2026 3638      GLOBOLYTE ORS ORANGE 500ML                         -                       0              0              0              0
+116    30/12/2026 6954      GLOTAVIS 600MG INJ                                 26K055                 18              0              0              0
+116    30/12/2026 6542      LEVOVIS 250MG TAB                                  26G017                302              0              0              0
+116    30/12/2026 6548      LEVOVIS 500MG TAB                                  26F024                295              0              0              0
+116    30/12/2026 6574      MACROMYD 250MG CAP                                 26B237                117              0              0              0
+116    30/12/2026 6574      MACROMYD 250MG CAP                                 26A259                 11              0              0              0
+116    30/12/2026 4519      MOSQUITO REPELLENT CREAM                           -                       0              0              0              0
+116    30/12/2026 6543      NALFY 20MG/10S INJ                                 26A073                 35              0              0              0
+116    30/12/2026 6543      NALFY 20MG/10S INJ                                 26A071                 15              0              0              0
+116    30/12/2026 3736      NALFY INJ 10S                                      26H025                  1              0              0              0
+116    30/12/2026 3736      NALFY INJ 10S                                      26K020                168              0              0              0
+116    30/12/2026 3736      NALFY INJ 10S                                      26J023                295              0              0              0
+116    30/12/2026 6575      ODIMOX 400MG INFU                                  A26011                442              0              0              0
+116    30/12/2026 6608      ODIMOX 400MG TAB                                   26F026                  7              0              0              0
+116    30/12/2026 3650      OMEZONATE 20MG SCHT                                26F104                 47              0              0              0
+116    30/12/2026 3650      OMEZONATE 20MG SCHT                                26L122                  3              0              0              0
+116    30/12/2026 3657      RAPID IV INJ                                       26H012                977              0              0              0
+116    30/12/2026 3657      RAPID IV INJ                                       26H085                540              0              0              0
+116    30/12/2026 3661      SEBASTIN 10MG 10S                                  25J338                  4              0              0              0
+116    30/12/2026 3661      SEBASTIN 10MG 10S                                  25J343.               621              0              0              0
+116    30/12/2026 3679      SHINE-D INJ 1S                                     26H036               1406              0              0              0
+116    30/12/2026 3679      SHINE-D INJ 1S                                     26J028               1680              0              0              0
+116    30/12/2026 3679      SHINE-D INJ 1S                                     26F006                211              0              0              0
+116    30/12/2026 3679      SHINE-D INJ 1S                                     26K030               1260              0              0              0
+116    30/12/2026 6544      SUFZON 1GM INJ                                     26J118                110              0              0              0
+116    30/12/2026 6544      SUFZON 1GM INJ                                     26J092                 50              0              0              0
+116    30/12/2026 6545      SUFZON 2GM INJ                                     26K081                195              0              0              0
+116    30/12/2026 6885      SULOVIS 0.4MG CAP                                  26F126                244              0              0              0
+116    30/12/2026 3665      TANSOMEC 500MG CAP                                 26K072                140              0              0              0
+116    30/12/2026 3832      TANSOMEC INJ 10S                                   26A004                 17              0              0              0
+116    30/12/2026 3832      TANSOMEC INJ 10S                                   26C010                 88              0              0              0
+116    30/12/2026 2908      TAZPIN 4.5GM INJ                                   -                       0              0              0              0
+116    30/12/2026 6546      TUMAPLEX-P 37.5/325 MG TAB                         26H052                  6              0              0              0
+116    30/12/2026 6546      TUMAPLEX-P 37.5/325 MG TAB                         26K106                153              0              0              0
+116    30/12/2026 3674      VISION CALCIFEROL SOFTGEL CAP                      26357.                 16              0              0              0
+116    30/12/2026 3674      VISION CALCIFEROL SOFTGEL CAP                      26359                 310              0              0              0
+116    30/12/2026 3674      VISION CALCIFEROL SOFTGEL CAP                      22253                   1              0              0              0
+116    30/12/2026 3674      VISION CALCIFEROL SOFTGEL CAP                      26358                 519              0              0              0
+116    30/12/2026 3674      VISION CALCIFEROL SOFTGEL CAP                      26361                 308              0              0              0
+116    30/12/2026 6609      VISION DS 10S INJ                                  25L065                264              0              0              0
+116    30/12/2026 6609      VISION DS 10S INJ                                  25K052                118              0              0              0
+116    30/12/2026 6576      VISION DS LINCOMYCIN CAP                           26B049                124              0              0              0
+116    30/12/2026 6576      VISION DS LINCOMYCIN CAP                           26A039                208              0              0              0
+116    30/12/2026 6577      VISOFLEX INJ 10S INJ                               VS-004                118              0              0              0
+116    30/12/2026 6577      VISOFLEX INJ 10S INJ                               VS-003                 29              0              0              0
+116    30/12/2026 2477      VISOFLEX INJ 2ML                                   -                       0              0              0              0
+116    30/12/2026 2752      VISOPEN 1GM INJ                                    26H142.                51              0              0              0
+116    30/12/2026 2752      VISOPEN 1GM INJ                                    25M123                  1              0              0              0
+116    30/12/2026 2752      VISOPEN 1GM INJ                                    26H145                 61              0              0              0
+116    30/12/2026 2752      VISOPEN 1GM INJ                                    26H142                  4              0              0              0
+116    30/12/2026 3675      VISOPEN 500MG INJ                                  25C247                  2              0              0              0
+116    30/12/2026 3675      VISOPEN 500MG INJ                                  26A203                185              0              0              0
+116    30/12/2026 3636      WAPOR BALM 19GRAM                                  -                       0              0              0              0

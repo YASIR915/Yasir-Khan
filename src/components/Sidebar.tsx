@@ -53,6 +53,7 @@ import {
   Award,
   Mail,
   ShieldCheck,
+  FileArchive,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ALL_MODULES_META, CCVMenuLabel, ModuleId, UserRole } from '../types/erp';
@@ -210,6 +211,7 @@ export function Sidebar({
         { id: 'automail_policy', label: 'AutoMail Policy (Daily SSR)', icon: Mail },
         { id: 'loss_prevention_hub', label: 'Loss Prevention & Alerts', icon: ShieldAlert },
         { id: 'discount_claim_report', label: 'Discount Claim Report', icon: FileSpreadsheet },
+        { id: 'sas_export', label: 'SAS Data Export (ZIP)', icon: FileArchive },
       ],
     },
     {

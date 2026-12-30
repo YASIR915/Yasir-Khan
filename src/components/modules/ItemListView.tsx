@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Download, FileText, FolderPlus, Lock, MessageCircle, Plus, Search, Trash2, X } from 'lucide-react';
+import { Check, Download, FileText, FolderPlus, Layers, Lock, MessageCircle, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   DistributionSale,
   ItemNetRate,
@@ -28,6 +28,7 @@ import {
 import { createReportPdfFile, exportReportToExcel, exportReportToPdf } from '../../lib/importExport';
 import { useUnsavedWorkGuard } from '../../lib/updateManager';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
+import { EditItemBatchesModal } from './EditItemBatchesModal';
 
 interface ItemListViewProps {
   role: UserRole;
@@ -85,6 +86,7 @@ export function ItemListView({
   const [savingCode, setSavingCode] = useState<string | null>(null);
   const [savingAll, setSavingAll] = useState(false);
   const [migrateExistingRows, setMigrateExistingRows] = useState(true);
+  const [editingBatchesRow, setEditingBatchesRow] = useState<ItemRow | null>(null);
 
   const [newCompanyInput, setNewCompanyInput] = useState('');
   const [addingCompany, setAddingCompany] = useState(false);
@@ -133,6 +135,18 @@ export function ItemListView({
     stockBatches.forEach((b) => b.company && set.add(b.company.toUpperCase()));
     return Array.from(set);
   }, [companies, itemRates, sales, stockBatches]);
+
+  const batchesByItemCode = useMemo(() => {
+    const map = new Map<string, StockBatch[]>();
+    stockBatches.forEach((b) => {
+      const code = String(b.prodCode || '').trim().toUpperCase();
+      if (!code) return;
+      const list = map.get(code) || [];
+      list.push(b);
+      map.set(code, list);
+    });
+    return map;
+  }, [stockBatches]);
 
   const groupLookup = useMemo(
     () => buildItemGroupLookup(itemRates, settings),
@@ -1548,19 +1562,49 @@ export function ItemListView({
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-700 tabular-nums">
-                        {row.closingStock.toLocaleString()}
+                        {canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() => setEditingBatchesRow(row)}
+                            title="Click to edit Batch #, Expiry, TP & MRP for available stock"
+                            className="font-mono text-xs font-semibold text-emerald-800 hover:underline tabular-nums"
+                          >
+                            {row.closingStock.toLocaleString()}
+                          </button>
+                        ) : (
+                          row.closingStock.toLocaleString()
+                        )}
                       </td>
                       {canEdit && (
                         <td className="py-2.5 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleSaveRow(row)}
-                            disabled={savingCode === row.prodCode}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md"
-                          >
-                            <Check className="w-3 h-3" />
-                            <span>{savingCode === row.prodCode ? '...' : 'Save'}</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {(() => {
+                              const itemBatches = batchesByItemCode.get(row.prodCode.trim().toUpperCase()) || [];
+                              const liveBatchCount = itemBatches.filter(
+                                (b) => (Number(b.closingUnits) || 0) > 0 || (Number(b.closingBonus) || 0) > 0
+                              ).length;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingBatchesRow(row)}
+                                  title="Edit Batch #, TP, MRP & Expiry"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap"
+                                >
+                                  <Layers className="w-3 h-3" />
+                                  <span>Batch{liveBatchCount > 0 ? ` (${liveBatchCount})` : ''}</span>
+                                </button>
+                              );
+                            })()}
+                            <button
+                              type="button"
+                              onClick={() => handleSaveRow(row)}
+                              disabled={savingCode === row.prodCode}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>{savingCode === row.prodCode ? '...' : 'Save'}</span>
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -1571,6 +1615,20 @@ export function ItemListView({
           </div>
         )}
       </section>
+
+      {editingBatchesRow && (
+        <EditItemBatchesModal
+          actor={actor}
+          prodCode={editingBatchesRow.prodCode}
+          prodName={editingBatchesRow.prodName}
+          company={editingBatchesRow.company}
+          batches={
+            batchesByItemCode.get(editingBatchesRow.prodCode.trim().toUpperCase()) || []
+          }
+          onClose={() => setEditingBatchesRow(null)}
+          onSaved={onReload}
+        />
+      )}
     </div>
   );
 }

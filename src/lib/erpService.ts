@@ -9297,6 +9297,149 @@ export async function deleteSalarySlip(actor: ActorContext, slip: MRSalarySlip):
   }
 }
 
+export interface UpdateStockBatchDetailsInput {
+  batchCode: string;
+  expiryDate?: string;
+  tp: number;
+  mrp: number;
+  closingUnits?: number;
+  closingBonus?: number;
+}
 
+/**
+ * Updates an existing StockBatch's TP, MRP, Expiry Date, optional Qty/Bonus,
+ * and safely renames Batch # via atomic create+delete (since batchCode is not in
+ * stockBatches update affectedKeys rules). Always syncs batchPrice = TP.
+ */
+export async function updateStockBatchDetails(
+  actor: ActorContext,
+  batch: StockBatch,
+  input: UpdateStockBatchDetailsInput
+): Promise<{ id: string; renamed: boolean; batchCode: string }> {
+  if (actor.role !== 'admin' && actor.role !== 'manager') {
+    throw new Error('Only Administrators and Managers can edit stock batches.');
+  }
 
+  const nextBatchCode = clampText(input.batchCode.trim().toUpperCase(), 40);
+  if (!nextBatchCode) {
+    throw new Error('Batch # cannot be empty.');
+  }
 
+  const nextExpiry = clampText(String(input.expiryDate || '').trim(), 20);
+  const rawTp = Number(input.tp);
+  const rawMrp = Number(input.mrp);
+  if (!Number.isFinite(rawTp) || rawTp < 0) {
+    throw new Error('TP must be a valid non-negative number.');
+  }
+  if (!Number.isFinite(rawMrp) || rawMrp < 0) {
+    throw new Error('MRP must be a valid non-negative number.');
+  }
+
+  const finalTp = Number(rawTp.toFixed(2));
+  const finalMrp = Number(rawMrp.toFixed(2));
+  const nextUnits =
+    input.closingUnits !== undefined
+      ? Math.max(0, Number(input.closingUnits) || 0)
+      : Number(batch.closingUnits) || 0;
+  const nextBonus =
+    input.closingBonus !== undefined
+      ? Math.max(0, Number(input.closingBonus) || 0)
+      : Number(batch.closingBonus) || 0;
+
+  const oldBatchCode = String(batch.batchCode || '').trim().toUpperCase();
+  const isRename = nextBatchCode !== oldBatchCode;
+
+  try {
+    if (!isRename) {
+      const ref = doc(db, 'stockBatches', batch.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        throw new Error(`Stock batch "${oldBatchCode}" no longer exists. Please refresh.`);
+      }
+      await updateDoc(ref, {
+        expiryDate: nextExpiry,
+        tp: finalTp,
+        mrp: finalMrp,
+        batchPrice: finalTp,
+        closingUnits: nextUnits,
+        closingBonus: nextBonus,
+        updatedAt: serverTimestamp(),
+      });
+      await logAudit(
+        actor,
+        'EDIT_STOCK_BATCH',
+        'StockBatches',
+        batch.id,
+        `Edited ${batch.prodName || batch.prodCode} batch ${oldBatchCode}: TP ${batch.tp ?? batch.batchPrice}->${finalTp}, MRP ${batch.mrp ?? 0}->${finalMrp}, Exp "${batch.expiryDate || '—'}"->"${nextExpiry || '—'}", Qty ${batch.closingUnits}->${nextUnits}, Bonus ${batch.closingBonus}->${nextBonus}`
+      );
+      return { id: batch.id, renamed: false, batchCode: nextBatchCode };
+    }
+
+    // Batch rename: atomic create new doc + delete old doc to satisfy Firestore immutable-key rules
+    const cleanComp = clampText(String(batch.company || 'GENERAL').trim().toUpperCase(), 60);
+    const cleanProdCode = clampText(String(batch.prodCode || '').trim().toUpperCase(), 40);
+    const newDocId = safeDocKey(`stk_${cleanComp}_${cleanProdCode}_${nextBatchCode}`);
+    if (newDocId === batch.id) {
+      throw new Error('New Batch # maps to the same document ID. Please use a distinct batch code.');
+    }
+
+    const oldRef = doc(db, 'stockBatches', batch.id);
+    const newRef = doc(db, 'stockBatches', newDocId);
+    const [oldSnap, newSnap] = await Promise.all([getDoc(oldRef), getDoc(newRef)]);
+    if (!oldSnap.exists()) {
+      throw new Error(`Original batch "${oldBatchCode}" was not found. Please refresh.`);
+    }
+    if (newSnap.exists()) {
+      throw new Error(`Batch "${nextBatchCode}" already exists for this item. Choose another Batch #.`);
+    }
+
+    const prev = oldSnap.data() as Partial<StockBatch>;
+    const payload: Record<string, unknown> = {
+      orgId: ORG_ID,
+      prodCode: cleanProdCode || String(prev.prodCode || ''),
+      batchCode: nextBatchCode,
+      batchPrice: finalTp,
+      tp: finalTp,
+      mrp: finalMrp,
+      closingUnits: nextUnits,
+      closingBonus: nextBonus,
+      date: clampText(String(prev.date || batch.date || getLocalDateKey()), 20),
+      expiryDate: nextExpiry,
+      createdBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const companyVal = clampText(String(prev.company || batch.company || '').trim().toUpperCase(), 60);
+    if (companyVal) payload.company = companyVal;
+    const prodNameVal = clampText(String(prev.prodName || batch.prodName || '').trim(), 140);
+    if (prodNameVal) payload.prodName = prodNameVal;
+    const supplierVal = clampText(String(prev.supplier || batch.supplier || '').trim(), 120);
+    if (supplierVal) payload.supplier = supplierVal;
+
+    const wb = writeBatch(db);
+    wb.set(newRef, payload);
+    wb.delete(oldRef);
+    await wb.commit();
+
+    await logAudit(
+      actor,
+      'RENAME_EDIT_STOCK_BATCH',
+      'StockBatches',
+      newDocId,
+      `Renamed & edited ${batch.prodName || batch.prodCode} batch ${oldBatchCode}->${nextBatchCode}: TP ${batch.tp ?? batch.batchPrice}->${finalTp}, MRP ${batch.mrp ?? 0}->${finalMrp}, Exp "${batch.expiryDate || '—'}"->"${nextExpiry || '—'}", Qty ${batch.closingUnits}->${nextUnits}, Bonus ${batch.closingBonus}->${nextBonus}`
+    );
+    return { id: newDocId, renamed: true, batchCode: nextBatchCode };
+  } catch (error) {
+    if (error instanceof Error && (
+      error.message.includes('cannot be empty') ||
+      error.message.includes('already exists') ||
+      error.message.includes('no longer exists') ||
+      error.message.includes('was not found') ||
+      error.message.includes('valid non-negative') ||
+      error.message.includes('Only Administrators')
+    )) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `stockBatches/${batch.id}`);
+  }
+}

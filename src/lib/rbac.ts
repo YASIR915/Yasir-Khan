@@ -185,6 +185,7 @@ export function canAccessModule(
     case 'automail_policy':
     case 'loss_prevention_hub':
     case 'discount_claim_report':
+    case 'sas_export':
     case 'audit':
     case 'backup':
       return role === 'admin' || role === 'manager';
