@@ -84,6 +84,7 @@ export const WAREHOUSE_ONLY_MODULES: ModuleId[] = [
   'ccv_handed_over',
   'ccv_list',
   'ccv_reports',
+  'item_ledger',
   'short_expiry',
 ];
 
@@ -155,6 +156,7 @@ export function canAccessModule(
     case 'ccv_reports':
     case 'ccv_unassigned':
     case 'ccv_warehouse':
+    case 'item_ledger':
     case 'warehouse_receipts':
     case 'salesman_booker':
     case 'salesman_portal':
@@ -181,6 +183,8 @@ export function canAccessModule(
     case 'office_geofence_hazri':
     case 'credit_policy':
     case 'automail_policy':
+    case 'loss_prevention_hub':
+    case 'discount_claim_report':
     case 'audit':
     case 'backup':
       return role === 'admin' || role === 'manager';

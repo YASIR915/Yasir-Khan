@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   CalendarClock,
   CheckCircle2,
   Lock,
@@ -43,6 +44,7 @@ interface CreditLimitsPolicyViewProps {
   salesmen: SalesmanDocument[];
   salesReps: SalesRep[];
   invoices: Invoice[];
+  onOpenReminders?: () => void;
 }
 
 type PolicyTab = 'med_rep' | 'salesman' | 'party';
@@ -64,6 +66,7 @@ export function CreditLimitsPolicyView({
   salesmen,
   salesReps,
   invoices,
+  onOpenReminders,
 }: CreditLimitsPolicyViewProps) {
   const canEdit = rbac.isManagerOrAdmin(role);
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -380,6 +383,16 @@ export function CreditLimitsPolicyView({
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
+            {onOpenReminders && (
+              <button
+                type="button"
+                onClick={onOpenReminders}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Closing Day Reminders</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSave}

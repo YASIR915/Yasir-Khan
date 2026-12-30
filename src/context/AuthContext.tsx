@@ -119,29 +119,32 @@ async function ensureUserProvisioned(user: User): Promise<void> {
   try {
     try {
       snap = await withTimeout(
-        getDocFromServer(userRef),
+        getDoc(userRef),
         12000,
         'Firestore profile lookup'
       );
-    } catch (serverErr) {
-      if (isLikelyOfflineError(serverErr)) {
-        snap = await getDoc(userRef);
+    } catch (lookupErr) {
+      if (isLikelyOfflineError(lookupErr)) {
+        console.warn('Firestore profile lookup skipped due to slow/offline network:', lookupErr);
+        return;
+      }
+      const msg = lookupErr instanceof Error ? lookupErr.message.toLowerCase() : String(lookupErr).toLowerCase();
+      if (msg.includes('permission')) {
+        await user.getIdToken(true);
+        snap = await withTimeout(
+          getDocFromServer(userRef),
+          12000,
+          'Firestore profile lookup'
+        );
       } else {
-        const msg = serverErr instanceof Error ? serverErr.message.toLowerCase() : String(serverErr).toLowerCase();
-        if (msg.includes('permission')) {
-          await user.getIdToken(true);
-          snap = await withTimeout(
-            getDocFromServer(userRef),
-            12000,
-            'Firestore profile lookup'
-          );
-        } else {
-          throw serverErr;
-        }
+        throw lookupErr;
       }
     }
   } catch (error) {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (isLikelyOfflineError(error)) {
+      console.warn('Firestore profile lookup skipped due to slow/offline network:', error);
+      return;
+    }
     handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
   }
 
@@ -258,34 +261,41 @@ async function ensureUserProvisioned(user: User): Promise<void> {
     }
   }
 
-  // Ensure isolated private contact doc exists for owner & admin
+  // Ensure isolated private contact doc exists for owner & admin (non-blocking metadata)
   if (email) {
     const privateRef = doc(db, 'users', user.uid, 'private', 'contact');
+    let privSnap;
     try {
-      let privSnap;
+      privSnap = await withTimeout(
+        getDoc(privateRef),
+        12000,
+        'Firestore private contact lookup'
+      );
+    } catch (getErr) {
+      if (isLikelyOfflineError(getErr)) {
+        console.warn('Private contact lookup skipped (offline/timeout):', getErr);
+        return;
+      }
+      handleFirestoreError(getErr, OperationType.GET, `users/${user.uid}/private/contact`);
+    }
+
+    if (!privSnap.exists()) {
       try {
-        privSnap = await withTimeout(
-          getDocFromServer(privateRef),
-          8000,
-          'Firestore private contact lookup'
+        await withTimeout(
+          setDoc(privateRef, {
+            uid: user.uid,
+            email: email.slice(0, 160),
+            updatedAt: serverTimestamp(),
+          }),
+          12000,
+          'Firestore private contact write'
         );
-      } catch (serverErr) {
-        if (isLikelyOfflineError(serverErr)) {
-          privSnap = await getDoc(privateRef);
-        } else {
-          throw serverErr;
+      } catch (writeErr) {
+        if (isLikelyOfflineError(writeErr)) {
+          console.warn('Private contact write skipped (offline/timeout):', writeErr);
+          return;
         }
-      }
-      if (!privSnap.exists()) {
-        await setDoc(privateRef, {
-          uid: user.uid,
-          email: email.slice(0, 160),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      if (!isLikelyOfflineError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/private/contact`);
+        handleFirestoreError(writeErr, OperationType.WRITE, `users/${user.uid}/private/contact`);
       }
     }
   }

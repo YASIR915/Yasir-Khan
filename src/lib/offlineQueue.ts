@@ -2735,6 +2735,8 @@ export function isLikelyOfflineError(error: unknown): boolean {
     msg.includes('failed to fetch') ||
     msg.includes('load failed') ||
     msg.includes('deadline-exceeded') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
     msg.includes('transport')
   );
 }

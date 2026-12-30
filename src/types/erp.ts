@@ -70,7 +70,10 @@ export type ModuleId =
   | 'followup_claims_sla'
   | 'smart_analytics'
   | 'credit_policy'
-  | 'automail_policy';
+  | 'automail_policy'
+  | 'loss_prevention_hub'
+  | 'item_ledger'
+  | 'discount_claim_report';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -129,6 +132,7 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'ccv_handed_over', label: 'CCV Handed Over', category: 'Operations' },
   { id: 'ccv_unassigned', label: 'Unassigned Invoices (CCV)', category: 'Operations' },
   { id: 'ccv_warehouse', label: 'Warehouse Queue (CCV)', category: 'Operations' },
+  { id: 'item_ledger', label: 'Item Ledger (Batch / Expiry / Bonus)', category: 'Reports' },
   { id: 'warehouse_receipts', label: 'Warehouse Stock Receipts & Expiry', category: 'Operations' },
   { id: 'salesman_booker', label: 'Salesman + Booker Hub', category: 'Operations' },
   { id: 'salesman_portal', label: 'Booker / Salesman Portal (Area-Wise)', category: 'Operations' },
@@ -174,6 +178,8 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'smart_analytics', label: 'Smart Analytics & Report Builder', category: 'Reports' },
   { id: 'credit_policy', label: 'Credit Limits & Closing Day', category: 'Governance' },
   { id: 'automail_policy', label: 'AutoMail Policy (Daily SSR)', category: 'Reports' },
+  { id: 'loss_prevention_hub', label: 'Loss Prevention & Alerts', category: 'Reports' },
+  { id: 'discount_claim_report', label: 'Discount Claim Report', category: 'Reports' },
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m) & Server Save', category: 'Governance' },

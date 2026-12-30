@@ -70,6 +70,7 @@ interface CustomerClaimsViewProps {
   settlements: ClaimSettlement[];
   onReload: () => Promise<void>;
   onOpenSettlementForClaim: (claimId: string) => void;
+  onOpenFullDiscountClaimReport?: () => void;
 }
 
 type ClaimTab = 'register' | 'company' | 'party' | 'discount_report';
@@ -90,6 +91,7 @@ export function CustomerClaimsView({
   settlements,
   onReload,
   onOpenSettlementForClaim,
+  onOpenFullDiscountClaimReport,
 }: CustomerClaimsViewProps) {
   const canManage = rbac.isManagerOrAdmin(role);
   const canDelete = rbac.canDeleteRecord(role);
@@ -1206,11 +1208,23 @@ export function CustomerClaimsView({
                     </button>
                   ))}
                 </div>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {discountLoading
-                    ? 'Refreshing pool...'
-                    : `${discountSummary.invoiceCount} inv · ${discountSummary.lineCount} lines`}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onOpenFullDiscountClaimReport && (
+                    <button
+                      type="button"
+                      onClick={onOpenFullDiscountClaimReport}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white"
+                    >
+                      <span>Open Full Claim Report (After %, Between %, Returns &amp; Formats)</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {discountLoading
+                      ? 'Refreshing pool...'
+                      : `${discountSummary.invoiceCount} inv · ${discountSummary.lineCount} lines`}
+                  </span>
+                </div>
               </div>
 
               {/* KPI Strip */}

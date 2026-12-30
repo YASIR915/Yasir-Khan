@@ -597,6 +597,7 @@ export function CCVModuleView({
     { id: 'ccv_unassigned', label: 'Unassigned Invoices', count: invoicePool.eligibleInvoices.length },
     { id: 'ccv_reports', label: 'Reports' },
     { id: 'ccv_warehouse', label: 'Warehouse Queue' },
+    { id: 'item_ledger', label: 'Item Ledger' },
   ];
   const subTabs = allSubTabs.filter((tab) => {
     if ((tab.id === 'ccv_new' || tab.id === 'ccv_unassigned') && !canCreate) return false;

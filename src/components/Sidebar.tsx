@@ -156,6 +156,7 @@ export function Sidebar({
         { id: 'ccv_reports', label: `${ccvLabel} Reports`, icon: BarChart3, subGroup: `${ccvLabel} & Dispatch` },
         { id: 'ccv_unassigned', label: 'Unassigned Invoices', icon: FileWarning, subGroup: `${ccvLabel} & Dispatch` },
         { id: 'ccv_warehouse', label: 'Warehouse Queue', icon: Warehouse, subGroup: `${ccvLabel} & Dispatch` },
+        { id: 'item_ledger', label: 'Item Ledger (Batch/Exp/Bonus)', icon: FileSpreadsheet, subGroup: `${ccvLabel} & Dispatch` },
       ],
     },
     {
@@ -207,6 +208,8 @@ export function Sidebar({
         { id: 'smart_analytics', label: 'Analytics & Report Builder', icon: Sparkles },
         { id: 'followup_claims_sla', label: 'Follow-Ups & Claim SLA', icon: PhoneCall },
         { id: 'automail_policy', label: 'AutoMail Policy (Daily SSR)', icon: Mail },
+        { id: 'loss_prevention_hub', label: 'Loss Prevention & Alerts', icon: ShieldAlert },
+        { id: 'discount_claim_report', label: 'Discount Claim Report', icon: FileSpreadsheet },
       ],
     },
     {

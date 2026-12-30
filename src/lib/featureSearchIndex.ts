@@ -81,6 +81,37 @@ const MODULE_RICH_META: Record<
     ],
     categoryOverride: 'Reports',
   },
+  loss_prevention_hub: {
+    subtitle: 'Closing Day recovery reminders, near-expiry company claim letters & dead/slow stock alerts',
+    keywords: [
+      'recovery reminder',
+      'closing day reminder',
+      'expiry claim letter',
+      'near expiry',
+      'company claim',
+      'dead stock',
+      'slow moving',
+      'loss prevention',
+      'outlook claim',
+    ],
+    categoryOverride: 'Reports',
+  },
+  discount_claim_report: {
+    subtitle: 'Normal/Special/All Discount Claim Report with Claim After/Between %, Return modes, Filters & 4 Formats',
+    keywords: [
+      'discount claim report',
+      'claim after',
+      'claim between',
+      'normal discount claim',
+      'special discount claim',
+      'under item detail',
+      'under percent detail',
+      'under party detail',
+      'under group',
+      'q1',
+    ],
+    categoryOverride: 'Reports',
+  },
   salesman_new: {
     subtitle: 'Create a new Salesman or Booker with strict auto-generated SM-0001 code',
     keywords: ['salesman', 'new salesman', 'booker', 'sm code', 'auto code', 'salesman master', 'm1'],
@@ -302,6 +333,20 @@ const MODULE_RICH_META: Record<
   ccv_warehouse: {
     subtitle: 'Warehouse notifications queue, picking status (Received / Picking / Ready) & handover',
     keywords: ['warehouse queue', 'warehouse notifications', 'picking', 'stock picking', 'c7'],
+  },
+  item_ledger: {
+    subtitle: 'Batch-wise Item Ledger under CCV with Expiry Date, Received, Issued, Bonus & Balance',
+    keywords: [
+      'item ledger',
+      'ccv item ledger',
+      'batch ledger',
+      'expiry ledger',
+      'bonus ledger',
+      'stock ledger',
+      'product ledger',
+      'c8',
+    ],
+    categoryOverride: 'Reports',
   },
   distribution: {
     subtitle: 'Excel distribution upload, Lisko/Steries/Uniheb company filter & multi-angle reports',

@@ -119,6 +119,9 @@ import { FollowUpClaimsSlaView } from './components/modules/FollowUpClaimsSlaVie
 import { SmartAnalyticsView } from './components/modules/SmartAnalyticsView';
 import { CreditLimitsPolicyView } from './components/modules/CreditLimitsPolicyView';
 import { AutoMailPolicyView } from './components/modules/AutoMailPolicyView';
+import { LossPreventionHubView } from './components/modules/LossPreventionHubView';
+import { ItemLedgerView } from './components/modules/ccv/ItemLedgerView';
+import { DiscountClaimReportView } from './components/modules/DiscountClaimReportView';
 import {
   fetchExtensionsFromServer,
   loadExtensionsLocal,
@@ -311,6 +314,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   ccv_reports: 'CCV Dispatch & Stock Reports',
   ccv_unassigned: 'Unassigned Eligible Invoices',
   ccv_warehouse: 'Warehouse Picking & Notification Queue',
+  item_ledger: 'Item Ledger (Batch, Expiry & Bonus)',
   salesman_new: 'New Salesman (Auto SM Code)',
   salesman_list: 'Salesman Master List',
   salesman_reports: 'Salesman Reports & Migration',
@@ -323,6 +327,8 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   smart_analytics: 'Smart Analytics & Custom Report Builder',
   credit_policy: 'Credit Limits & Monthly Closing Day Policy',
   automail_policy: 'AutoMail Policy (Daily SSR & Send All)',
+  loss_prevention_hub: 'Loss Prevention Hub (Reminders, Expiry Claims & Dead Stock)',
+  discount_claim_report: 'Discount Claim Report (Normal / Special / % Rules & Formats)',
 };
 
 function ErpWorkspace() {
@@ -2445,6 +2451,7 @@ function ErpWorkspace() {
                 setPendingSettleClaimId(claimId);
                 setActiveModule('claim_settlements');
               }}
+              onOpenFullDiscountClaimReport={() => setActiveModule('discount_claim_report')}
             />
           )}
 
@@ -2775,6 +2782,23 @@ function ErpWorkspace() {
                 onReload={loadWorkspaceData}
               />
             )}
+
+          {activeModule === 'item_ledger' && canAccessModule(effectiveRole, 'item_ledger', customModules) && (
+            <ItemLedgerView
+              companyName={companyDisplayName}
+              ccvLabel={settings.ccvLabel || 'CCV'}
+              products={products}
+              stockBatches={stockBatches}
+              distributionSales={distributionSales}
+              invoices={effectiveRole === 'admin' ? invoices : []}
+              invoiceItemsById={effectiveRole === 'admin' ? invoiceItemsById : {}}
+              pharmaReturns={pharmaReturns}
+              damagedStock={damagedStock}
+              ccvs={ccvs}
+              ccvInvoiceLocks={ccvInvoiceLocks}
+              onNavigate={setActiveModule}
+            />
+          )}
 
           {activeModule === 'ccv_warehouse' && canAccessModule(effectiveRole, 'ccv_warehouse', customModules) && (
             <WarehouseQueueView
@@ -3120,6 +3144,7 @@ function ErpWorkspace() {
                 salesmen={salesmen}
                 salesReps={salesReps}
                 invoices={invoices}
+                onOpenReminders={() => setActiveModule('loss_prevention_hub')}
               />
             )}
 
@@ -3146,6 +3171,37 @@ function ErpWorkspace() {
                 damagedStock={damagedStock}
                 attendanceLogs={attendanceLogs}
                 investments={investments}
+              />
+            )}
+
+          {activeModule === 'loss_prevention_hub' &&
+            canAccessModule(effectiveRole, 'loss_prevention_hub', customModules) && (
+              <LossPreventionHubView
+                role={effectiveRole}
+                companyName={settings.companyName}
+                companies={effectiveCompanies}
+                currency={settings.currency}
+                customers={customers}
+                salesmen={salesmen}
+                salesReps={salesReps}
+                invoices={invoices}
+                stockBatches={stockBatches}
+                distributionSales={distributionSales}
+                itemRates={rbac.canViewProfit(effectiveRole) ? itemRates : []}
+              />
+            )}
+
+          {activeModule === 'discount_claim_report' &&
+            canAccessModule(effectiveRole, 'discount_claim_report', customModules) && (
+              <DiscountClaimReportView
+                companyName={companyDisplayName}
+                currency={settings.currency}
+                companies={effectiveCompanies}
+                customers={customers}
+                products={products}
+                itemRates={itemRates}
+                distributionSales={distributionSales}
+                pharmaReturns={pharmaReturns}
               />
             )}
 
