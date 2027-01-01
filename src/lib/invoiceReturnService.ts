@@ -12,6 +12,7 @@ import { emitLiveSyncEvent } from './liveSyncClient';
 import { createPharmaReturn } from './pharmaOpsService';
 import { getActiveBearerToken, resolveApiUrl } from './serverAuthClient';
 import type { ActorContext } from './erpService';
+import { assertPortalWritable } from './devotechPortalMode';
 
 export interface InvoiceLineForReturn {
   lineKey: string;
@@ -225,6 +226,7 @@ export async function submitInvoiceWiseSalesReturns(params: {
   exceptionReason?: string;
   lines: InvoiceReturnLineSubmission[];
 }): Promise<{ createdCount: number; totalAmount: number; requiresAdminApprovalCount: number }> {
+  assertPortalWritable('Sales Return Entry');
   const { actor, invoice, returnDate, collectedByName, remarks, exceptionReason, lines } = params;
   if (lines.length === 0) throw new Error('Select at least one item with Return Qty > 0.');
 

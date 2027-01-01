@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import nodemailer from 'nodemailer';
@@ -54,7 +55,27 @@ import {
   type AutoMailReportType,
   type AutoMailSendLog,
 } from './src/lib/autoMailEngine.ts';
+import {
+  DEFAULT_LOCAL_BRANCH,
+  DEFAULT_LOCAL_OWNER,
+  DEFAULT_LOCAL_REPO,
+  DEFAULT_UPSTREAM_BRANCH,
+  DEFAULT_UPSTREAM_OWNER,
+  DEFAULT_UPSTREAM_REPO,
+  buildDefaultRepoSyncUrls,
+  classifySyncRelation,
+  findOverlapFiles,
+  isSafeGitHubUrl,
+  type RepoSyncCommitItem,
+  type RepoSyncDirection,
+  type RepoSyncFileChange,
+  type RepoSyncStatusPayload,
+} from './src/lib/repoSyncEngine.ts';
 import { getCustomDomainOrigins, isValidDomain, normalizeDomainInput } from './src/lib/domainUtils.ts';
+import {
+  isBlockedByPortalReadOnly,
+  PORTAL_READ_ONLY_MESSAGE,
+} from './src/lib/devotechPortalMode.ts';
 import type {
   CCVDocument,
   CCVInvoiceLock,
@@ -219,7 +240,9 @@ interface PersistedServerState {
     salesmen?: SalesmanDocument[];
     warehouseReceipts?: unknown[];
     pharmaReturns?: unknown[];
+    banks?: unknown[];
     fieldRecoveries?: unknown[];
+    devotechMeta?: Record<string, unknown> | null;
     lastSyncedAt?: string;
     syncedBy?: string;
   };
@@ -232,6 +255,7 @@ interface PersistedServerState {
   creditPolicy?: CreditPolicyConfig;
   autoMailRules?: AutoMailRecipientRule[];
   autoMailLogs?: AutoMailSendLog[];
+  devotechPortalReadOnly?: boolean;
 }
 
 function ensureDataDir() {
@@ -277,6 +301,10 @@ function loadState(): PersistedServerState {
       creditPolicy: sanitizeCreditPolicy(parsed.creditPolicy),
       autoMailRules: Array.isArray(parsed.autoMailRules) ? parsed.autoMailRules : [],
       autoMailLogs: Array.isArray(parsed.autoMailLogs) ? parsed.autoMailLogs : [],
+      devotechPortalReadOnly:
+        typeof parsed.devotechPortalReadOnly === 'boolean'
+          ? parsed.devotechPortalReadOnly
+          : Boolean((parsed.workspace?.devotechMeta as { replaceAll?: boolean } | null | undefined)?.replaceAll),
     };
   } catch {
     return {
@@ -551,7 +579,7 @@ async function createServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '50mb' }));
+  app.use(express.json({ limit: '120mb' }));
 
   // Allow native Capacitor APK WebViews to call /api/* on this server when VITE_API_BASE_URL is configured
   const CAPACITOR_ALLOWED_ORIGINS = new Set<string>([
@@ -580,6 +608,22 @@ async function createServer() {
           res.status(204).end();
           return;
         }
+      }
+    }
+    next();
+  });
+
+  // Devotech Portal Read-Only Guard: block operational entry mutations while keeping reads, exports, auth, and SQL imports open
+  app.use('/api/erp', (req: Request, res: Response, next: NextFunction) => {
+    const cleanPath = (req.originalUrl || req.path || '').split('?')[0];
+    if (isBlockedByPortalReadOnly(req.method, cleanPath)) {
+      const state = loadState();
+      if (state.devotechPortalReadOnly) {
+        res.status(423).json({
+          error: PORTAL_READ_ONLY_MESSAGE,
+          portalReadOnly: true,
+        });
+        return;
       }
     }
     next();
@@ -1083,22 +1127,37 @@ async function createServer() {
     res.json({ deleted: true });
   });
 
-  // Admin: Sync live Firestore ERP dataset mirror to server for username/password sessions
-  app.post('/api/erp/sync', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
-      res.status(403).json({ error: 'Authorized Admin or Manager required to sync workspace.' });
-      return;
-    }
-    const ds = req.body?.dataset;
-    if (!ds || typeof ds !== 'object') {
-      res.status(400).json({ error: 'Invalid dataset payload.' });
-      return;
+  const applyWorkspaceSync = (
+    ds: Record<string, unknown>,
+    caller: { uid: string; role: string; displayName: string },
+    sourceClientId?: string,
+    forceDevotechReplace = false
+  ): { status: number; body: Record<string, unknown> } => {
+    const state = loadState();
+    const existingDevoMeta = state.workspace.devotechMeta as { importedAt?: string } | null | undefined;
+    const incomingDevoMeta =
+      ds.devotechMeta && typeof ds.devotechMeta === 'object'
+        ? (ds.devotechMeta as { importedAt?: string })
+        : null;
+    const existingDevoMs = existingDevoMeta?.importedAt ? Date.parse(existingDevoMeta.importedAt) || 0 : 0;
+    const incomingDevoMs = incomingDevoMeta?.importedAt ? Date.parse(incomingDevoMeta.importedAt) || 0 : 0;
+
+    if (!forceDevotechReplace && existingDevoMs > 0 && incomingDevoMs < existingDevoMs) {
+      return {
+        status: 200,
+        body: {
+          synced: false,
+          skippedStale: true,
+          serverImportedAt: existingDevoMeta?.importedAt || null,
+          pendingCount: state.pendingMutations.length,
+        },
+      };
     }
 
-    const state = loadState();
+    const replaceAll = Boolean(forceDevotechReplace && (incomingDevoMeta as { replaceAll?: boolean } | null)?.replaceAll);
+
     state.workspace = {
-      settings: ds.settings,
+      settings: (ds.settings as Record<string, unknown> | undefined) || state.workspace.settings,
       customers: Array.isArray(ds.customers) ? ds.customers : [],
       vendors: Array.isArray(ds.vendors) ? ds.vendors : [],
       products: Array.isArray(ds.products) ? ds.products : [],
@@ -1119,27 +1178,48 @@ async function createServer() {
       recoveryVouchers: Array.isArray(ds.recoveryVouchers) ? ds.recoveryVouchers : [],
       partyLedgerNotes: Array.isArray(ds.partyLedgerNotes) ? ds.partyLedgerNotes : [],
       salarySlips: Array.isArray(ds.salarySlips) ? ds.salarySlips : [],
-      ccvs: Array.isArray(ds.ccvs) ? ds.ccvs : state.workspace.ccvs || [],
-      ccvInvoiceLocks: Array.isArray(ds.ccvInvoiceLocks) ? ds.ccvInvoiceLocks : state.workspace.ccvInvoiceLocks || [],
-      ccvCounters: state.workspace.ccvCounters || {},
-      ccvNotifications: Array.isArray(ds.ccvNotifications) ? ds.ccvNotifications : state.workspace.ccvNotifications || [],
-      salesmen: Array.isArray(ds.salesmen) ? ds.salesmen : state.workspace.salesmen || [],
+      ccvs: Array.isArray(ds.ccvs) ? ds.ccvs : replaceAll ? [] : state.workspace.ccvs || [],
+      ccvInvoiceLocks: Array.isArray(ds.ccvInvoiceLocks)
+        ? ds.ccvInvoiceLocks
+        : replaceAll
+        ? []
+        : state.workspace.ccvInvoiceLocks || [],
+      ccvCounters: replaceAll ? {} : state.workspace.ccvCounters || {},
+      ccvNotifications: Array.isArray(ds.ccvNotifications)
+        ? ds.ccvNotifications
+        : replaceAll
+        ? []
+        : state.workspace.ccvNotifications || [],
+      salesmen: Array.isArray(ds.salesmen) ? ds.salesmen : replaceAll ? [] : state.workspace.salesmen || [],
       warehouseReceipts: Array.isArray(ds.warehouseReceipts)
         ? ds.warehouseReceipts
+        : replaceAll
+        ? []
         : state.workspace.warehouseReceipts || [],
       pharmaReturns: Array.isArray(ds.pharmaReturns)
         ? ds.pharmaReturns
+        : replaceAll
+        ? []
         : state.workspace.pharmaReturns || [],
+      banks: Array.isArray(ds.banks) ? ds.banks : replaceAll ? [] : state.workspace.banks || [],
+      devotechMeta: incomingDevoMeta || (forceDevotechReplace ? null : state.workspace.devotechMeta || null),
       lastSyncedAt: new Date().toISOString(),
       syncedBy: caller.uid,
     };
-    const sourceClientId =
-      typeof req.body?.sourceClientId === 'string' && /^[a-z0-9_-]{6,40}$/i.test(req.body.sourceClientId)
-        ? req.body.sourceClientId
-        : undefined;
-    saveState(state);
+
+    try {
+      saveState(state);
+    } catch (err) {
+      return {
+        status: 500,
+        body: {
+          error: `Failed to persist workspace on server: ${err instanceof Error ? err.message : 'disk write error'}`,
+        },
+      };
+    }
+
     const nowMs = Date.now();
-    if (nowMs - lastWorkspaceSyncBroadcastAt > 5000) {
+    if (nowMs - lastWorkspaceSyncBroadcastAt > 5000 || forceDevotechReplace) {
       lastWorkspaceSyncBroadcastAt = nowMs;
       broadcastLiveEvent({
         module: 'workspace',
@@ -1149,7 +1229,138 @@ async function createServer() {
         sourceClientId,
       });
     }
-    res.json({ synced: true, pendingCount: state.pendingMutations.length });
+    return {
+      status: 200,
+      body: {
+        synced: true,
+        pendingCount: state.pendingMutations.length,
+        customers: state.workspace.customers?.length || 0,
+        invoices: state.workspace.invoices?.length || 0,
+        cashBookEntries: state.workspace.cashBookEntries?.length || 0,
+        banks: state.workspace.banks?.length || 0,
+      },
+    };
+  };
+
+  // Admin: Sync live Firestore ERP dataset mirror to server for username/password sessions
+  app.post('/api/erp/sync', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || (caller.role !== 'admin' && caller.role !== 'manager')) {
+      res.status(403).json({ error: 'Authorized Admin or Manager required to sync workspace.' });
+      return;
+    }
+    const ds = req.body?.dataset as Record<string, unknown> | undefined;
+    if (!ds || typeof ds !== 'object') {
+      res.status(400).json({ error: 'Invalid dataset payload.' });
+      return;
+    }
+    const sourceClientId =
+      typeof req.body?.sourceClientId === 'string' && /^[a-z0-9_-]{6,40}$/i.test(req.body.sourceClientId)
+        ? req.body.sourceClientId
+        : undefined;
+    const forceDevotechReplace = Boolean(req.body?.forceDevotechReplace) && caller.role === 'admin';
+    const result = applyWorkspaceSync(ds, caller, sourceClientId, forceDevotechReplace);
+    res.status(result.status).json(result.body);
+  });
+
+  // Admin: Gzipped workspace upload (compresses 30-45 MB Devotech dump down to ~2.5 MB, safely under Cloud Run 32 MB cap)
+  app.post(
+    '/api/erp/sync-gzip',
+    express.raw({ type: ['application/gzip', 'application/octet-stream'], limit: '50mb' }),
+    async (req: Request, res: Response) => {
+      const caller = await resolveCaller(req);
+      if (!caller || caller.role !== 'admin') {
+        res.status(403).json({ error: 'Administrator access required for gzipped Devotech sync.' });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: 'Empty gzip payload received.' });
+        return;
+      }
+      let parsed: { dataset?: Record<string, unknown>; sourceClientId?: string; forceDevotechReplace?: boolean };
+      try {
+        const inflated = zlib.gunzipSync(req.body);
+        parsed = JSON.parse(inflated.toString('utf8'));
+      } catch (err) {
+        res.status(400).json({
+          error: `Invalid gzipped workspace JSON: ${err instanceof Error ? err.message : 'decompress failed'}`,
+        });
+        return;
+      }
+      if (!parsed.dataset || typeof parsed.dataset !== 'object') {
+        res.status(400).json({ error: 'Gzip payload missing dataset object.' });
+        return;
+      }
+      const sourceClientId =
+        typeof parsed.sourceClientId === 'string' && /^[a-z0-9_-]{6,40}$/i.test(parsed.sourceClientId)
+          ? parsed.sourceClientId
+          : undefined;
+      const result = applyWorkspaceSync(parsed.dataset, caller, sourceClientId, Boolean(parsed.forceDevotechReplace));
+      res.status(result.status).json(result.body);
+    }
+  );
+
+  // Lightweight Devotech snapshot status check (<250 bytes)
+  app.get('/api/erp/devotech-status', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    const ws = state.workspace || {};
+    const meta = ws.devotechMeta as { importedAt?: string; sourceFiles?: string[]; replaceAll?: boolean } | null | undefined;
+    res.json({
+      hasSnapshot: Boolean(meta?.importedAt),
+      importedAt: meta?.importedAt || null,
+      replaceAll: Boolean(meta?.replaceAll),
+      portalReadOnly: Boolean(state.devotechPortalReadOnly),
+      sourceFiles: Array.isArray(meta?.sourceFiles) ? meta.sourceFiles : [],
+      counts: {
+        customers: Array.isArray(ws.customers) ? ws.customers.length : 0,
+        invoices: Array.isArray(ws.invoices) ? ws.invoices.length : 0,
+        distributionSales: Array.isArray(ws.distributionSales) ? ws.distributionSales.length : 0,
+        cashBookEntries: Array.isArray(ws.cashBookEntries) ? ws.cashBookEntries.length : 0,
+        recoveryVouchers: Array.isArray(ws.recoveryVouchers) ? ws.recoveryVouchers.length : 0,
+        banks: Array.isArray(ws.banks) ? ws.banks.length : 0,
+        products: Array.isArray(ws.products) ? ws.products.length : 0,
+        stockBatches: Array.isArray(ws.stockBatches) ? ws.stockBatches.length : 0,
+        pharmaReturns: Array.isArray(ws.pharmaReturns) ? ws.pharmaReturns.length : 0,
+      },
+    });
+  });
+
+  // Devotech Portal Read-Only Mode status & admin toggle
+  app.get('/api/erp/portal-mode', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const state = loadState();
+    res.json({ readOnly: Boolean(state.devotechPortalReadOnly) });
+  });
+
+  app.post('/api/erp/portal-mode', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator access required to change Devotech Portal Mode.' });
+      return;
+    }
+    if (typeof req.body?.readOnly !== 'boolean') {
+      res.status(400).json({ error: 'readOnly boolean flag is required.' });
+      return;
+    }
+    const state = loadState();
+    state.devotechPortalReadOnly = req.body.readOnly;
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'workspace',
+      action: 'portal.mode',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ readOnly: Boolean(state.devotechPortalReadOnly) });
   });
 
   // Manager/Admin: Non-sensitive staff roster (so Attendance Sheet includes Admin, Managers, Yasir, & MRs)
@@ -1173,21 +1384,14 @@ async function createServer() {
     res.json({ roster });
   });
 
-  // Authenticated Staff (Manager / MR / Admin): Fetch server workspace snapshot strictly filtered by role
-  app.get('/api/erp/workspace', async (req: Request, res: Response) => {
-    const caller = await resolveCaller(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
-    }
-
+  const buildFilteredWorkspaceResponse = (caller: { uid: string; role: string; repId?: string }) => {
     const state = loadState();
     const ws = state.workspace || {};
     const canSeeRates = caller.role === 'admin' || caller.role === 'manager';
     const isAdminUser = caller.role === 'admin';
     const isMrEmployee = caller.role === 'employee';
 
-    res.json({
+    return {
       dataset: {
         settings: ws.settings || null,
         customers: ws.customers || [],
@@ -1304,9 +1508,42 @@ async function createServer() {
               return rec.returnType === 'sales_return' || rec.createdBy === caller.uid;
             })
           : ws.pharmaReturns || [],
+        banks: isMrEmployee ? [] : ws.banks || [],
+        devotechMeta: ws.devotechMeta || null,
       },
       lastSyncedAt: ws.lastSyncedAt || null,
-    });
+    };
+  };
+
+  // Authenticated Staff (Manager / MR / Admin): Fetch server workspace snapshot strictly filtered by role
+  app.get('/api/erp/workspace', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json(buildFilteredWorkspaceResponse(caller));
+  });
+
+  // Gzipped workspace download (keeps large 30-50 MB Devotech datasets at ~2.5 MB, safely under Cloud Run 32 MB limit)
+  app.get('/api/erp/workspace-gz', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const payload = buildFilteredWorkspaceResponse(caller);
+      const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Length', String(gz.length));
+      res.send(gz);
+    } catch (err) {
+      res.status(500).json({
+        error: `Failed to compress workspace snapshot: ${err instanceof Error ? err.message : 'gzip error'}`,
+      });
+    }
   });
 
   // Booker Cash Recovery Requests (Booker submits as pending; Computer Operator / Admin approves or rejects)
@@ -4411,6 +4648,268 @@ async function createServer() {
       actorName: caller.displayName,
     });
     res.status(201).json({ ok: true, record });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Two-Way GitHub Repo Sync Proxy (Admin Only, strict api.github.com allowlist)
+  // ---------------------------------------------------------------------------
+  const getGitHubApiHeaders = (): Record<string, string> => {
+    const token = String(process.env.GITHUB_SYNC_TOKEN || '').trim();
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Al-Harram-ERP-RepoSync',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
+  interface GitHubCompareResponse {
+    ahead_by?: number;
+    behind_by?: number;
+    commits?: Array<{
+      sha?: string;
+      html_url?: string;
+      commit?: {
+        message?: string;
+        author?: { name?: string; date?: string };
+      };
+    }>;
+    files?: Array<{
+      filename?: string;
+      status?: string;
+      additions?: number;
+      deletions?: number;
+    }>;
+  }
+
+  const mapCompareCommits = (data: GitHubCompareResponse): RepoSyncCommitItem[] => {
+    const list = Array.isArray(data.commits) ? data.commits : [];
+    return list.slice(-25).reverse().map((c) => {
+      const sha = String(c.sha || '');
+      const rawUrl = String(c.html_url || '');
+      return {
+        sha,
+        shortSha: sha.slice(0, 7),
+        message: String(c.commit?.message || '').split('\n')[0].slice(0, 140),
+        author: String(c.commit?.author?.name || 'Unknown').slice(0, 80),
+        date: String(c.commit?.author?.date || ''),
+        url: isSafeGitHubUrl(rawUrl) ? rawUrl : 'https://github.com',
+      };
+    });
+  };
+
+  const mapCompareFiles = (data: GitHubCompareResponse): RepoSyncFileChange[] => {
+    const list = Array.isArray(data.files) ? data.files : [];
+    return list.slice(0, 120).map((f) => ({
+      filename: String(f.filename || ''),
+      status: String(f.status || 'modified'),
+      additions: Number(f.additions || 0),
+      deletions: Number(f.deletions || 0),
+    })).filter((f) => f.filename.length > 0);
+  };
+
+  app.get('/api/erp/repo-sync/status', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(caller ? 403 : 401).json({ error: 'Administrator access required.' });
+      return;
+    }
+
+    const urls = buildDefaultRepoSyncUrls();
+    const tokenConfigured = Boolean(String(process.env.GITHUB_SYNC_TOKEN || '').trim());
+    const headers = getGitHubApiHeaders();
+
+    const incomingCompareUrl =
+      `https://api.github.com/repos/${DEFAULT_LOCAL_OWNER}/${DEFAULT_LOCAL_REPO}` +
+      `/compare/${DEFAULT_LOCAL_BRANCH}...${DEFAULT_UPSTREAM_OWNER}:${DEFAULT_UPSTREAM_BRANCH}`;
+    const outgoingCompareUrl =
+      `https://api.github.com/repos/${DEFAULT_UPSTREAM_OWNER}/${DEFAULT_UPSTREAM_REPO}` +
+      `/compare/${DEFAULT_UPSTREAM_BRANCH}...${DEFAULT_LOCAL_OWNER}:${DEFAULT_LOCAL_BRANCH}`;
+
+    try {
+      const [inResp, outResp] = await Promise.all([
+        fetch(incomingCompareUrl, { headers, signal: AbortSignal.timeout(10000) }),
+        fetch(outgoingCompareUrl, { headers, signal: AbortSignal.timeout(10000) }),
+      ]);
+
+      if (inResp.status === 403 || outResp.status === 403) {
+        const payload: RepoSyncStatusPayload = {
+          checkedAt: new Date().toISOString(),
+          localRepo: `${DEFAULT_LOCAL_OWNER}/${DEFAULT_LOCAL_REPO}`,
+          localBranch: DEFAULT_LOCAL_BRANCH,
+          upstreamRepo: `${DEFAULT_UPSTREAM_OWNER}/${DEFAULT_UPSTREAM_REPO}`,
+          upstreamBranch: DEFAULT_UPSTREAM_BRANCH,
+          relation: 'in_sync',
+          aheadBy: 0,
+          behindBy: 0,
+          incomingCommits: [],
+          outgoingCommits: [],
+          incomingFiles: [],
+          outgoingFiles: [],
+          overlapFiles: [],
+          ...urls,
+          tokenConfigured,
+          rateLimited: true,
+          warning: 'GitHub API rate limit reached. Try again in a few minutes or open the 1-click GitHub links below.',
+        };
+        res.json(payload);
+        return;
+      }
+
+      if (!inResp.ok || !outResp.ok) {
+        res.status(502).json({ error: `GitHub compare check failed (${inResp.status}/${outResp.status}).` });
+        return;
+      }
+
+      const inData = (await inResp.json()) as GitHubCompareResponse;
+      const outData = (await outResp.json()) as GitHubCompareResponse;
+
+      const behindBy = Math.max(0, Number(inData.ahead_by || 0));
+      const aheadBy = Math.max(0, Number(outData.ahead_by || 0));
+      const incomingFiles = mapCompareFiles(inData);
+      const outgoingFiles = mapCompareFiles(outData);
+
+      const payload: RepoSyncStatusPayload = {
+        checkedAt: new Date().toISOString(),
+        localRepo: `${DEFAULT_LOCAL_OWNER}/${DEFAULT_LOCAL_REPO}`,
+        localBranch: DEFAULT_LOCAL_BRANCH,
+        upstreamRepo: `${DEFAULT_UPSTREAM_OWNER}/${DEFAULT_UPSTREAM_REPO}`,
+        upstreamBranch: DEFAULT_UPSTREAM_BRANCH,
+        relation: classifySyncRelation(aheadBy, behindBy),
+        aheadBy,
+        behindBy,
+        incomingCommits: mapCompareCommits(inData),
+        outgoingCommits: mapCompareCommits(outData),
+        incomingFiles,
+        outgoingFiles,
+        overlapFiles: findOverlapFiles(incomingFiles, outgoingFiles),
+        ...urls,
+        tokenConfigured,
+      };
+      res.json(payload);
+    } catch {
+      res.status(502).json({ error: 'Unable to reach GitHub right now. Check internet connection and retry.' });
+    }
+  });
+
+  app.post('/api/erp/repo-sync/create-pr', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller || caller.role !== 'admin') {
+      res.status(caller ? 403 : 401).json({ error: 'Administrator access required.' });
+      return;
+    }
+
+    const body = (req.body || {}) as { direction?: unknown };
+    const direction: RepoSyncDirection | null =
+      body.direction === 'to_upstream' || body.direction === 'to_local' ? body.direction : null;
+    if (!direction) {
+      res.status(400).json({ error: 'Invalid sync direction. Expected to_upstream or to_local.' });
+      return;
+    }
+
+    const urls = buildDefaultRepoSyncUrls();
+    const compareUrl = direction === 'to_upstream' ? urls.prToUpstreamUrl : urls.prToLocalUrl;
+    const token = String(process.env.GITHUB_SYNC_TOKEN || '').trim();
+    if (!token) {
+      res.json({
+        ok: true,
+        prConfigured: false,
+        created: false,
+        compareUrl,
+        message: 'Server PR automation is not configured. Open the 1-click GitHub Pull Request link below.',
+      });
+      return;
+    }
+
+    const targetOwner = direction === 'to_upstream' ? DEFAULT_UPSTREAM_OWNER : DEFAULT_LOCAL_OWNER;
+    const targetRepo = direction === 'to_upstream' ? DEFAULT_UPSTREAM_REPO : DEFAULT_LOCAL_REPO;
+    const targetBranch = direction === 'to_upstream' ? DEFAULT_UPSTREAM_BRANCH : DEFAULT_LOCAL_BRANCH;
+    const headOwner = direction === 'to_upstream' ? DEFAULT_LOCAL_OWNER : DEFAULT_UPSTREAM_OWNER;
+    const headBranch = direction === 'to_upstream' ? DEFAULT_LOCAL_BRANCH : DEFAULT_UPSTREAM_BRANCH;
+    const title =
+      direction === 'to_upstream'
+        ? `Sync updates from ${DEFAULT_LOCAL_OWNER} (${new Date().toISOString().slice(0, 10)})`
+        : `Sync updates from Paracha (${new Date().toISOString().slice(0, 10)})`;
+    const prBody =
+      direction === 'to_upstream'
+        ? `One-click sync Pull Request created from Al-Harram ERP by ${caller.displayName}.`
+        : `One-click sync Pull Request bringing updates from ${DEFAULT_UPSTREAM_OWNER}/${DEFAULT_UPSTREAM_REPO} by ${caller.displayName}.`;
+
+    const headers = getGitHubApiHeaders();
+    try {
+      const existingUrl =
+        `https://api.github.com/repos/${targetOwner}/${targetRepo}/pulls` +
+        `?state=open&base=${encodeURIComponent(targetBranch)}&head=${encodeURIComponent(`${headOwner}:${headBranch}`)}`;
+      const existingResp = await fetch(existingUrl, { headers, signal: AbortSignal.timeout(10000) });
+      if (existingResp.ok) {
+        const openPrs = (await existingResp.json()) as Array<{ html_url?: string; number?: number }>;
+        if (Array.isArray(openPrs) && openPrs.length > 0) {
+          const first = openPrs[0];
+          const safePrUrl = isSafeGitHubUrl(String(first.html_url || '')) ? String(first.html_url) : compareUrl;
+          res.json({
+            ok: true,
+            prConfigured: true,
+            created: false,
+            alreadyOpen: true,
+            prUrl: safePrUrl,
+            prNumber: Number(first.number || 0),
+            compareUrl,
+            message: `Pull Request #${first.number} is already open on GitHub.`,
+          });
+          return;
+        }
+      }
+
+      const createResp = await fetch(`https://api.github.com/repos/${targetOwner}/${targetRepo}/pulls`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          head: `${headOwner}:${headBranch}`,
+          base: targetBranch,
+          body: prBody,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const createdData = (await createResp.json().catch(() => ({}))) as {
+        html_url?: string;
+        number?: number;
+        message?: string;
+      };
+
+      if (!createResp.ok) {
+        res.status(502).json({
+          error: String(createdData.message || `GitHub rejected PR creation (${createResp.status}).`),
+          compareUrl,
+        });
+        return;
+      }
+
+      const safePrUrl = isSafeGitHubUrl(String(createdData.html_url || ''))
+        ? String(createdData.html_url)
+        : compareUrl;
+      broadcastLiveEvent({
+        module: 'settings',
+        action: 'repo_sync.pr_created',
+        actorUid: caller.uid,
+        actorName: caller.displayName,
+      });
+      res.json({
+        ok: true,
+        prConfigured: true,
+        created: true,
+        prUrl: safePrUrl,
+        prNumber: Number(createdData.number || 0),
+        compareUrl,
+        message: `Pull Request #${createdData.number} created on ${targetOwner}/${targetRepo}.`,
+      });
+    } catch {
+      res.status(502).json({ error: 'Unable to create Pull Request right now. Use the manual link instead.', compareUrl });
+    }
   });
 
   const isProd = process.env.NODE_ENV === 'production';

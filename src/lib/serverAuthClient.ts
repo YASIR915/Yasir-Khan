@@ -34,6 +34,11 @@ import {
   type AutoMailSendLog,
   type PreparedAutoMailPayload,
 } from './autoMailEngine';
+import type {
+  RepoSyncDirection,
+  RepoSyncPrResult,
+  RepoSyncStatusPayload,
+} from './repoSyncEngine';
 
 export interface StaffVaultRecord extends StaffCredentialView {
   passwordSalt: string;
@@ -442,7 +447,7 @@ export async function syncErpWorkspaceToServer(dataset: unknown): Promise<boolea
     return false;
   }
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 90000) : null;
   try {
     await apiFetch('/api/erp/sync', {
       method: 'POST',
@@ -459,7 +464,105 @@ export async function syncErpWorkspaceToServer(dataset: unknown): Promise<boolea
 }
 
 export async function fetchWorkspaceFromServer<T>(): Promise<{ dataset: T; lastSyncedAt: string | null }> {
+  if (typeof DecompressionStream !== 'undefined') {
+    const token = await getActiveBearerToken();
+    if (token) {
+      try {
+        const res = await fetch(resolveApiUrl('/api/erp/workspace-gz'), {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          if (res.body) {
+            const decompressed = res.body.pipeThrough(new DecompressionStream('gzip'));
+            const text = await new Response(decompressed).text();
+            return JSON.parse(text) as { dataset: T; lastSyncedAt: string | null };
+          }
+          const buf = await res.arrayBuffer();
+          const decompressed = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+          const text = await new Response(decompressed).text();
+          return JSON.parse(text) as { dataset: T; lastSyncedAt: string | null };
+        }
+      } catch {
+        // Fall through to standard JSON endpoint
+      }
+    }
+  }
   return apiFetch<{ dataset: T; lastSyncedAt: string | null }>('/api/erp/workspace');
+}
+
+export interface DevotechServerStatus {
+  hasSnapshot: boolean;
+  importedAt: string | null;
+  replaceAll: boolean;
+  portalReadOnly?: boolean;
+  sourceFiles: string[];
+  counts: Record<string, number>;
+}
+
+export async function fetchDevotechServerStatus(): Promise<DevotechServerStatus | null> {
+  try {
+    return await apiFetch<DevotechServerStatus>('/api/erp/devotech-status');
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPortalReadOnlyMode(): Promise<boolean | null> {
+  try {
+    const res = await apiFetch<{ readOnly: boolean }>('/api/erp/portal-mode');
+    return typeof res.readOnly === 'boolean' ? res.readOnly : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updatePortalReadOnlyMode(readOnly: boolean): Promise<{ readOnly: boolean }> {
+  return apiFetch<{ readOnly: boolean }>('/api/erp/portal-mode', {
+    method: 'POST',
+    body: JSON.stringify({ readOnly }),
+  });
+}
+
+export async function syncDevotechWorkspaceGzip(
+  dataset: unknown,
+  forceDevotechReplace = true
+): Promise<{ ok: boolean; error?: string }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Offline' };
+  }
+  const token = await getActiveBearerToken();
+  if (!token) {
+    return { ok: false, error: 'Auth session missing' };
+  }
+  try {
+    const jsonText = JSON.stringify({
+      dataset,
+      sourceClientId: getLiveClientId(),
+      forceDevotechReplace,
+    });
+    if (typeof CompressionStream !== 'undefined') {
+      const stream = new Blob([jsonText]).stream().pipeThrough(new CompressionStream('gzip'));
+      const gzBuffer = await new Response(stream).arrayBuffer();
+      const res = await fetch(resolveApiUrl('/api/erp/sync-gzip'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/gzip',
+        },
+        body: gzBuffer,
+      });
+      if (!res.ok) {
+        const msg = await res.text().catch(() => '');
+        return { ok: false, error: msg || `HTTP ${res.status}` };
+      }
+      return { ok: true };
+    }
+    const ok = await syncErpWorkspaceToServer(dataset);
+    return ok ? { ok: true } : { ok: false, error: 'Sync failed' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
 }
 
 export async function queueStaffServerMutation(input: {
@@ -923,6 +1026,17 @@ export async function sendAutoMailBatch(items: PreparedAutoMailPayload[]): Promi
   return apiFetch('/api/erp/automail/send', {
     method: 'POST',
     body: JSON.stringify({ items }),
+  });
+}
+
+export async function fetchRepoSyncStatus(): Promise<RepoSyncStatusPayload> {
+  return apiFetch<RepoSyncStatusPayload>('/api/erp/repo-sync/status');
+}
+
+export async function createRepoSyncPr(direction: RepoSyncDirection): Promise<RepoSyncPrResult> {
+  return apiFetch<RepoSyncPrResult>('/api/erp/repo-sync/create-pr', {
+    method: 'POST',
+    body: JSON.stringify({ direction }),
   });
 }
 

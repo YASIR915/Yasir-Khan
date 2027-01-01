@@ -66,6 +66,10 @@ import {
   updateCCVWarehouseStatus,
 } from '../../lib/ccvService';
 import {
+  isDevotechInvoiceId,
+  synthesizeInvoiceItemsFromDistributionSales,
+} from '../../lib/devotechPersistence';
+import {
   exportCcvReportExcel,
   exportCcvReportPdf,
 } from '../../lib/ccvExport';
@@ -168,14 +172,28 @@ export function CCVModuleView({
   const [loadingManualItems, setLoadingManualItems] = useState(false);
   useEffect(() => {
     if (role !== 'admin' || invoices.length === 0 || !onLoadedInvoiceItems) return;
-    const missingIds = invoices
-      .filter((inv) => inv.status !== 'void' && inv.status !== 'draft' && !invoiceItemsById[inv.id])
-      .map((inv) => inv.id);
-    if (missingIds.length === 0) return;
+    const missingInvoices = invoices.filter(
+      (inv) => inv.status !== 'void' && inv.status !== 'draft' && !invoiceItemsById[inv.id]
+    );
+    if (missingInvoices.length === 0) return;
+
+    const devoMap: Record<string, InvoiceItem[]> = {};
+    const fsMissingIds: string[] = [];
+    for (const inv of missingInvoices) {
+      if (isDevotechInvoiceId(inv.id)) {
+        devoMap[inv.id] = synthesizeInvoiceItemsFromDistributionSales(inv, distributionSales);
+      } else {
+        fsMissingIds.push(inv.id);
+      }
+    }
+    if (Object.keys(devoMap).length > 0) {
+      onLoadedInvoiceItems(devoMap);
+    }
+    if (fsMissingIds.length === 0) return;
 
     let active = true;
     setLoadingManualItems(true);
-    fetchInvoiceItemsMapForCCV(missingIds)
+    fetchInvoiceItemsMapForCCV(fsMissingIds)
       .then((map) => {
         if (active && Object.keys(map).length > 0) {
           onLoadedInvoiceItems(map);
@@ -188,7 +206,7 @@ export function CCVModuleView({
     return () => {
       active = false;
     };
-  }, [role, invoices, invoiceItemsById, onLoadedInvoiceItems]);
+  }, [role, invoices, distributionSales, invoiceItemsById, onLoadedInvoiceItems]);
 
   // Edit / New CCV State
   const [editingCcv, setEditingCcv] = useState<CCVDocument | null>(null);

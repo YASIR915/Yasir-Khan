@@ -27,6 +27,7 @@ import {
   normalizeExpiryMonth,
   round2,
 } from './salesOffersEngine';
+import { assertPortalWritable } from './devotechPortalMode';
 
 let offerSeq = 0;
 function makeOfferId(): string {
@@ -114,6 +115,7 @@ export async function createSalesOffer(
   actor: ActorContext,
   input: CreateSalesOfferInput
 ): Promise<SalesOffer> {
+  assertPortalWritable('Sales Offer Entry');
   const authUser = auth.currentUser;
   if (!authUser) throw new Error('You must be signed in to create a sales offer.');
   const authUid = authUser.uid;
@@ -768,6 +770,7 @@ export async function updateSalesOfferStatus(
   offer: SalesOffer,
   nextStatus: SalesOfferStatus
 ): Promise<void> {
+  assertPortalWritable('Sales Offer Update');
   const authUser = auth.currentUser;
   if (!authUser) throw new Error('You must be signed in to update offer status.');
   const path = `salesOffers/${offer.id}`;
@@ -806,6 +809,7 @@ export async function deleteSalesOffer(
   actor: ActorContext,
   offer: SalesOffer
 ): Promise<void> {
+  assertPortalWritable('Delete Sales Offer');
   const authUser = auth.currentUser;
   if (!authUser) throw new Error('You must be signed in to delete offers.');
   const path = `salesOffers/${offer.id}`;

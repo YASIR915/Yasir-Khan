@@ -1077,3 +1077,124 @@ export function buildAreaTotalStatementLines(input: {
 
   return finalizeStatementLines(filteredRaw, input.dateFrom, input.dateTo);
 }
+
+export type BookerMobileKpiPeriod = 'this_month' | 'all_time';
+
+export interface BookerMobileKpis {
+  period: BookerMobileKpiPeriod;
+  monthKey: string;
+  totalSales: number;
+  totalRecovery: number;
+  pendingRecovery: number;
+  marketDebit: number;
+  totalReturns: number;
+  netSales: number;
+  returnRatioPct: number;
+  recoveryRatioPct: number;
+  partyCount: number;
+  areaCount: number;
+}
+
+/**
+ * Computes mobile dashboard KPIs for a Booker / Salesman strictly scoped
+ * to their assigned areas: Total Sales, Total Recovery/Payment, Market Debit
+ * (outstanding receivable), Total Sales Returns, and Return Ratio % against Sales.
+ */
+export function computeBookerMobileKpis(input: {
+  snapshot: SalesmanAreaSnapshot;
+  distributionSales: DistributionSale[];
+  recoveryVouchers: RecoveryVoucher[];
+  pharmaReturns?: PharmaReturn[];
+  pendingFieldRecoveryAmount?: number;
+  period?: BookerMobileKpiPeriod;
+}): BookerMobileKpis {
+  const period: BookerMobileKpiPeriod = input.period || 'this_month';
+  const { snapshot } = input;
+  const areas = snapshot.assignedAreas || [];
+  const monthKey = snapshot.currentMonthKey;
+
+  const codeSet = new Set<string>();
+  const nameSet = new Set<string>();
+  for (const p of snapshot.partyBalances) {
+    const c = (p.custCode || '').trim().toUpperCase();
+    const n = (p.custName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    if (c) codeSet.add(c);
+    if (n) nameSet.add(n);
+  }
+
+  const isInAssignedArea = (loc: string, custCode?: string, custName?: string): boolean => {
+    const c = (custCode || '').trim().toUpperCase();
+    const n = (custName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    if (c && codeSet.has(c)) return true;
+    if (n && nameSet.has(n)) return true;
+    return matchesAssignedAreas(loc, areas);
+  };
+
+  let totalSales = 0;
+  let saleRowReturns = 0;
+  const seenReturnSignatures = new Set<string>();
+
+  for (const s of input.distributionSales || []) {
+    const loc = `${s.custAdd1 || ''} ${s.custAdd2 || ''}`;
+    if (!isInAssignedArea(loc, s.custCode, s.custName)) continue;
+    const mKey = (s.monthKey || isoMonthOf(s.isoDate || s.date)).slice(0, 7);
+    if (period === 'this_month' && mKey !== monthKey) continue;
+
+    const amt = Number(s.netValue) || 0;
+    const flag = String(s.flag || '').trim().toUpperCase();
+    if (flag === 'R' || amt < 0) {
+      saleRowReturns = round2(saleRowReturns + Math.abs(amt));
+      const d = (s.isoDate || s.date || '').slice(0, 10);
+      const pKey = normalizePartyMatchKey(s.custCode, s.custName);
+      const prod = String(s.prodCode || s.prodName || '').trim().toUpperCase();
+      seenReturnSignatures.add(`${d}|${pKey}|${prod}`);
+    } else if (amt > 0) {
+      totalSales = round2(totalSales + amt);
+    }
+  }
+
+  let hubReturns = 0;
+  for (const r of input.pharmaReturns || []) {
+    if (r.returnType !== 'sales_return' || r.status === 'rejected') continue;
+    const rDate = (r.returnDate || '').slice(0, 10);
+    if (period === 'this_month' && isoMonthOf(rDate) !== monthKey) continue;
+    if (!isInAssignedArea('', r.partyCode, r.partyName)) continue;
+
+    const pKey = normalizePartyMatchKey(r.partyCode, r.partyName);
+    const prod = String(r.prodCode || r.prodName || '').trim().toUpperCase();
+    if (seenReturnSignatures.has(`${rDate}|${pKey}|${prod}`)) continue;
+
+    hubReturns = round2(hubReturns + Math.max(0, Number(r.totalAmount) || 0));
+  }
+
+  const totalReturns = round2(saleRowReturns + hubReturns);
+
+  let totalRecovery = 0;
+  if (period === 'this_month') {
+    totalRecovery = round2(snapshot.summary.thisMonthRecovery || 0);
+  } else {
+    totalRecovery = round2(
+      snapshot.partyBalances.reduce((sum, p) => sum + (Number(p.totalRecovery) || 0), 0)
+    );
+  }
+
+  const marketDebit = round2(snapshot.summary.totalOutstandingBalance || 0);
+  const netSales = round2(totalSales - totalReturns);
+  const returnRatioPct = totalSales > 0 ? round2((totalReturns / totalSales) * 100) : 0;
+  const recoveryRatioPct = totalSales > 0 ? round2((totalRecovery / totalSales) * 100) : 0;
+
+  return {
+    period,
+    monthKey,
+    totalSales,
+    totalRecovery,
+    pendingRecovery: round2(Math.max(0, Number(input.pendingFieldRecoveryAmount) || 0)),
+    marketDebit,
+    totalReturns,
+    netSales,
+    returnRatioPct,
+    recoveryRatioPct,
+    partyCount: snapshot.summary.partyCount,
+    areaCount: snapshot.summary.areaCount,
+  };
+}

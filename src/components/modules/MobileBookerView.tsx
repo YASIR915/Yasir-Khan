@@ -127,6 +127,11 @@ import {
   BookerReturnsCreditNotesTab,
 } from './BookerReadOnlyViews';
 import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
+import { BookerMobileKpiStrip } from './BookerMobileKpiStrip';
+import {
+  computeSalesmanAreaSnapshot,
+  getMonthKeys,
+} from '../../lib/salesmanPortalEngine';
 
 interface MobileBookerViewProps {
   role: UserRole;
@@ -358,6 +363,19 @@ export function MobileBookerView({
     }
     return matchedOwnRep || salesReps[0] || null;
   }, [dashboardRepId, salesReps, matchedOwnRep]);
+
+  const areaBalanceSnapshot = useMemo(() => {
+    const { currentMonthKey, lastMonthKey } = getMonthKeys(`${selectedMonth}-01`);
+    return computeSalesmanAreaSnapshot({
+      assignedAreas: activeDashboardRep?.areas || [],
+      customers,
+      distributionSales,
+      recoveryVouchers,
+      partyLedgerNotes,
+      currentMonthKey,
+      lastMonthKey,
+    });
+  }, [activeDashboardRep, selectedMonth, customers, distributionSales, recoveryVouchers, partyLedgerNotes]);
 
   const reportGroupOptions = useMemo(() => {
     const repGroups = activeDashboardRep?.assignedGroups || [];
@@ -1973,6 +1991,21 @@ export function MobileBookerView({
       {/* TAB 1: MOBILE DASHBOARD (VALUE % & UNIT % + GRAPH + 9 AM REMINDER + TOUR SCHEDULE) */}
       {activeTab === 'dashboard' && (
         <div className="space-y-5">
+          {/* Mobile Booker KPI Summary (Total Sales, Recovery/Payment, Market Debit, Return Ratio %) */}
+          <BookerMobileKpiStrip
+            snapshot={areaBalanceSnapshot}
+            distributionSales={distributionSales}
+            recoveryVouchers={recoveryVouchers}
+            pharmaReturns={pharmaReturns}
+            currency={settings.currency}
+            title={
+              isTargetOnlyMode
+                ? 'My Area Dashboard (Sales, Recovery, Debit & Return %)'
+                : 'Booker Dashboard (Sales, Recovery, Debit & Return %)'
+            }
+            onTapRecovery={() => setActiveTab('receipts')}
+            onTapReturns={() => setActiveTab('returns')}
+          />
           {/* Urgent 9:00 AM Fingerprint Reminder Banner (when >= 9 AM and not marked today & not OFF) */}
           {isNineAmDue && (
             <section className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

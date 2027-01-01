@@ -11,6 +11,7 @@ import {
 import { ORG_ID } from '../types/erp';
 import type { InvestorLedgerEntry, InvestorProfile } from '../types/extensions';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { assertPortalWritable } from './devotechPortalMode';
 
 const PROFILES_COL = 'investorProfiles';
 const ENTRIES_COL = 'investorEntries';
@@ -42,6 +43,7 @@ export async function fetchInvestorDataFromCloud(): Promise<{
 }
 
 export async function saveInvestorProfileToCloud(profile: InvestorProfile): Promise<void> {
+  assertPortalWritable('Investor Profile');
   if (!auth.currentUser) return;
   const payload = stripUndefined({
     orgId: ORG_ID,
@@ -74,6 +76,7 @@ export async function saveInvestorProfileToCloud(profile: InvestorProfile): Prom
 }
 
 export async function deleteInvestorProfileFromCloud(investorId: string): Promise<void> {
+  assertPortalWritable('Delete Investor');
   if (!auth.currentUser) return;
   try {
     await deleteDoc(doc(db, PROFILES_COL, investorId));
@@ -83,6 +86,7 @@ export async function deleteInvestorProfileFromCloud(investorId: string): Promis
 }
 
 export async function saveInvestorEntryToCloud(entry: InvestorLedgerEntry): Promise<void> {
+  assertPortalWritable('Investor Ledger Entry');
   if (!auth.currentUser) return;
   const payload = stripUndefined({
     orgId: ORG_ID,
@@ -117,6 +121,7 @@ export async function saveInvestorEntryToCloud(entry: InvestorLedgerEntry): Prom
 }
 
 export async function deleteInvestorEntryFromCloud(entryId: string): Promise<void> {
+  assertPortalWritable('Delete Investor Entry');
   if (!auth.currentUser) return;
   try {
     await deleteDoc(doc(db, ENTRIES_COL, entryId));

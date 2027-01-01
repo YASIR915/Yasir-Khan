@@ -33,6 +33,7 @@ import {
 } from '../types/erp';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { ActorContext, createPartyLedgerNote, logAudit, shouldQueueOfflineLocally } from './erpService';
+import { assertPortalWritable } from './devotechPortalMode';
 
 function clamp(v: string | undefined, max: number): string {
   return (v ?? '').trim().slice(0, max);
@@ -84,6 +85,7 @@ export async function createPharmaReturn(
     exceptionReason?: string;
   }
 ): Promise<PharmaReturn> {
+  assertPortalWritable('Pharma Return Entry');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const qty = Math.max(0, Number(input.qty) || 0);
@@ -218,6 +220,7 @@ export async function approveAndAdjustPharmaReturn(
     stockBatches: StockBatch[];
   }
 ): Promise<{ stockBatchId?: string; ledgerNoteId?: string; adjustedQty: number }> {
+  assertPortalWritable('Approve Return');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   if (item.erpAdjusted) {
@@ -392,6 +395,7 @@ export async function rejectPharmaReturn(
   item: PharmaReturn,
   reason: string
 ): Promise<void> {
+  assertPortalWritable('Reject Return');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const approverName = clamp(actor.displayName || user.displayName || 'Warehouse', 100) || 'Warehouse';
@@ -422,6 +426,7 @@ export async function updatePharmaReturnStatus(
   status: PharmaReturnStatus,
   refNo?: string
 ): Promise<void> {
+  assertPortalWritable('Update Return');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const payload: Record<string, unknown> = { status, updatedAt: serverTimestamp() };
@@ -439,6 +444,7 @@ export async function updatePharmaReturnStatus(
 }
 
 export async function deletePharmaReturn(actor: ActorContext, item: PharmaReturn): Promise<void> {
+  assertPortalWritable('Delete Return');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   try {
@@ -484,6 +490,7 @@ export async function createPdcCheque(
     remarks?: string;
   }
 ): Promise<PdcCheque> {
+  assertPortalWritable('PDC Cheque Entry');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const chequeNo = clamp(input.chequeNo, 40);
@@ -552,6 +559,7 @@ export async function updatePdcChequeStatus(
   status: PdcStatus,
   clearingDate?: string
 ): Promise<void> {
+  assertPortalWritable('PDC Cheque Update');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const payload: Record<string, unknown> = {
@@ -572,6 +580,7 @@ export async function updatePdcChequeStatus(
 }
 
 export async function deletePdcCheque(actor: ActorContext, cheque: PdcCheque): Promise<void> {
+  assertPortalWritable('Delete PDC Cheque');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   try {
@@ -619,6 +628,7 @@ export async function createComplianceLog(
     remarks?: string;
   }
 ): Promise<ComplianceLog> {
+  assertPortalWritable('Compliance Log Entry');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const unitOrItem = clamp(input.unitOrItem, 140);
@@ -686,6 +696,7 @@ export async function createComplianceLog(
 }
 
 export async function deleteComplianceLog(actor: ActorContext, log: ComplianceLog): Promise<void> {
+  assertPortalWritable('Delete Compliance Log');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   try {
@@ -734,6 +745,7 @@ export async function createBatchRecall(
     reason: string;
   }
 ): Promise<BatchRecall> {
+  assertPortalWritable('Batch Recall Entry');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const prodCode = clamp(input.prodCode, 40);
@@ -803,6 +815,7 @@ export async function updateBatchRecallStatus(
   status: BatchRecallStatus,
   resolutionNote?: string
 ): Promise<void> {
+  assertPortalWritable('Batch Recall Update');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   const resolverName = clamp(actor.displayName || user.displayName || 'Manager', 100) || 'Manager';
@@ -832,6 +845,7 @@ export async function updateBatchRecallStatus(
 }
 
 export async function deleteBatchRecall(actor: ActorContext, recall: BatchRecall): Promise<void> {
+  assertPortalWritable('Delete Batch Recall');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   try {
@@ -1176,6 +1190,7 @@ export async function restoreDamagedStockToSaleable(
 }
 
 export async function deleteDamagedStock(actor: ActorContext, entry: DamagedStockEntry): Promise<void> {
+  assertPortalWritable('Delete Damaged Stock');
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in.');
   try {

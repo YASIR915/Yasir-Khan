@@ -141,6 +141,10 @@ import {
   saveCustomer,
   updateInvoiceStatus,
 } from '../../lib/erpService';
+import {
+  isDevotechInvoiceId,
+  synthesizeInvoiceItemsFromDistributionSales,
+} from '../../lib/devotechPersistence';
 import { buildDiscountPoolEntry } from '../../lib/discountPoolEngine';
 import {
   DEFAULT_CREDIT_POLICY,
@@ -902,6 +906,16 @@ export function SalesView({
     });
   };
 
+  const loadInvoiceItems = async (inv: Invoice): Promise<InvoiceItem[]> => {
+    if (isDevotechInvoiceId(inv.id)) {
+      return synthesizeInvoiceItemsFromDistributionSales(inv, distributionSales);
+    }
+    const rawItems = await fetchInvoiceItems(inv.id);
+    return rawItems.length > 0
+      ? rawItems
+      : synthesizeInvoiceItemsFromDistributionSales(inv, distributionSales);
+  };
+
   const handleRepeatInvoice = async (inv: Invoice) => {
     setErrorMsg(null);
     setStatusNotice(null);
@@ -909,7 +923,7 @@ export function SalesView({
     setHistoryScope('party');
     setBusy(true);
     try {
-      const sourceItems = await fetchInvoiceItems(inv.id);
+      const sourceItems = await loadInvoiceItems(inv);
       const matched = matchRepeatInvoiceItems(sourceItems, products);
       const todayIso = new Date().toISOString().slice(0, 10);
       const cust = customers.find((c) => c.id === inv.customerId);
@@ -1098,10 +1112,13 @@ export function SalesView({
     setErrorMsg(null);
     try {
       const bundles = await Promise.all(
-        chosen.map(async (inv) => ({
-          inv: buildInvoicePdfPayload(inv),
-          items: await fetchInvoiceItems(inv.id),
-        }))
+        chosen.map(async (inv) => {
+          const items = await loadInvoiceItems(inv);
+          return {
+            inv: buildInvoicePdfPayload(inv),
+            items,
+          };
+        })
       );
       exportBulkDistributionInvoicesPdf(bundles, format);
       setStatusNotice({
@@ -1122,10 +1139,13 @@ export function SalesView({
     setErrorMsg(null);
     try {
       const bundles = await Promise.all(
-        chosen.map(async (inv) => ({
-          invoice: inv,
-          items: await fetchInvoiceItems(inv.id),
-        }))
+        chosen.map(async (inv) => {
+          const items = await loadInvoiceItems(inv);
+          return {
+            invoice: inv,
+            items,
+          };
+        })
       );
       const sheet = buildCombinedPickingSheet(bundles);
       setPickingSheetModal(sheet);
@@ -1752,8 +1772,11 @@ export function SalesView({
     setInspectItems([]);
     setLoadingItems(true);
     try {
-      const items = await fetchInvoiceItems(inv.id);
+      const items = await loadInvoiceItems(inv);
       setInspectItems(items);
+    } catch (err) {
+      setInspectItems(synthesizeInvoiceItemsFromDistributionSales(inv, distributionSales));
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load invoice line items.');
     } finally {
       setLoadingItems(false);
     }

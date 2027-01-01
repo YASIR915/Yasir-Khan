@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildPartyStatementLines,
   canonicalSalesmanKey,
+  computeBookerMobileKpis,
   computeSalesmanAreaSnapshot,
   getMonthKeys,
   matchesAssignedAreas,
@@ -12,6 +13,7 @@ import type {
   Customer,
   DistributionSale,
   PartyLedgerNote,
+  PharmaReturn,
   RecoveryVoucher,
 } from '../types/erp.ts';
 
@@ -245,4 +247,97 @@ test('buildPartyStatementLines computes chronological running balance accurately
   assert.equal(lines[0].runningBalance, 15000);
   assert.equal(lines[1].runningBalance, 11000);
   assert.equal(lines[2].runningBalance, 9000);
+});
+
+test('computeBookerMobileKpis calculates sales, recovery, market debit, and return ratio % accurately', () => {
+  const customers: Customer[] = [
+    {
+      id: 'c1',
+      orgId: 'atlas-hq',
+      custCode: 'C001',
+      name: 'Al-Shifa Medical',
+      company: 'LISKO',
+      email: 'a@b.com',
+      address: 'THALL Bazar',
+      creditLimit: 0,
+      balance: 0,
+      status: 'active',
+      createdBy: 'u1',
+    },
+  ];
+  const sales: DistributionSale[] = [
+    makeSale({ id: 's1', custCode: 'C001', custAdd2: 'THALL', monthKey: '2026-12', isoDate: '2026-12-05', netValue: 20000 }),
+    makeSale({ id: 's2', custCode: 'C001', custAdd2: 'THALL', monthKey: '2026-12', isoDate: '2026-12-08', flag: 'R', netValue: -1000, prodCode: 'P001' }),
+    makeSale({ id: 's3', custCode: 'C999', custName: 'Outside Shop', custAdd2: 'GUMBAT', monthKey: '2026-12', isoDate: '2026-12-09', netValue: 90000 }),
+  ];
+  const recoveries: RecoveryVoucher[] = [
+    makeRecovery({ id: 'r1', voucherDate: '2026-12-12' }),
+  ];
+  const pharmaReturns: PharmaReturn[] = [
+    {
+      id: 'pr1',
+      orgId: 'atlas-hq',
+      returnNumber: 'SRN-10',
+      returnType: 'sales_return',
+      returnDate: '2026-12-15',
+      company: 'LISKO',
+      partyCode: 'C001',
+      partyName: 'Al-Shifa Medical',
+      prodCode: 'P002',
+      prodName: 'Drug B',
+      batchCode: 'B1',
+      qty: 5,
+      rate: 200,
+      totalAmount: 1000,
+      condition: 'resaleable',
+      status: 'approved',
+      createdBy: 'u1',
+      createdByName: 'Admin',
+    },
+    {
+      id: 'pr2',
+      orgId: 'atlas-hq',
+      returnNumber: 'TO-1',
+      returnType: 'company_return',
+      returnDate: '2026-12-16',
+      company: 'LISKO',
+      partyCode: 'C001',
+      partyName: 'Al-Shifa Medical',
+      prodCode: 'P003',
+      prodName: 'Drug C',
+      batchCode: 'B2',
+      qty: 10,
+      rate: 500,
+      totalAmount: 5000,
+      condition: 'expired',
+      status: 'approved',
+      createdBy: 'u1',
+      createdByName: 'Admin',
+    },
+  ];
+  const snapshot = computeSalesmanAreaSnapshot({
+    assignedAreas: ['THALL'],
+    customers,
+    distributionSales: sales,
+    recoveryVouchers: recoveries,
+    partyLedgerNotes: [],
+    currentMonthKey: '2026-12',
+    lastMonthKey: '2026-11',
+  });
+  const kpis = computeBookerMobileKpis({
+    snapshot,
+    distributionSales: sales,
+    recoveryVouchers: recoveries,
+    pharmaReturns,
+    pendingFieldRecoveryAmount: 500,
+    period: 'this_month',
+  });
+
+  assert.equal(kpis.totalSales, 20000);
+  assert.equal(kpis.totalRecovery, 4000);
+  assert.equal(kpis.pendingRecovery, 500);
+  assert.equal(kpis.totalReturns, 2000);
+  assert.equal(kpis.returnRatioPct, 10);
+  assert.equal(kpis.recoveryRatioPct, 20);
+  assert.equal(kpis.marketDebit, 15000);
 });

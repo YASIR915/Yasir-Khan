@@ -1,0 +1,96 @@
+name: Two-Way Sync with Paracha
+
+on:
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: 'Sync direction'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - pull_from_paracha
+          - push_pr_to_paracha
+  schedule:
+    # Check for new Paracha updates every 6 hours (safe PR-only mode)
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_OWNER: YASIR915
+      UPSTREAM_REPO: Yasir-Khan
+      LOCAL_OWNER: alharramenterprises-ai
+      LOCAL_REPO: Yasir-Khan
+      TARGET_BRANCH: main
+      SYNC_TOKEN: ${{ secrets.GITHUB_SYNC_TOKEN }}
+
+    steps:
+      - name: Checkout local repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_SYNC_TOKEN || github.token }}
+
+      - name: Configure git identity & upstream remote
+        run: |
+          git config user.name "alharram-sync-bot"
+          git config user.email "alharramenterprises@gmail.com"
+          git remote add paracha "https://github.com/${UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" || git remote set-url paracha "https://github.com/${UPSTREAM_OWNER}/${UPSTREAM_REPO}.git"
+          git fetch origin "${TARGET_BRANCH}"
+          git fetch paracha "${TARGET_BRANCH}"
+
+      - name: Check ahead / behind status
+        id: counts
+        run: |
+          COUNTS=$(git rev-list --left-right --count "origin/${TARGET_BRANCH}...paracha/${TARGET_BRANCH}")
+          AHEAD=$(echo "$COUNTS" | awk '{print $1}')
+          BEHIND=$(echo "$COUNTS" | awk '{print $2}')
+          echo "ahead=${AHEAD}" >> "$GITHUB_OUTPUT"
+          echo "behind=${BEHIND}" >> "$GITHUB_OUTPUT"
+          echo "Ahead (local -> Paracha): ${AHEAD} | Behind (Paracha -> local): ${BEHIND}"
+
+      - name: Pull new Paracha updates into safe branch & open PR
+        if: |
+          (github.event.inputs.direction == 'both' || github.event.inputs.direction == 'pull_from_paracha' || github.event_name == 'schedule') &&
+          steps.counts.outputs.behind != '0'
+        run: |
+          SYNC_BRANCH="sync/from-paracha"
+          git checkout -B "$SYNC_BRANCH" "origin/${TARGET_BRANCH}"
+          if git merge --no-edit "paracha/${TARGET_BRANCH}"; then
+            git push --force-with-lease origin "$SYNC_BRANCH"
+            GH_TOKEN="${SYNC_TOKEN:-${{ github.token }}}" gh pr create \
+              --repo "${LOCAL_OWNER}/${LOCAL_REPO}" \
+              --base "${TARGET_BRANCH}" \
+              --head "$SYNC_BRANCH" \
+              --title "Sync updates from Paracha (${UPSTREAM_OWNER}/${UPSTREAM_REPO})" \
+              --body "Automated safe sync bringing ${steps.counts.outputs.behind} new commit(s) from Paracha while keeping local features intact." \
+              || echo "PR may already exist for ${SYNC_BRANCH}."
+          else
+            git merge --abort || true
+            echo "::warning::Merge conflict detected when syncing from Paracha. Please resolve manually."
+          fi
+
+      - name: Open PR to Paracha (requires GITHUB_SYNC_TOKEN secret)
+        if: |
+          (github.event.inputs.direction == 'both' || github.event.inputs.direction == 'push_pr_to_paracha') &&
+          steps.counts.outputs.ahead != '0'
+        run: |
+          if [ -z "${SYNC_TOKEN}" ]; then
+            echo "::notice::Add repository secret GITHUB_SYNC_TOKEN to auto-create PRs on ${UPSTREAM_OWNER}/${UPSTREAM_REPO}."
+            echo "Manual 1-click PR link: https://github.com/${UPSTREAM_OWNER}/${UPSTREAM_REPO}/compare/${TARGET_BRANCH}...${LOCAL_OWNER}:${TARGET_BRANCH}?expand=1"
+            exit 0
+          fi
+          GH_TOKEN="${SYNC_TOKEN}" gh pr create \
+            --repo "${UPSTREAM_OWNER}/${UPSTREAM_REPO}" \
+            --base "${TARGET_BRANCH}" \
+            --head "${LOCAL_OWNER}:${TARGET_BRANCH}" \
+            --title "Sync updates from Al-Harram (${LOCAL_OWNER}/${LOCAL_REPO})" \
+            --body "Automated safe sync sending ${steps.counts.outputs.ahead} new commit(s) from Al-Harram ERP." \
+            || echo "PR may already exist on ${UPSTREAM_OWNER}/${UPSTREAM_REPO}."

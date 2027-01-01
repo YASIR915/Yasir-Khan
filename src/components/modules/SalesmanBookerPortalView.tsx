@@ -44,6 +44,7 @@ import {
 import { getActiveBearerToken, resolveApiUrl } from '../../lib/serverAuthClient';
 import { exportRowsToExcel, exportRowsToPdf } from '../../lib/erpExtensionsStore';
 import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
+import { BookerMobileKpiStrip } from './BookerMobileKpiStrip';
 import {
   buildFieldScopeKey,
   enqueueFieldOutbox,
@@ -1131,6 +1132,20 @@ export function SalesmanBookerPortalView({
       {/* TAB 1: OVERVIEW */}
       {tab === 'overview' && (
         <div className="space-y-4">
+          <BookerMobileKpiStrip
+            snapshot={snapshot}
+            distributionSales={data?.distributionSales || []}
+            recoveryVouchers={data?.recoveryVouchers || []}
+            pharmaReturns={data?.pharmaReturns || []}
+            pendingFieldRecoveryAmount={(data?.fieldRecoveries || [])
+              .filter((r) => r.status === 'pending')
+              .reduce((sum, r) => sum + (Number(r.amount) || 0), 0)}
+            currency={currency}
+            title="Booker Dashboard (Sales, Recovery, Debit & Return %)"
+            onTapRecovery={() => setTab('recovery')}
+            onTapMarketDebit={() => setTab('balances')}
+            onTapReturns={() => setTab('return')}
+          />
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">

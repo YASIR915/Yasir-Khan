@@ -962,6 +962,32 @@ export async function loadOfflineDatasetCache(
   });
 }
 
+const DEVOTECH_SNAPSHOT_KEY = '__devotech_active_snapshot__';
+
+export async function saveDevotechSnapshot(dataset: ErpBackupDataset): Promise<boolean> {
+  const idb = await openOfflineDb();
+  if (!idb) return false;
+  const clean = stripFirestoreTimestamps(dataset) as ErpBackupDataset;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = idb.transaction(STORE_DATASET, 'readwrite');
+      tx.objectStore(STORE_DATASET).put({
+        uid: DEVOTECH_SNAPSHOT_KEY,
+        cachedAt: new Date().toISOString(),
+        dataset: clean,
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function loadDevotechSnapshot(): Promise<{ cachedAt: string; dataset: ErpBackupDataset } | null> {
+  return loadOfflineDatasetCache(DEVOTECH_SNAPSHOT_KEY);
+}
+
 export async function getOfflineQueue(): Promise<OfflineOutboxAction[]> {
   const idb = await openOfflineDb();
   if (!idb) return [];

@@ -29,6 +29,7 @@ import {
 } from './availabilityEngine';
 import { makeCcvLockDocId } from './ccvEngine';
 import { assertValidBatchExpiryLines } from './batchExpiryGuard';
+import { assertPortalWritable } from './devotechPortalMode';
 
 function clampStr(val: string | undefined, maxLen: number): string {
   return (val ?? '').trim().slice(0, maxLen);
@@ -106,6 +107,7 @@ export async function createAvailabilityDoc(
   actor: ActorContext,
   input: CreateAvailabilityInput
 ): Promise<AvailabilityDocument> {
+  assertPortalWritable('Availability Entry');
   if (!input.salesmanName.trim()) {
     throw new Error('Please select a Salesman before saving Availability.');
   }
@@ -254,6 +256,7 @@ export async function updateAvailabilityCcvRef(
   availId: string,
   ccvNumber: string
 ): Promise<void> {
+  assertPortalWritable('Availability Update');
   try {
     await updateDoc(doc(db, 'availabilities', availId), {
       ccv: clampStr(ccvNumber, 40),
@@ -287,6 +290,7 @@ export async function recordAvailabilityConversion(
 }
 
 export async function cancelAvailabilityDoc(availId: string): Promise<void> {
+  assertPortalWritable('Cancel Availability');
   try {
     const lockSnap = await getDoc(doc(db, 'ccvInvoiceLocks', makeCcvLockDocId(`avail:${availId}`)));
     if (lockSnap.exists()) {

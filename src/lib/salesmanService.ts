@@ -23,6 +23,7 @@ import {
   SALESMAN_CODE_PREFIX,
   SALESMAN_COUNTER_DOC_ID,
 } from './salesmanEngine';
+import { assertPortalWritable } from './devotechPortalMode';
 
 let smSeq = 0;
 function makeSalesmanId(): string {
@@ -67,6 +68,7 @@ export async function createSalesman(
   input: CreateSalesmanInput,
   actor: ActorContext
 ): Promise<SalesmanDocument> {
+  assertPortalWritable('New Salesman');
   assertAutoCodeNotProvidedOnCreate(input.salesmanCode);
 
   const name = clamp(input.name, 100);
@@ -233,6 +235,7 @@ export async function updateSalesman(
   input: UpdateSalesmanInput,
   actor: ActorContext
 ): Promise<void> {
+  assertPortalWritable('Update Salesman');
   assertSalesmanCodeImmutable(existing.salesmanCode, input.salesmanCode);
 
   const name = clamp(input.name, 100);

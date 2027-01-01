@@ -186,10 +186,13 @@ export function canAccessModule(
     case 'loss_prevention_hub':
     case 'discount_claim_report':
     case 'sas_export':
+    case 'devotech_reports':
     case 'audit':
     case 'backup':
       return role === 'admin' || role === 'manager';
     case 'team':
+    case 'repo_sync':
+    case 'devotech_import':
     case 'settings':
       return role === 'admin';
     default:

@@ -76,6 +76,9 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   team: 'U1',
   audit: 'U2',
   backup: 'B1',
+  repo_sync: 'Y1',
+  devotech_import: 'D3',
+  devotech_reports: 'D4',
   settings: 'S1',
 };
 

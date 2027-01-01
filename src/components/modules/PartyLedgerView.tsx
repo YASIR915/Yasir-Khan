@@ -31,6 +31,10 @@ import {
   createPartyLedgerNote,
   fetchInvoiceItems,
 } from '../../lib/erpService';
+import {
+  isDevotechInvoiceId,
+  synthesizeInvoiceItemsFromDistributionSales,
+} from '../../lib/devotechPersistence';
 import { buildUnifiedPartyList } from '../../lib/dualAccount';
 import {
   appendSettlementPartiesFromInvoices,
@@ -283,8 +287,17 @@ export function PartyLedgerView({
       if (!inv) return;
       setLoadingPreview(true);
       try {
-        const items = await fetchInvoiceItems(inv.id);
-        setVoucherPreview({ kind: 'manual_invoice', invoice: inv, items });
+        const items = isDevotechInvoiceId(inv.id)
+          ? synthesizeInvoiceItemsFromDistributionSales(inv, distributionSales)
+          : await fetchInvoiceItems(inv.id);
+        setVoucherPreview({
+          kind: 'manual_invoice',
+          invoice: inv,
+          items:
+            items.length > 0
+              ? items
+              : synthesizeInvoiceItemsFromDistributionSales(inv, distributionSales),
+        });
       } finally {
         setLoadingPreview(false);
       }

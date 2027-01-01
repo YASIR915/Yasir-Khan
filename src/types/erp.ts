@@ -74,7 +74,10 @@ export type ModuleId =
   | 'loss_prevention_hub'
   | 'item_ledger'
   | 'discount_claim_report'
-  | 'sas_export';
+  | 'sas_export'
+  | 'repo_sync'
+  | 'devotech_import'
+  | 'devotech_reports';
 
 export type SalesmanType = 'Salesman' | 'Booker' | 'Both';
 export type SalesmanStatus = 'active' | 'inactive';
@@ -185,6 +188,9 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'team', label: 'Team & Access Control', category: 'Governance' },
   { id: 'audit', label: 'Security Audit Trail', category: 'Governance' },
   { id: 'backup', label: 'Auto-Backup (30m) & Server Save', category: 'Governance' },
+  { id: 'repo_sync', label: 'Two-Way GitHub Sync (Paracha)', category: 'Governance' },
+  { id: 'devotech_reports', label: 'Devotech Reports Portal', category: 'Reports' },
+  { id: 'devotech_import', label: 'Devotech SQL Importer', category: 'Governance' },
   { id: 'settings', label: 'Organization Settings', category: 'Governance' },
 ];
 

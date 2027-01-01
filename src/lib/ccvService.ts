@@ -43,6 +43,7 @@ import {
   MAX_SIGNATURE_DATA_URL_LEN,
 } from './imageProof';
 import { getActiveBearerToken, resolveApiUrl } from './serverAuthClient';
+import { assertPortalWritable } from './devotechPortalMode';
 
 function clampText(value: string | undefined, maxLen: number): string {
   return (value ?? '').trim().slice(0, maxLen);
@@ -736,7 +737,10 @@ export async function fetchInvoiceItemsMapForCCV(
 ): Promise<Record<string, InvoiceItem[]>> {
   if (!auth.currentUser || shouldQueueOfflineLocally() || invoiceIds.length === 0) return {};
   const result: Record<string, InvoiceItem[]> = {};
-  const uniqueIds = Array.from(new Set(invoiceIds.filter(Boolean))).slice(0, 120);
+  const uniqueIds = Array.from(
+    new Set(invoiceIds.filter((id) => Boolean(id) && !id.startsWith('devo_inv_')))
+  ).slice(0, 120);
+  if (uniqueIds.length === 0) return result;
   const chunkSize = 15;
   for (let i = 0; i < uniqueIds.length; i += chunkSize) {
     const chunk = uniqueIds.slice(i, i + chunkSize);
@@ -778,6 +782,7 @@ export interface CCVMutationResult {
 }
 
 export async function createCCV(actor: ActorContext, input: CreateCCVInput): Promise<CCVMutationResult> {
+  assertPortalWritable('Create CCV');
   if (!input.invoices || input.invoices.length === 0) {
     throw new Error('Select at least one unassigned invoice to create a CCV.');
   }
@@ -1041,6 +1046,7 @@ export async function updateCCVDetails(
     ccvPermissions?: CCVPermissionKey[];
   }
 ): Promise<CCVMutationResult> {
+  assertPortalWritable('Update CCV');
   validateCcvTransition({
     ccv: existingCcv,
     operation: updates.status === 'Sent to Warehouse' ? 'send_warehouse' : 'edit',
@@ -1322,6 +1328,7 @@ export async function updateCCVWarehouseStatus(
   notification?: CCVNotification,
   ccvPermissions?: CCVPermissionKey[]
 ): Promise<CCVDocument> {
+  assertPortalWritable('CCV Status Update');
   const opMap: Record<'Sent to Warehouse' | 'Received' | 'Picking' | 'Ready', 'send_warehouse' | 'warehouse_received' | 'warehouse_picking' | 'warehouse_ready'> = {
     'Sent to Warehouse': 'send_warehouse',
     Received: 'warehouse_received',
@@ -1710,6 +1717,7 @@ export async function cancelCCV(
   reason: string,
   ccvPermissions?: CCVPermissionKey[]
 ): Promise<CCVDocument> {
+  assertPortalWritable('Cancel CCV');
   validateCcvTransition({
     ccv,
     operation: 'cancel',
@@ -1855,6 +1863,7 @@ export async function reopenCCV(
   reason: string,
   ccvPermissions?: CCVPermissionKey[]
 ): Promise<CCVDocument> {
+  assertPortalWritable('Reopen CCV');
   validateCcvTransition({
     ccv,
     operation: 'reopen',

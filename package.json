@@ -9,7 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "sync:paracha": "node scripts/sync-paracha.mjs both",
+    "sync:paracha:status": "node scripts/sync-paracha.mjs status",
+    "sync:paracha:pull": "node scripts/sync-paracha.mjs pull",
+    "sync:paracha:push": "node scripts/sync-paracha.mjs push"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

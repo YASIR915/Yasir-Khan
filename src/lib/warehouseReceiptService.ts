@@ -15,6 +15,7 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { emitLiveSyncEvent } from './liveSyncClient';
 import { getActiveBearerToken, resolveApiUrl } from './serverAuthClient';
 import type { ActorContext } from './erpService';
+import { assertPortalWritable } from './devotechPortalMode';
 
 const COLLECTION = 'warehouseReceipts';
 
@@ -81,6 +82,7 @@ export async function saveWarehouseReceipt(
     status: WarehouseReceiptStatus;
   }
 ): Promise<WarehouseStockReceipt> {
+  assertPortalWritable('Warehouse Receipt');
   const id = input.id || `wr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const nowIso = new Date().toISOString();
   const payload: WarehouseStockReceipt = {
@@ -181,6 +183,7 @@ export async function markWarehouseReceiptGrnCompleted(
 }
 
 export async function deleteWarehouseReceipt(receiptId: string): Promise<void> {
+  assertPortalWritable('Delete Warehouse Receipt');
   if (!auth.currentUser) {
     throw new Error('Only Administrators can delete warehouse stock receipts.');
   }

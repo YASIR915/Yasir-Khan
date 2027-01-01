@@ -26,6 +26,7 @@ import {
   applySettlementToClaim,
   formatAnnualClaimNumber,
 } from './claimsEngine';
+import { assertPortalWritable } from './devotechPortalMode';
 
 let claimSeq = 0;
 function makeId(prefix: string): string {
@@ -109,6 +110,7 @@ export async function createCustomerClaim(
   actor: ActorContext,
   input: CreateClaimInput
 ): Promise<{ id: string; claimNumber: string }> {
+  assertPortalWritable('New Claim');
   const claimDate = clamp(input.claimDate, 20) || new Date().toISOString().slice(0, 10);
   const waitingDays = Math.max(0, Math.min(365, Math.round(Number(input.waitingDays) || 25)));
   const expectedSettleDate =
@@ -219,6 +221,7 @@ export async function updateClaimTracking(
     remarks?: string;
   }
 ): Promise<void> {
+  assertPortalWritable('Claim Update');
   const path = `claims/${claim.id}`;
   const payload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
@@ -249,6 +252,7 @@ export async function updateClaimTracking(
 }
 
 export async function deleteCustomerClaim(actor: ActorContext, claim: CustomerClaim): Promise<void> {
+  assertPortalWritable('Delete Claim');
   if (claim.settledAmount > 0) {
     throw new Error('Cannot delete a claim that already has settled payments/stock.');
   }

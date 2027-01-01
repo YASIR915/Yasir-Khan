@@ -134,6 +134,7 @@ import {
   getMemoryStaffToken,
   queueStaffServerMutation,
 } from './serverAuthClient';
+import { assertPortalWritable } from './devotechPortalMode';
 
 export function isStaffServerSession(): boolean {
   return !auth.currentUser && Boolean(getMemoryStaffToken());
@@ -648,6 +649,7 @@ export async function saveCustomer(
     cashOnlyReason?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Save Customer');
   const id = input.id || (input.presetId ? safeDocKey(input.presetId) : makeDocId('cust'));
   const path = `customers/${id}`;
   let isUpdate = Boolean(input.id);
@@ -794,6 +796,7 @@ export async function saveCustomer(
 }
 
 export async function deleteCustomer(actor: ActorContext, id: string, company: string): Promise<void> {
+  assertPortalWritable('Delete Customer');
   const path = `customers/${id}`;
   try {
     await deleteDoc(doc(db, 'customers', id));
@@ -833,6 +836,7 @@ export async function saveVendor(
     settlementPartyName?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Save Vendor');
   const id = input.id ? safeDocKey(input.id) : input.presetId ? safeDocKey(input.presetId) : makeDocId('vend');
   let isUpdate = Boolean(input.id);
   const path = `vendors/${id}`;
@@ -936,6 +940,7 @@ export async function saveVendor(
 }
 
 export async function deleteVendor(actor: ActorContext, id: string, company: string): Promise<void> {
+  assertPortalWritable('Delete Vendor');
   const path = `vendors/${id}`;
   try {
     await deleteDoc(doc(db, 'vendors', id));
@@ -981,6 +986,7 @@ export async function saveProduct(
     status: 'active' | 'discontinued';
   }
 ): Promise<string> {
+  assertPortalWritable('Save Product');
   const id = input.id ? safeDocKey(input.id) : input.presetId ? safeDocKey(input.presetId) : makeDocId('prod');
   let isUpdate = Boolean(input.id);
   const path = `products/${id}`;
@@ -1104,6 +1110,7 @@ export async function adjustProductStock(
   newQty: number,
   options?: { deltaQty?: number; isOfflineReplay?: boolean }
 ): Promise<void> {
+  assertPortalWritable('Stock Adjustment');
   const path = `products/${product.id}`;
   const clamped = Math.max(0, Math.round(Number(newQty) || 0));
   const prevBase = Math.max(0, Math.round(Number(product.stockQty) || 0));
@@ -1194,6 +1201,7 @@ export async function adjustProductStock(
 }
 
 export async function deleteProduct(actor: ActorContext, id: string, sku: string): Promise<void> {
+  assertPortalWritable('Delete Product');
   const path = `products/${id}`;
   try {
     await deleteDoc(doc(db, 'products', id));
@@ -1219,6 +1227,9 @@ export async function fetchInvoices(): Promise<Invoice[]> {
 
 export async function fetchInvoiceItems(invoiceId: string): Promise<InvoiceItem[]> {
   const path = `invoices/${invoiceId}/items`;
+  if (typeof invoiceId === 'string' && invoiceId.startsWith('devo_inv_')) {
+    return getOfflineInvoiceItems(invoiceId);
+  }
   if (shouldQueueOfflineLocally()) {
     return getOfflineInvoiceItems(invoiceId);
   }
@@ -1332,6 +1343,7 @@ export async function createInvoiceWithItems(
     }>;
   }
 ): Promise<string> {
+  assertPortalWritable('New Invoice');
   if (!input.salesmanName || !input.salesmanName.trim()) {
     throw new Error('Salesman selection is required. An invoice cannot proceed without a selected Salesman.');
   }
@@ -2032,6 +2044,7 @@ export async function updateInvoiceStatus(
   invoice: Invoice,
   newStatus: InvoiceStatus
 ): Promise<void> {
+  assertPortalWritable('Invoice Update');
   if (newStatus !== 'void' && !invoice.salesmanName?.trim()) {
     throw new Error('Salesman must be selected on this invoice before issuing or marking paid.');
   }
@@ -2104,6 +2117,7 @@ export async function assignInvoiceSalesman(
   salesmanName: string,
   meta?: { salesmanId?: string; salesmanCode?: string }
 ): Promise<void> {
+  assertPortalWritable('Assign Salesman');
   const cleanSalesman = clampText(salesmanName, 100);
   if (!cleanSalesman) {
     throw new Error('Select a valid Salesman before saving.');
@@ -2149,6 +2163,7 @@ export async function assignInvoiceSalesman(
 }
 
 export async function deleteInvoice(actor: ActorContext, invoice: Invoice): Promise<void> {
+  assertPortalWritable('Delete Invoice');
   const path = `invoices/${invoice.id}`;
   try {
     if (auth.currentUser && !shouldQueueOfflineLocally()) {
@@ -2264,6 +2279,7 @@ export async function createPurchaseOrderWithItems(
     }>;
   }
 ): Promise<string> {
+  assertPortalWritable('New Purchase / GRN');
   const poId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('po');
   const path = `purchaseOrders/${poId}`;
   // Mandatory Batch & Expiry check on every Purchase / GRN line (blocks blank, NIL, N/A, 0, DEFAULT)
@@ -2709,6 +2725,7 @@ export async function updatePurchaseOrderMeta(
     cartonAdjustmentReason?: string;
   }
 ): Promise<void> {
+  assertPortalWritable('updatePurchaseOrderMeta');
   const path = `purchaseOrders/${po.id}`;
   try {
     const upd: Record<string, unknown> = {
@@ -2746,6 +2763,7 @@ export async function updatePurchaseOrderItemBatches(
   po: PurchaseOrder,
   updates: Array<{ itemId: string; batchNo?: string; expiryDate?: string; mrp?: number; tp?: number }>
 ): Promise<void> {
+  assertPortalWritable('updatePurchaseOrderItemBatches');
   const path = `purchaseOrders/${po.id}/items`;
   try {
     const batch = writeBatch(db);
@@ -2806,6 +2824,7 @@ export async function updatePurchaseOrderStatus(
     quantity: number;
   }>
 ): Promise<void> {
+  assertPortalWritable('Purchase Status Update');
   const path = `purchaseOrders/${po.id}`;
 
   const enqueuePoStatusOffline = async () => {
@@ -2907,6 +2926,7 @@ export async function updatePurchaseOrderStatus(
 }
 
 export async function deletePurchaseOrder(actor: ActorContext, po: PurchaseOrder): Promise<void> {
+  assertPortalWritable('Delete Purchase');
   const path = `purchaseOrders/${po.id}`;
   try {
     await deleteDoc(doc(db, 'purchaseOrders', po.id));
@@ -2950,6 +2970,7 @@ export async function createExpense(
     notes?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('New Expense');
   const id = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('exp');
   const path = `expenses/${id}`;
   const amount = Math.max(0.01, Number(input.amount) || 0.01);
@@ -3025,6 +3046,7 @@ export async function updateExpenseStatus(
   expense: Expense,
   newStatus: ExpenseStatus
 ): Promise<void> {
+  assertPortalWritable('Expense Update');
   const path = `expenses/${expense.id}`;
   const enqueueExpenseStatusOffline = async () => {
     await enqueueOfflineAction({
@@ -3066,6 +3088,7 @@ export async function updateExpenseStatus(
 }
 
 export async function deleteExpense(actor: ActorContext, expense: Expense): Promise<void> {
+  assertPortalWritable('Delete Expense');
   const path = `expenses/${expense.id}`;
   try {
     await deleteDoc(doc(db, 'expenses', expense.id));
@@ -3612,6 +3635,7 @@ export async function saveItemNetRate(
     baseUpdatedAt?: string;
   }
 ): Promise<void> {
+  assertPortalWritable('saveItemNetRate');
   const docId = safeDocKey(`rate_${input.prodCode}`);
   const path = `itemRates/${docId}`;
   const rawMrp = Math.max(0, Number(input.mrp) || 0);
@@ -3764,6 +3788,7 @@ export async function saveCustomerTarget(
     baseUpdatedAt?: string;
   }
 ): Promise<void> {
+  assertPortalWritable('saveCustomerTarget');
   const cleanCompanies = Array.from(new Set(input.companies.map((c) => clampText(c.toUpperCase(), 60)).filter(Boolean))).slice(0, 20);
   const docId = input.id
     ? safeDocKey(input.id)
@@ -3867,6 +3892,7 @@ export async function saveCustomerTarget(
 }
 
 export async function deleteCustomerTarget(actor: ActorContext, id: string, custName: string): Promise<void> {
+  assertPortalWritable('deleteCustomerTarget');
   const path = `customerTargets/${id}`;
   try {
     await deleteDoc(doc(db, 'customerTargets', id));
@@ -3926,6 +3952,7 @@ export async function importDistributionSales(
   skippedDuplicates: number;
   clearedSelectedCompany: boolean;
 }> {
+  assertPortalWritable('CSV Sales Import');
   const importBatchId = makeDocId('imp');
   const defaultCompany = clampText(options.company.toUpperCase(), 40) || 'LISKO';
   let stepPath = 'distributionSales';
@@ -4194,6 +4221,7 @@ export async function importStockBatches(
   autoRoutedCount: number;
   clearedSelectedCompany: boolean;
 }> {
+  assertPortalWritable('CSV Stock Import');
   const stepPath = 'stockBatches';
   const defaultCompany = clampText(options.company.toUpperCase(), 40) || 'LISKO';
   const nameByCode = new Map<string, string>();
@@ -4445,6 +4473,7 @@ export async function createInvestment(
     notes?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('New Investment');
   const invId = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('invst');
   const cbId = `cb_${invId}`;
   const path = `investments/${invId}`;
@@ -4619,6 +4648,7 @@ export async function updateInvestment(
     notes?: string;
   }
 ): Promise<void> {
+  assertPortalWritable('Update Investment');
   const path = `investments/${id}`;
   const cleanCompanies = Array.from(new Set(updates.companies.map((c) => clampText(c.toUpperCase(), 60)).filter(Boolean))).slice(0, 20);
   const cleanCusts = Array.from(new Set(updates.selectedCustCodes.map((c) => clampText(c, 40)).filter(Boolean))).slice(0, 100);
@@ -4721,6 +4751,7 @@ export async function updateInvestment(
 }
 
 export async function deleteInvestment(actor: ActorContext, inv: Investment): Promise<void> {
+  assertPortalWritable('Delete Investment');
   const path = `investments/${inv.id}`;
   try {
     const batch = writeBatch(db);
@@ -4766,6 +4797,7 @@ export async function createCashBookEntry(
     notes?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Cash Book Entry');
   const id = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('cb');
   const path = `cashBook/${id}`;
   const amount = Math.max(0.01, Number(input.amount) || 0);
@@ -4875,6 +4907,7 @@ export async function createCashBookEntry(
 }
 
 export async function deleteCashBookEntry(actor: ActorContext, entry: CashBookEntry): Promise<void> {
+  assertPortalWritable('Delete Cash Entry');
   const path = `cashBook/${entry.id}`;
   try {
     await deleteDoc(doc(db, 'cashBook', entry.id));
@@ -4911,6 +4944,7 @@ export async function saveDailyCashClosing(
     notes?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Daily Cash Closing');
   const closingDate = clampText(input.closingDate, 10);
   const id = `close_${closingDate.replace(/[^0-9]/g, '_')}`;
   const path = `dailyCashClosings/${id}`;
@@ -4959,6 +4993,7 @@ export async function reopenDailyCashClosing(
   closing: DailyCashClosing,
   reason?: string
 ): Promise<void> {
+  assertPortalWritable('Reopen Cash Closing');
   const path = `dailyCashClosings/${closing.id}`;
   try {
     const ref = doc(db, 'dailyCashClosings', closing.id);
@@ -5015,6 +5050,7 @@ export async function saveBank(
     notes?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Save Bank');
   const id = input.id ? safeDocKey(input.id) : makeDocId('bank');
   const isUpdate = Boolean(input.id);
   const path = `banks/${id}`;
@@ -5075,6 +5111,7 @@ export async function saveBank(
 }
 
 export async function deleteBank(actor: ActorContext, bank: BankAccount): Promise<void> {
+  assertPortalWritable('Delete Bank');
   const path = `banks/${bank.id}`;
   try {
     await deleteDoc(doc(db, 'banks', bank.id));
@@ -5125,6 +5162,7 @@ export async function saveSalesRep(
     status: 'active' | 'inactive';
   }
 ): Promise<string> {
+  assertPortalWritable('saveSalesRep');
   const id = input.id ? safeDocKey(input.id) : input.presetId ? safeDocKey(input.presetId) : makeDocId('mr');
   let isUpdate = Boolean(input.id);
   const path = `salesReps/${id}`;
@@ -5305,6 +5343,7 @@ export async function updateSalesRepWeeklySchedule(
   rep: SalesRep,
   weeklySchedule: WeeklySchedule
 ): Promise<void> {
+  assertPortalWritable('updateSalesRepWeeklySchedule');
   const path = `salesReps/${rep.id}`;
   const cleanSchedule = sanitizeWeeklySchedule(weeklySchedule);
   if (isStaffServerSession()) {
@@ -5341,6 +5380,7 @@ export async function updateSalesRepHomeFence(
   rep: SalesRep,
   fence: { homeLat: number; homeLng: number; homeRadiusMeters: number; homeLabel?: string }
 ): Promise<void> {
+  assertPortalWritable('updateSalesRepHomeFence');
   const path = `salesReps/${rep.id}`;
   const lat = Math.max(-90, Math.min(90, Number(fence.homeLat.toFixed(6))));
   const lng = Math.max(-180, Math.min(180, Number(fence.homeLng.toFixed(6))));
@@ -5406,6 +5446,7 @@ export async function markRepEmailDispatched(
 }
 
 export async function deleteSalesRep(actor: ActorContext, id: string, repName: string): Promise<void> {
+  assertPortalWritable('deleteSalesRep');
   const path = `salesReps/${id}`;
   try {
     await deleteDoc(doc(db, 'salesReps', id));
@@ -5442,6 +5483,7 @@ export async function saveSalesRepTarget(
     baseUpdatedAt?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('saveSalesRepTarget');
   const cleanCompanies = Array.from(new Set(input.companies.map((c) => clampText(c.toUpperCase(), 60)).filter(Boolean))).slice(0, 20);
   const cleanAreas = Array.from(new Set(input.areas.map((a) => clampText(a, 80)).filter(Boolean))).slice(0, 50);
   const id = input.id
@@ -5564,6 +5606,7 @@ export async function saveSalesRepTarget(
 }
 
 export async function deleteSalesRepTarget(actor: ActorContext, id: string, repName: string): Promise<void> {
+  assertPortalWritable('deleteSalesRepTarget');
   const path = `salesRepTargets/${id}`;
   try {
     await deleteDoc(doc(db, 'salesRepTargets', id));
@@ -5607,6 +5650,7 @@ export async function createBookerOrder(
     settlementPartyName?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Booker Order');
   const id = input.clientDocId ? safeDocKey(input.clientDocId) : makeDocId('bk');
   const orderNumber = `BK-${Date.now().toString().slice(-6)}`;
   const path = `bookerOrders/${id}`;
@@ -5772,6 +5816,7 @@ export async function updateBookerOrderStatus(
   status: BookerOrderStatus,
   convertedInvoiceId?: string
 ): Promise<void> {
+  assertPortalWritable('Booker Order Update');
   const path = `bookerOrders/${order.id}`;
   const enqueueOrderStatusOffline = async () => {
     await enqueueOfflineAction({
@@ -5983,6 +6028,7 @@ export async function convertBookerOrderToInvoice(
 }
 
 export async function deleteBookerOrder(actor: ActorContext, order: BookerOrder): Promise<void> {
+  assertPortalWritable('Delete Booker Order');
   const path = `bookerOrders/${order.id}`;
   try {
     await deleteDoc(doc(db, 'bookerOrders', order.id));
@@ -6444,6 +6490,7 @@ export async function recordFingerprintAttendance(
     isOnline?: boolean;
   }
 ): Promise<AttendanceLog> {
+  assertPortalWritable('recordFingerprintAttendance');
   const now = new Date();
   const dateKey = clampText(input.dateKey, 20) || getLocalDateKey(now);
   const hh = String(now.getHours()).padStart(2, '0');
@@ -6640,6 +6687,7 @@ export async function recordEveningCpAttendance(
     isOnline?: boolean;
   }
 ): Promise<AttendanceLog> {
+  assertPortalWritable('recordEveningCpAttendance');
   const now = new Date();
   const dateKey = clampText(input.dateKey, 20) || getLocalDateKey(now);
   const hh = String(now.getHours()).padStart(2, '0');
@@ -6881,6 +6929,7 @@ export async function markDailyWorkOrOff(
     networkType?: string;
   }
 ): Promise<AttendanceLog> {
+  assertPortalWritable('markDailyWorkOrOff');
   const now = new Date();
   const dateKey = clampText(input.dateKey, 20) || getLocalDateKey(now);
   const hh = String(now.getHours()).padStart(2, '0');
@@ -7316,6 +7365,7 @@ export async function updateAttendanceHazriOverride(
   hazriStatus: 'hazir' | 'ghair_hazir' | 'off',
   notes?: string
 ): Promise<void> {
+  assertPortalWritable('updateAttendanceHazriOverride');
   const path = `attendanceLogs/${log.id}`;
   const upd: Record<string, unknown> = { hazriStatus };
   if (hazriStatus === 'off') {
@@ -8278,6 +8328,7 @@ export async function postRecoveryVoucher(
     idempotencyKey?: string;
   }
 ): Promise<RecoveryVoucher> {
+  assertPortalWritable('Recovery Voucher');
   if (!input.allocations || input.allocations.length === 0) {
     throw new Error('Select at least one invoice with a collection amount greater than zero.');
   }
@@ -8696,6 +8747,7 @@ export async function cancelRecoveryVoucher(
   voucher: RecoveryVoucher,
   reason: string
 ): Promise<void> {
+  assertPortalWritable('Cancel Recovery');
   if (actor.role !== 'admin') {
     throw new Error('Only Administrators are authorized to cancel posted recovery vouchers.');
   }
@@ -8828,6 +8880,7 @@ export async function createPartyLedgerNote(
     remarks?: string;
   }
 ): Promise<PartyLedgerNote> {
+  assertPortalWritable('Party Ledger Note');
   const noteId = input.clientDocId ? safeDocKey(input.clientDocId) : safeDocKey(makeDocId('pln'));
   const path = `partyLedgerNotes/${noteId}`;
   const amount = Math.round((Number(input.amount) || 0) * 100) / 100;
@@ -8952,6 +9005,7 @@ export async function cancelPartyLedgerNote(
   actor: ActorContext,
   note: PartyLedgerNote
 ): Promise<void> {
+  assertPortalWritable('Cancel Party Note');
   if (actor.role !== 'admin') {
     throw new Error('Only Administrators can cancel posted party ledger notes.');
   }
@@ -9015,6 +9069,7 @@ export async function saveSalarySlip(
     presetId?: string;
   }
 ): Promise<string> {
+  assertPortalWritable('Salary Slip');
   const slipId = input.id ? safeDocKey(input.id) : input.presetId ? safeDocKey(input.presetId) : safeDocKey(makeDocId('slip'));
   let isUpdate = Boolean(input.id);
   const path = `salarySlips/${slipId}`;
@@ -9187,6 +9242,7 @@ export async function updateSalarySlipStatus(
   newStatus: MRSalarySlipStatus,
   postToCashBook = false
 ): Promise<void> {
+  assertPortalWritable('Salary Slip Update');
   if (actor.role !== 'admin') {
     throw new Error('Only Administrators can approve, pay, or cancel MR Salary Slips.');
   }
@@ -9262,6 +9318,7 @@ export async function updateSalarySlipStatus(
 }
 
 export async function deleteSalarySlip(actor: ActorContext, slip: MRSalarySlip): Promise<void> {
+  assertPortalWritable('Delete Salary Slip');
   if (actor.role !== 'admin') {
     throw new Error('Only Administrators can delete MR salary slips.');
   }
@@ -9316,6 +9373,7 @@ export async function updateStockBatchDetails(
   batch: StockBatch,
   input: UpdateStockBatchDetailsInput
 ): Promise<{ id: string; renamed: boolean; batchCode: string }> {
+  assertPortalWritable('Update Stock Batch');
   if (actor.role !== 'admin' && actor.role !== 'manager') {
     throw new Error('Only Administrators and Managers can edit stock batches.');
   }
