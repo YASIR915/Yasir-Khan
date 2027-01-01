@@ -53,6 +53,7 @@ import { formatMoney, rbac } from '../../lib/rbac';
 import { createReportPdfFile, exportReportToExcel, exportReportToPdf } from '../../lib/importExport';
 import { fetchStaffRoster, StaffRosterItem } from '../../lib/serverAuthClient';
 import { useWhatsAppShare } from '../../context/WhatsAppShareContext';
+import { FieldTrackingHistoryPanel } from './FieldTrackingHistoryPanel';
 
 interface FieldTrackingViewProps {
   role: UserRole;
@@ -2366,6 +2367,15 @@ export function FieldTrackingView({
           </table>
         </div>
       </section>
+
+      <FieldTrackingHistoryPanel
+        role={role}
+        companyName={companyName || 'Al-Harram'}
+        selectedDate={selectedDate}
+        bookerOrders={bookerOrders}
+        mapsApiKey={MAPS_API_KEY}
+        quotaExceeded={quotaExceeded}
+      />
     </div>
   );
 }

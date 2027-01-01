@@ -118,6 +118,15 @@ COPY public.headled (headid, type, typeid, date, detail, amt, cash) FROM stdin;
   // Customer 101: opening 1000 + pre-2026 sale 500 = 1500 opening; -300 receipt = 1200 closing
   const cust = scan.payload.customers[0];
   assert.equal(cust.balance, 1200);
+
+  // Sales Return item-level join (sritems.sno -> sitems.sno) preserves exact company, item, batch & qty
+  assert.equal(scan.payload.pharmaReturns.length, 1);
+  assert.equal(scan.payload.pharmaReturns[0].company, 'LISKO PHARMA');
+  assert.equal(scan.payload.pharmaReturns[0].prodCode, 'H75');
+  assert.equal(scan.payload.pharmaReturns[0].prodName, 'HILIN 75MG');
+  assert.equal(scan.payload.pharmaReturns[0].batchCode, 'B-001');
+  assert.equal(scan.payload.pharmaReturns[0].qty, 2);
+  assert.equal(scan.payload.pharmaReturns[0].totalAmount, 150);
   const custOb = scan.payload.partyLedgerNotes.find((n) => n.id === 'devo_open_p_101');
   assert.equal(custOb?.amount, 1500);
 
@@ -312,4 +321,86 @@ test('classifyUnmappedDevotechTable and scan.unmappedTables detect and rank miss
   );
 });
 
+test('sritems return-local sno=1 matches invoice item by qty/amt instead of misassigning to sitems.sno=1', () => {
+  const lines = [
+    'COPY public.heads (headid, headname, type, opening) FROM stdin;',
+    '101\tTEST PHARMACY\theads\t0',
+    '\\.',
+    'COPY public.pdtls (partyid, code, addr1, type, isblocked) FROM stdin;',
+    '101\t101\tMAIN BAZAR\t1\t0',
+    '\\.',
+    'COPY public.compdtls (compid, compname) FROM stdin;',
+    '1\tMCOLSON',
+    '\\.',
+    'COPY public.grps (grpid, grpname, compid) FROM stdin;',
+    '1\tMCOLSON\t1',
+    '\\.',
+    'COPY public.items (itemid, code, itemfname, grpid, tp, mrp, netcost) FROM stdin;',
+    '10\t1001\tBIFASIC 30MG CAP\t1\t722.5\t850\t600',
+    '20\t720\tBYLIUM 60ML SUSP\t1\t66.03\t80\t55',
+    '\\.',
+    'COPY public.batches (batchid, itemid, batchname, qty, bqty, edate) FROM stdin;',
+    '100\t10\tB1\t5\t0\t2028-06-30',
+    '200\t20\tB2\t10\t0\t2028-06-30',
+    '\\.',
+    'COPY public.sales (saleid, invno, partyid, date, acnton, netamt, disamt, whtamt) FROM stdin;',
+    '500\t41597\t101\t2026-12-18\tParty\t2827.8\t0\t0',
+    '\\.',
+    'COPY public.sitems (saleid, sno, itemid, batchid, qty, bqty, amt, tp, disamt) FROM stdin;',
+    '500\t1\t10\t100\t3\t0\t2167.5\t722.5\t0',
+    '500\t2\t20\t200\t10\t0\t660.3\t66.03\t0',
+    '\\.',
+    'COPY public.srtrn (srid, saleid, date, type, netamt, reason) FROM stdin;',
+    '38980\t500\t2026-12-19\tpartial\t660.3\t',
+    '\\.',
+    'COPY public.sritems (srid, sno, qty, bqty, amt) FROM stdin;',
+    '38980\t1\t10\t0\t660.3',
+    '\\.',
+  ];
+  const collector = new DevotechDumpCollector();
+  collector.startFile('sr_match.sql');
+  for (const line of lines) collector.processLine(line);
+  const scan = collector.buildScanResult({ preset: 'all', fromDate: '', toDate: '' }, 'Tester');
+  assert.equal(scan.payload.pharmaReturns.length, 1);
+  assert.equal(scan.payload.pharmaReturns[0].prodCode, '720');
+  assert.equal(scan.payload.pharmaReturns[0].prodName, 'BYLIUM 60ML SUSP');
+  assert.equal(scan.payload.pharmaReturns[0].qty, 10);
+  assert.equal(scan.payload.pharmaReturns[0].totalAmount, 660.3);
+});
 
+test('crnitems rows emit item-level pharmaReturns with devo_cn_item_ id prefix', () => {
+  const lines = [
+    'COPY public.heads (headid, headname, type, opening) FROM stdin;',
+    '101\tTEST PHARMACY\theads\t0',
+    '\\.',
+    'COPY public.pdtls (partyid, code, addr1, type, isblocked) FROM stdin;',
+    '101\t101\tMAIN BAZAR\t1\t0',
+    '\\.',
+    'COPY public.compdtls (compid, compname) FROM stdin;',
+    '1\tMCOLSON',
+    '\\.',
+    'COPY public.grps (grpid, grpname, compid) FROM stdin;',
+    '1\tMCOLSON\t1',
+    '\\.',
+    'COPY public.items (itemid, code, itemfname, grpid, tp, mrp, netcost) FROM stdin;',
+    '10\t1001\tBIFASIC 30MG CAP\t1\t722.5\t850\t600',
+    '\\.',
+    'COPY public.crnotes (typeid, memono, partyid, date, reason, smid, amt, acntid, saleid) FROM stdin;',
+    '900\t12001\t101\t2026-12-20\tExpiry return\t0\t5057.5\t101\t0',
+    '\\.',
+    'COPY public.crnitems (typeid, sno, itemid, qty, bqty, amt) FROM stdin;',
+    '900\t1\t10\t7\t0\t5057.5',
+    '\\.',
+  ];
+  const collector = new DevotechDumpCollector();
+  collector.startFile('crn_test.sql');
+  for (const line of lines) collector.processLine(line);
+  const scan = collector.buildScanResult({ preset: 'all', fromDate: '', toDate: '' }, 'Tester');
+  assert.equal(scan.payload.partyLedgerNotes.filter((n) => n.id === 'devo_cn_900').length, 1);
+  const cnRet = scan.payload.pharmaReturns.find((r) => r.id === 'devo_cn_item_900_1');
+  assert.ok(cnRet);
+  assert.equal(cnRet.prodCode, '1001');
+  assert.equal(cnRet.company, 'MCOLSON');
+  assert.equal(cnRet.qty, 7);
+  assert.equal(cnRet.totalAmount, 5057.5);
+});

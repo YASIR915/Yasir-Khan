@@ -35,6 +35,8 @@ import {
   Layers,
   GitMerge,
   Lock,
+  BookOpen,
+  Wallet,
 } from 'lucide-react';
 import {
   AccountOnMode,
@@ -126,12 +128,26 @@ import {
   BookerMultipleReceiptsTab,
   BookerReturnsCreditNotesTab,
 } from './BookerReadOnlyViews';
-import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
+import { BookerLedgerBalanceTab } from './BookerLedgerBalanceTab';
+import { BookerShopCheckInCard } from './BookerShopCheckInCard';
 import { BookerMobileKpiStrip } from './BookerMobileKpiStrip';
 import {
+  TRACKING_QUEUE_EVENT,
+  detectFakeGpsRisk,
+  getOfflineTrackingQueueCounts,
+  isWithinDutyHours,
+  saveOfflineAlert,
+  saveOfflineBreadcrumb,
+  syncOfflineTrackingToServer,
+} from '../../lib/fieldTrackingEngine';
+import {
+  collectAvailableAreas,
   computeSalesmanAreaSnapshot,
-  getMonthKeys,
+  matchesAssignedAreas,
+  parseAreaList,
 } from '../../lib/salesmanPortalEngine';
+import { getActiveBearerToken, resolveApiUrl } from '../../lib/serverAuthClient';
+import { exportOrdersAsHaramkhtTxt } from '../../lib/bookerTxtExport';
 
 interface MobileBookerViewProps {
   role: UserRole;
@@ -173,7 +189,7 @@ interface CatalogOption {
   tpRate: number;
 }
 
-type BookerTab = 'dashboard' | 'order' | 'queue' | 'returns' | 'receipts';
+type BookerTab = 'dashboard' | 'order' | 'ledger' | 'queue' | 'returns' | 'receipts';
 
 function getMonthPacing(monthKey: string) {
   const [yStr, mStr] = (monthKey || new Date().toISOString().slice(0, 7)).split('-');
@@ -294,6 +310,10 @@ export function MobileBookerView({
   const defaultMonth = todayStr.slice(0, 7);
 
   const [activeTab, setActiveTab] = useState<BookerTab>('dashboard');
+  const [ledgerInitialSubTab, setLedgerInitialSubTab] = useState<
+    'balances' | 'party_ledger' | 'total_ledger'
+  >('balances');
+  const [serverAssignedAreas, setServerAssignedAreas] = useState<string[]>([]);
   const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
   const [reportFromDate, setReportFromDate] = useState('');
   const [reportToDate, setReportToDate] = useState('');
@@ -337,7 +357,12 @@ export function MobileBookerView({
   const [liveGpsEnabled, setLiveGpsEnabled] = useState(false);
   const [liveGpsReading, setLiveGpsReading] = useState<RepLocationPing | null>(null);
   const [deviceTelemetry, setDeviceTelemetry] = useState<DeviceTelemetry>({ isOnline: true });
+  const [pendingTrackingCount, setPendingTrackingCount] = useState(0);
+  const [syncingTracking, setSyncingTracking] = useState(false);
   const lastPingWriteRef = useRef<{ ts: number; lat: number; lng: number } | null>(null);
+  const lastBreadcrumbRef = useRef<{ lat: number; lng: number; recordedAt: string } | null>(null);
+  const lastLowBatteryAlertRef = useRef<number>(0);
+  const lastGpsOffAlertRef = useRef<number>(0);
 
   // Matched MR profile for logged-in user (prioritize explicit staffRepId link)
   const matchedOwnRep = useMemo(() => {
@@ -364,18 +389,61 @@ export function MobileBookerView({
     return matchedOwnRep || salesReps[0] || null;
   }, [dashboardRepId, salesReps, matchedOwnRep]);
 
-  const areaBalanceSnapshot = useMemo(() => {
-    const { currentMonthKey, lastMonthKey } = getMonthKeys(`${selectedMonth}-01`);
-    return computeSalesmanAreaSnapshot({
-      assignedAreas: activeDashboardRep?.areas || [],
-      customers,
-      distributionSales,
-      recoveryVouchers,
-      partyLedgerNotes,
-      currentMonthKey,
-      lastMonthKey,
-    });
-  }, [activeDashboardRep, selectedMonth, customers, distributionSales, recoveryVouchers, partyLedgerNotes]);
+  useEffect(() => {
+    if (!isTargetOnlyMode) {
+      setServerAssignedAreas([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getActiveBearerToken();
+        if (!token || cancelled) return;
+        const res = await fetch(resolveApiUrl('/api/erp/salesman-portal-data'), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as { assignedAreas?: unknown };
+        if (Array.isArray(json.assignedAreas) && !cancelled) {
+          setServerAssignedAreas(parseAreaList(json.assignedAreas as string[]));
+        }
+      } catch {
+        // Offline or unreachable: fallback to rep.areas below.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isTargetOnlyMode, actor.uid, userEmail]);
+
+  const bookerAssignedAreas = useMemo(() => {
+    if (serverAssignedAreas.length > 0) return serverAssignedAreas;
+    return parseAreaList(activeDashboardRep?.areas || []);
+  }, [serverAssignedAreas, activeDashboardRep]);
+
+  const effectiveSnapshotAreas = useMemo(() => {
+    if (isTargetOnlyMode) return bookerAssignedAreas;
+    const repAreas = parseAreaList(activeDashboardRep?.areas || []);
+    if (repAreas.length > 0) return repAreas;
+    return collectAvailableAreas(customers, distributionSales, salesReps);
+  }, [isTargetOnlyMode, bookerAssignedAreas, activeDashboardRep, customers, distributionSales, salesReps]);
+
+  const areaBalanceSnapshot = useMemo(
+    () =>
+      computeSalesmanAreaSnapshot({
+        assignedAreas: effectiveSnapshotAreas,
+        customers,
+        distributionSales,
+        recoveryVouchers,
+        partyLedgerNotes,
+      }),
+    [effectiveSnapshotAreas, customers, distributionSales, recoveryVouchers, partyLedgerNotes]
+  );
+
+  const openLedgerTab = (subTab: 'balances' | 'party_ledger' | 'total_ledger') => {
+    setLedgerInitialSubTab(subTab);
+    setActiveTab('ledger');
+  };
 
   const reportGroupOptions = useMemo(() => {
     const repGroups = activeDashboardRep?.assignedGroups || [];
@@ -490,7 +558,72 @@ export function MobileBookerView({
     [liveGpsReading, repLocations, actor.uid]
   );
 
-  // Live Field GPS Watch + Battery/Network Telemetry (throttled every 60s or >50m movement)
+  // Keep offline tracking queue counter in sync & auto-flush when online
+  useEffect(() => {
+    let active = true;
+    const refreshCounts = async () => {
+      const counts = await getOfflineTrackingQueueCounts();
+      if (active) setPendingTrackingCount(counts.total);
+    };
+    void refreshCounts();
+    const onQueueChange = () => {
+      void refreshCounts();
+    };
+    const onOnlineFlush = () => {
+      void syncOfflineTrackingToServer().then(() => refreshCounts());
+    };
+    window.addEventListener(TRACKING_QUEUE_EVENT, onQueueChange);
+    window.addEventListener('online', onOnlineFlush);
+    const interval = window.setInterval(() => {
+      if (navigator.onLine) {
+        void syncOfflineTrackingToServer().then(() => refreshCounts());
+      }
+    }, 60000);
+    return () => {
+      active = false;
+      window.removeEventListener(TRACKING_QUEUE_EVENT, onQueueChange);
+      window.removeEventListener('online', onOnlineFlush);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  // Bridge listener for native Android Capacitor background geolocation events (future APK plugin)
+  useEffect(() => {
+    const onNativeLocation = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        lat?: number;
+        lng?: number;
+        accuracyMeters?: number;
+        speedKmh?: number;
+        recordedAt?: string;
+        isMock?: boolean;
+      }>).detail;
+      if (!detail || typeof detail.lat !== 'number' || typeof detail.lng !== 'number') return;
+      const recordedAt = detail.recordedAt || new Date().toISOString();
+      const dateKey = getLocalDateKey(new Date(recordedAt));
+      void saveOfflineBreadcrumb({
+        id: `bc_bg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        uid: actor.uid,
+        repId: matchedOwnRep?.id,
+        repName: matchedOwnRep?.repName || actor.displayName,
+        dateKey,
+        recordedAt,
+        lat: Number(detail.lat.toFixed(6)),
+        lng: Number(detail.lng.toFixed(6)),
+        accuracyMeters: Math.max(0, Math.round(detail.accuracyMeters || 15)),
+        speedKmh: detail.speedKmh,
+        isOnline: navigator.onLine,
+        isMockSuspected: Boolean(detail.isMock),
+        source: 'bg_native',
+      }).then(() => {
+        if (navigator.onLine) void syncOfflineTrackingToServer();
+      });
+    };
+    window.addEventListener('alharram-native-location', onNativeLocation);
+    return () => window.removeEventListener('alharram-native-location', onNativeLocation);
+  }, [actor.uid, actor.displayName, matchedOwnRep]);
+
+  // Live Field GPS Watch + Offline Route Breadcrumbs + Telemetry + Tamper/Battery Alerts
   useEffect(() => {
     if (!liveGpsEnabled || typeof navigator === 'undefined' || !navigator.geolocation) {
       return;
@@ -509,34 +642,124 @@ export function MobileBookerView({
         const prev = lastPingWriteRef.current;
         const movedEnough =
           !prev ||
-          Math.abs(lat - prev.lat) > 0.00045 ||
-          Math.abs(lng - prev.lng) > 0.00045;
-        const timeElapsed = !prev || now - prev.ts >= 60000;
+          Math.abs(lat - prev.lat) > 0.00032 ||
+          Math.abs(lng - prev.lng) > 0.00032;
+        const timeElapsed = !prev || now - prev.ts >= 30000;
 
         if (movedEnough || timeElapsed) {
           lastPingWriteRef.current = { ts: now, lat, lng };
-          try {
-            const tel = await readDeviceTelemetry();
-            setDeviceTelemetry(tel);
-            const ping = await upsertRepLocationPing(actor, {
-              rep: matchedOwnRep,
+          const recordedAt = new Date(now).toISOString();
+          const dateKey = getLocalDateKey(new Date(now));
+          const tel = await readDeviceTelemetry().catch(() => ({ isOnline: navigator.onLine } as DeviceTelemetry));
+          setDeviceTelemetry(tel);
+
+          const risk = detectFakeGpsRisk(lastBreadcrumbRef.current, {
+            lat,
+            lng,
+            recordedAt,
+            accuracyMeters,
+          });
+          lastBreadcrumbRef.current = { lat, lng, recordedAt };
+
+          await saveOfflineBreadcrumb({
+            id: `bc_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            uid: actor.uid,
+            repId: matchedOwnRep?.id,
+            repName: matchedOwnRep?.repName || actor.displayName,
+            dateKey,
+            recordedAt,
+            lat: Number(lat.toFixed(6)),
+            lng: Number(lng.toFixed(6)),
+            accuracyMeters,
+            speedKmh,
+            batteryPct: tel.batteryPct,
+            batteryCharging: tel.batteryCharging,
+            networkType: tel.networkType,
+            isOnline: tel.isOnline,
+            isMockSuspected: risk.suspected,
+            source: tel.isOnline ? 'live_watch' : 'offline_sync',
+          });
+
+          if (risk.suspected) {
+            await saveOfflineAlert({
+              id: `al_mock_${now}_${Math.random().toString(36).slice(2, 5)}`,
+              uid: actor.uid,
+              repId: matchedOwnRep?.id,
+              repName: matchedOwnRep?.repName || actor.displayName,
+              dateKey,
+              createdAt: recordedAt,
+              alertType: 'fake_gps_suspected',
+              severity: 'critical',
+              message: risk.reason || 'Suspicious GPS jump detected.',
               lat,
               lng,
-              accuracyMeters,
-              speedKmh,
               batteryPct: tel.batteryPct,
-              batteryCharging: tel.batteryCharging,
-              networkType: tel.networkType,
-              downlinkMbps: tel.downlinkMbps,
-              isOnline: tel.isOnline,
             });
-            setLiveGpsReading(ping);
-          } catch {
-            // ignore transient network errors on background watch
+          }
+
+          if (
+            typeof tel.batteryPct === 'number' &&
+            tel.batteryPct <= 15 &&
+            !tel.batteryCharging &&
+            now - lastLowBatteryAlertRef.current > 30 * 60 * 1000
+          ) {
+            lastLowBatteryAlertRef.current = now;
+            await saveOfflineAlert({
+              id: `al_bat_${now}_${Math.random().toString(36).slice(2, 5)}`,
+              uid: actor.uid,
+              repId: matchedOwnRep?.id,
+              repName: matchedOwnRep?.repName || actor.displayName,
+              dateKey,
+              createdAt: recordedAt,
+              alertType: 'low_battery',
+              severity: 'warning',
+              message: `Phone battery critically low (${tel.batteryPct}%).`,
+              lat,
+              lng,
+              batteryPct: tel.batteryPct,
+            });
+          }
+
+          if (tel.isOnline) {
+            void syncOfflineTrackingToServer();
+            try {
+              const ping = await upsertRepLocationPing(actor, {
+                rep: matchedOwnRep,
+                lat,
+                lng,
+                accuracyMeters,
+                speedKmh,
+                batteryPct: tel.batteryPct,
+                batteryCharging: tel.batteryCharging,
+                networkType: tel.networkType,
+                downlinkMbps: tel.downlinkMbps,
+                isOnline: tel.isOnline,
+              });
+              setLiveGpsReading(ping);
+            } catch {
+              // breadcrumb already safely queued offline
+            }
           }
         }
       },
       (err) => {
+        const now = Date.now();
+        if (now - lastGpsOffAlertRef.current > 10 * 60 * 1000) {
+          lastGpsOffAlertRef.current = now;
+          void saveOfflineAlert({
+            id: `al_gpsoff_${now}_${Math.random().toString(36).slice(2, 5)}`,
+            uid: actor.uid,
+            repId: matchedOwnRep?.id,
+            repName: matchedOwnRep?.repName || actor.displayName,
+            dateKey: getLocalDateKey(new Date(now)),
+            createdAt: new Date(now).toISOString(),
+            alertType: 'gps_off',
+            severity: 'critical',
+            message: err.message || 'GPS tracking stopped or permission denied on device.',
+          }).then(() => {
+            if (navigator.onLine) void syncOfflineTrackingToServer();
+          });
+        }
         setFeedback({
           kind: 'error',
           text: err.message || 'GPS tracking stopped. Allow location access on phone.',
@@ -781,9 +1004,30 @@ export function MobileBookerView({
       });
 
       setOptimisticTodayLog(logged);
+      // Duty-hours auto tracking: pause Live GPS once 5 PM CP / Day Closing is recorded
+      setLiveGpsEnabled(false);
+      if (gps.lat && gps.lng) {
+        void saveOfflineBreadcrumb({
+          id: `bc_cp5_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          uid: actor.uid,
+          repId: targetRep?.id,
+          repName: targetRep?.repName || actor.displayName,
+          dateKey: todayStr,
+          recordedAt: new Date().toISOString(),
+          lat: Number(gps.lat.toFixed(6)),
+          lng: Number(gps.lng.toFixed(6)),
+          accuracyMeters: Math.max(0, Math.round(gps.accuracyMeters || 15)),
+          batteryPct: tel.batteryPct,
+          networkType: tel.networkType,
+          isOnline: tel.isOnline,
+          source: tel.isOnline ? 'live_watch' : 'offline_sync',
+        }).then(() => {
+          if (tel.isOnline) void syncOfflineTrackingToServer();
+        });
+      }
       setFeedback({
         kind: 'success',
-        text: `5:00 PM CP Done at ${cp5pmTime} (${logged.visitedArea || 'Recorded'}) · Battery ${tel.batteryPct ?? '—'}% · ${tel.networkType || 'Online'}.`,
+        text: `5:00 PM CP Done at ${cp5pmTime} (${logged.visitedArea || 'Recorded'}) · Duty Tracking Stopped · Battery ${tel.batteryPct ?? '—'}% · ${tel.networkType || 'Online'}.`,
       });
       await onReload();
     } catch (err) {
@@ -1224,32 +1468,50 @@ export function MobileBookerView({
   }, [dashboardEval, actor.displayName, settings.companyName, todayStr, reportPeriodLabel, pacing]);
 
   const partyOptions = useMemo<PartyOption[]>(() => {
+    if (isTargetOnlyMode && bookerAssignedAreas.length === 0) {
+      return [];
+    }
+    const allowedCodes = new Set<string>();
+    const allowedNames = new Set<string>();
     const map = new Map<string, PartyOption>();
     customers.forEach((c) => {
       const code = (c.custCode || c.id).trim();
       const name = (c.company || c.name).trim();
       if (!name) return;
+      const addr = c.address || '';
+      if (isTargetOnlyMode && !matchesAssignedAreas(addr, bookerAssignedAreas)) {
+        return;
+      }
+      allowedCodes.add(code.toLowerCase());
+      allowedNames.add(name.toLowerCase());
       map.set(code.toLowerCase(), {
         custCode: code,
         custName: name,
-        address: c.address || '',
+        address: addr,
       });
     });
     distributionSales.forEach((s) => {
       const code = (s.custCode || s.custName).trim();
       const name = (s.custName || '').trim();
       if (!name) return;
+      const addr = [s.custAdd1, s.custAdd2].filter(Boolean).join(', ');
+      if (isTargetOnlyMode) {
+        const matchesArea = matchesAssignedAreas(`${s.custAdd2 || ''} ${s.custAdd1 || ''}`, bookerAssignedAreas);
+        const matchesKnownParty =
+          allowedCodes.has(code.toLowerCase()) || allowedNames.has(name.toLowerCase());
+        if (!matchesArea && !matchesKnownParty) return;
+      }
       const key = code.toLowerCase();
       if (!map.has(key)) {
         map.set(key, {
           custCode: code,
           custName: name,
-          address: [s.custAdd1, s.custAdd2].filter(Boolean).join(', '),
+          address: addr,
         });
       }
     });
     return Array.from(map.values()).sort((a, b) => a.custName.localeCompare(b.custName));
-  }, [customers, distributionSales]);
+  }, [customers, distributionSales, isTargetOnlyMode, bookerAssignedAreas]);
 
   const catalogOptions = useMemo<CatalogOption[]>(() => {
     const map = new Map<string, CatalogOption>();
@@ -1451,6 +1713,22 @@ export function MobileBookerView({
       setFeedback({ kind: 'error', text: 'Select a pharmacy/customer or enter a party name.' });
       return;
     }
+    if (isTargetOnlyMode) {
+      if (bookerAssignedAreas.length === 0) {
+        setFeedback({
+          kind: 'error',
+          text: 'Aapko abhi koi area assign nahi hai. Admin se area assign karwayein.',
+        });
+        return;
+      }
+      if (!matchedParty && !matchesAssignedAreas(partyAddress, bookerAssignedAreas)) {
+        setFeedback({
+          kind: 'error',
+          text: `Sirf apne assigned areas (${bookerAssignedAreas.join(', ')}) ki party ka order book kar sakte hain.`,
+        });
+        return;
+      }
+    }
     if (lines.length === 0) {
       setFeedback({ kind: 'error', text: 'Add at least one item to book this order.' });
       return;
@@ -1473,6 +1751,52 @@ export function MobileBookerView({
 
     setBusy(true);
     setFeedback(null);
+
+    // Attach non-blocking GPS pin (prefer fresh live reading, fallback to 3.5s capture)
+    let gpsLat: number | undefined;
+    let gpsLng: number | undefined;
+    let gpsAccuracyMeters: number | undefined;
+    let gpsCapturedAt: string | undefined;
+    let gpsSource: 'live' | 'last_known' | 'unavailable' = 'unavailable';
+
+    if (ownLatestPing && Number.isFinite(ownLatestPing.lat) && Number.isFinite(ownLatestPing.lng)) {
+      gpsLat = Number(ownLatestPing.lat.toFixed(6));
+      gpsLng = Number(ownLatestPing.lng.toFixed(6));
+      gpsAccuracyMeters = ownLatestPing.accuracyMeters;
+      gpsCapturedAt = ownLatestPing.lastPingAt;
+      gpsSource = 'last_known';
+    } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      const quickFix = await Promise.race([
+        captureCurrentPosition().catch(() => null),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+      ]);
+      if (quickFix) {
+        gpsLat = Number(quickFix.lat.toFixed(6));
+        gpsLng = Number(quickFix.lng.toFixed(6));
+        gpsAccuracyMeters = Math.max(0, Math.round(quickFix.accuracyMeters || 15));
+        gpsCapturedAt = new Date().toISOString();
+        gpsSource = 'live';
+      }
+    }
+
+    if (typeof gpsLat === 'number' && typeof gpsLng === 'number') {
+      void saveOfflineBreadcrumb({
+        id: `bc_ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        uid: actor.uid,
+        repId: selectedRepId || activeDashboardRep?.id,
+        repName: actor.displayName,
+        dateKey: getLocalDateKey(),
+        recordedAt: gpsCapturedAt || new Date().toISOString(),
+        lat: gpsLat,
+        lng: gpsLng,
+        accuracyMeters: gpsAccuracyMeters || 15,
+        isOnline,
+        source: 'order',
+      }).then(() => {
+        if (isOnline) void syncOfflineTrackingToServer();
+      });
+    }
+
     const orderPayload = {
       repId: selectedRepId || activeDashboardRep?.id || undefined,
       custCode,
@@ -1486,6 +1810,11 @@ export function MobileBookerView({
       settlementPartyId: dualSelection.isFake ? dualSelection.settlementPartyId : undefined,
       settlementPartyCode: dualSelection.isFake ? dualSelection.settlementPartyCode : undefined,
       settlementPartyName: dualSelection.isFake ? dualSelection.settlementPartyName : undefined,
+      gpsLat,
+      gpsLng,
+      gpsAccuracyMeters,
+      gpsCapturedAt,
+      gpsSource,
     };
 
     try {
@@ -1944,6 +2273,16 @@ export function MobileBookerView({
         </button>
         <button
           type="button"
+          onClick={() => openLedgerTab('balances')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'ledger' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <BookOpen className="w-4 h-4" />
+          <span>Ledger &amp; Balance Report</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('returns')}
           className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
             activeTab === 'returns' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
@@ -2004,8 +2343,10 @@ export function MobileBookerView({
                 : 'Booker Dashboard (Sales, Recovery, Debit & Return %)'
             }
             onTapRecovery={() => setActiveTab('receipts')}
+            onTapMarketDebit={() => openLedgerTab('balances')}
             onTapReturns={() => setActiveTab('returns')}
           />
+
           {/* Urgent 9:00 AM Fingerprint Reminder Banner (when >= 9 AM and not marked today & not OFF) */}
           {isNineAmDue && (
             <section className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2196,6 +2537,45 @@ export function MobileBookerView({
                       {typeof deviceTelemetry.downlinkMbps === 'number' ? ` (${deviceTelemetry.downlinkMbps} Mbps)` : ''}
                     </span>
                   </span>
+                  <span className="inline-flex items-center gap-1 text-slate-300">
+                    <Clock className="w-3.5 h-3.5 text-amber-300" />
+                    <span>
+                      Duty:{' '}
+                      {isWithinDutyHours(new Date(), {
+                        checkedInToday: Boolean(todayOwnAttendance && todayOwnAttendance.hazriStatus !== 'off'),
+                        checkedOutToday: Boolean(todayOwnAttendance?.cp5pmTime),
+                      })
+                        ? 'Active (9 AM–5 PM)'
+                        : 'Off Hours'}
+                    </span>
+                  </span>
+                  {pendingTrackingCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={syncingTracking || !isOnline}
+                      onClick={() => {
+                        setSyncingTracking(true);
+                        void syncOfflineTrackingToServer()
+                          .then((res) => {
+                            setPendingTrackingCount(res.remaining);
+                            if (res.syncedBreadcrumbs + res.syncedCheckIns + res.syncedAlerts > 0) {
+                              setFeedback({
+                                kind: 'success',
+                                text: `Tracking Synced: ${res.syncedBreadcrumbs} route pts, ${res.syncedCheckIns} visits, ${res.syncedAlerts} alerts.`,
+                              });
+                            }
+                          })
+                          .finally(() => setSyncingTracking(false));
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+                    >
+                      <span>
+                        {syncingTracking
+                          ? 'Syncing...'
+                          : `${pendingTrackingCount} offline pts · Sync Now`}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -2385,8 +2765,8 @@ export function MobileBookerView({
             </div>
           </section>
 
-          {/* Value-Wise & Unit-Wise Progress Rings */}
-          <div className={`grid grid-cols-1 md:grid-cols-2 ${isTargetOnlyMode ? '' : 'lg:grid-cols-3'} gap-4`}>
+          {/* Value-Wise & Unit-Wise Progress Rings + Assigned Area Outstanding */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {/* Value Target % Card */}
             <section className="bg-white border border-slate-200 rounded-2xl p-5 flex items-center justify-between gap-4">
               <div className="space-y-1 min-w-0">
@@ -2455,30 +2835,77 @@ export function MobileBookerView({
               />
             </section>
 
-            {/* Order Booking CTA (Only Shown to Manager/Admin, Hidden from Boys in Target-Only Mode) */}
-            {!isTargetOnlyMode && (
-              <section className="bg-slate-900 text-white rounded-2xl p-5 flex flex-col justify-between gap-4 md:col-span-2 lg:col-span-1">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="text-xs text-slate-300">Mobile Booked Orders ({selectedMonth})</div>
-                    <div className="font-mono text-2xl font-bold tabular-nums mt-1">
-                      {formatMoney(dashboardEval.monthBookedValue, 'PKR')}
-                    </div>
-                    <div className="text-xs text-slate-300 font-mono mt-0.5 tabular-nums">
-                      Today: {dashboardEval.todayOrderCount} orders · {dashboardEval.todayBookedPacks} packs
-                    </div>
-                  </div>
+            {/* Total Assigned Area Outstanding + Quick Booking / Ledger Card */}
+            <section className="bg-slate-900 text-white rounded-2xl p-5 flex flex-col justify-between gap-3.5 md:col-span-2 lg:col-span-1">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Wallet className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      {isTargetOnlyMode
+                        ? 'Assigned Area Outstanding'
+                        : 'Total Area Outstanding'}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {areaBalanceSnapshot.summary.partyCount} parties
+                  </span>
                 </div>
+                <div className="font-mono text-2xl font-bold tabular-nums text-amber-300">
+                  {formatMoney(areaBalanceSnapshot.summary.totalOutstandingBalance, settings.currency)}
+                </div>
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {effectiveSnapshotAreas.length === 0 ? (
+                    <span className="text-[11px] text-amber-300/90">
+                      No areas assigned yet
+                    </span>
+                  ) : (
+                    <>
+                      {effectiveSnapshotAreas.slice(0, 4).map((area) => (
+                        <span
+                          key={area}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-medium text-slate-200"
+                        >
+                          <MapPin className="w-2.5 h-2.5" />
+                          {area}
+                        </span>
+                      ))}
+                      {effectiveSnapshotAreas.length > 4 && (
+                        <span className="text-[10px] text-slate-400 px-1 py-0.5">
+                          +{effectiveSnapshotAreas.length - 4} more
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveTab('order')}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-xl transition-colors"
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2 py-2 bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold rounded-xl transition-colors"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Book New Order Now</span>
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Book</span>
                 </button>
-              </section>
-            )}
+                <button
+                  type="button"
+                  onClick={() => openLedgerTab('balances')}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2 py-2 bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold rounded-xl transition-colors"
+                >
+                  <Wallet className="w-3.5 h-3.5 shrink-0" />
+                  <span>Balances</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLedgerTab('party_ledger')}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2 py-2 bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold rounded-xl transition-colors"
+                >
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  <span>Ledger</span>
+                </button>
+              </div>
+            </section>
           </div>
 
           {/* Target vs Achievement Graph (Responsive SVG Comparison for Mobile & Desktop) */}
@@ -2967,10 +3394,36 @@ export function MobileBookerView({
             <span className="text-xs font-mono text-slate-500">{actor.displayName}</span>
           </div>
           {isTargetOnlyMode && (
-            <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
-              <strong>Order Booking Only:</strong> Invoice yahan se nahi banegi. Computer Operator aapka order approve karke official invoice banayega (Batch, Bonus &amp; Disc % ke saath).
+            <div className="space-y-2">
+              <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
+                <strong>Order Booking Only:</strong> Invoice yahan se nahi banegi. Computer Operator aapka order approve karke official invoice banayega (Batch, Bonus &amp; Disc % ke saath).
+              </div>
+              {bookerAssignedAreas.length === 0 ? (
+                <div className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5">
+                  <strong>No Areas Assigned:</strong> Admin se apna area assign karwayein taa-ke sirf aapke area ke customers show hon aur aap order book kar sakein.
+                </div>
+              ) : (
+                <div className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 flex flex-wrap items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold">Assigned Area Customers Only ({partyOptions.length}):</span>
+                  <span>{bookerAssignedAreas.join(', ')}</span>
+                </div>
+              )}
             </div>
           )}
+
+          <BookerShopCheckInCard
+            actorUid={actor.uid}
+            actorName={actor.displayName}
+            repId={activeDashboardRep?.id}
+            partyOptions={partyOptions}
+            assignedAreas={bookerAssignedAreas}
+            isBookerRestricted={isTargetOnlyMode}
+            isOnline={isOnline}
+            onSynced={() => {
+              void getOfflineTrackingQueueCounts().then((c) => setPendingTrackingCount(c.total));
+            }}
+          />
 
           <form onSubmit={handleSubmitOrder} className="space-y-4">
             {/* Party Selection */}
@@ -3852,6 +4305,24 @@ export function MobileBookerView({
         </section>
       )}
 
+      {activeTab === 'ledger' && (
+        <BookerLedgerBalanceTab
+          key={ledgerInitialSubTab}
+          companyName={settings.companyName}
+          currency={settings.currency}
+          actorName={actor.displayName}
+          assignedAreas={effectiveSnapshotAreas}
+          isBookerRestricted={isTargetOnlyMode}
+          snapshot={areaBalanceSnapshot}
+          distributionSales={distributionSales}
+          recoveryVouchers={recoveryVouchers}
+          partyLedgerNotes={partyLedgerNotes}
+          bookerOrders={bookerOrders}
+          pharmaReturns={pharmaReturns}
+          initialSubTab={ledgerInitialSubTab}
+        />
+      )}
+
       {activeTab === 'returns' && (
         <BookerReturnsCreditNotesTab
           currency={settings.currency}
@@ -3873,7 +4344,7 @@ export function MobileBookerView({
       <nav
         aria-label="Mobile Booker navigation"
         className={`md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid ${
-          isTargetOnlyMode ? 'grid-cols-4' : 'grid-cols-5'
+          isTargetOnlyMode ? 'grid-cols-5' : 'grid-cols-6'
         } h-16`}
       >
         <button
@@ -3895,6 +4366,16 @@ export function MobileBookerView({
         >
           <ShoppingBag className="w-4 h-4" />
           <span>Order</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openLedgerTab('balances')}
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
+            activeTab === 'ledger' ? 'text-blue-700 font-semibold' : 'text-slate-500'
+          }`}
+        >
+          <BookOpen className="w-4 h-4" />
+          <span>Ledger</span>
         </button>
         <button
           type="button"

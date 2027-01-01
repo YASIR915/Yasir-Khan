@@ -138,6 +138,7 @@ export function canAccessModule(
     case 'license_alerts':
     case 'reorder_planner':
     case 'returns_hub':
+    case 'transfer_out':
     case 'pdc_tracker':
     case 'aging_profit':
     case 'compliance_log':

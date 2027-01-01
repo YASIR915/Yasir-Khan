@@ -120,6 +120,11 @@ export type OfflineOutboxAction =
         settlementPartyId?: string;
         settlementPartyCode?: string;
         settlementPartyName?: string;
+        gpsLat?: number;
+        gpsLng?: number;
+        gpsAccuracyMeters?: number;
+        gpsCapturedAt?: string;
+        gpsSource?: 'live' | 'last_known' | 'unavailable';
       };
     }
   | {

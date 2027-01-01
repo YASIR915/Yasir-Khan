@@ -49,6 +49,7 @@ export const DEFAULT_MODULE_SHORTCUTS: Record<ModuleId, string> = {
   license_alerts: 'L2',
   reorder_planner: 'P3',
   returns_hub: 'K3',
+  transfer_out: 'K4',
   pdc_tracker: 'B3',
   aging_profit: 'R7',
   compliance_log: 'T3',

@@ -242,6 +242,9 @@ interface PersistedServerState {
     pharmaReturns?: unknown[];
     banks?: unknown[];
     fieldRecoveries?: unknown[];
+    routeBreadcrumbs?: unknown[];
+    shopCheckIns?: unknown[];
+    trackingAlerts?: unknown[];
     devotechMeta?: Record<string, unknown> | null;
     lastSyncedAt?: string;
     syncedBy?: string;
@@ -3043,6 +3046,367 @@ async function createServer() {
       actorName: caller.displayName,
     });
     res.status(201).json({ ok: true, record });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Field Tracking: Offline Route Breadcrumbs Sync, Shop Check-Ins & Alerts
+  // ---------------------------------------------------------------------------
+  const isValidCoord = (lat: unknown, lng: unknown): lat is number => {
+    const la = Number(lat);
+    const ln = Number(lng);
+    return (
+      Number.isFinite(la) &&
+      Number.isFinite(ln) &&
+      la >= -90 &&
+      la <= 90 &&
+      ln >= -180 &&
+      ln <= 180 &&
+      !(la === 0 && ln === 0)
+    );
+  };
+
+  app.post('/api/erp/tracking/sync', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      breadcrumbs?: unknown[];
+      checkIns?: unknown[];
+      alerts?: unknown[];
+    };
+    const nowIso = new Date().toISOString();
+    const state = loadState();
+    if (!state.workspace) state.workspace = {};
+    const isAdminOrMgr = caller.role === 'admin' || caller.role === 'manager';
+
+    // 1. Breadcrumbs (deduplicate by id, enforce caller uid for employees)
+    const existingBreadcrumbs = Array.isArray(state.workspace.routeBreadcrumbs)
+      ? (state.workspace.routeBreadcrumbs as Array<Record<string, unknown>>)
+      : [];
+    const bcMap = new Map<string, Record<string, unknown>>();
+    for (const item of existingBreadcrumbs) {
+      if (item && typeof item.id === 'string') bcMap.set(item.id, item);
+    }
+
+    const incomingBreadcrumbs = Array.isArray(body.breadcrumbs) ? body.breadcrumbs.slice(0, 300) : [];
+    let acceptedBreadcrumbs = 0;
+    let latestForCaller: Record<string, unknown> | null = null;
+
+    for (const raw of incomingBreadcrumbs) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const lat = Number(r.lat);
+      const lng = Number(r.lng);
+      if (!isValidCoord(lat, lng)) continue;
+      const id = String(r.id || '').trim().slice(0, 100);
+      if (!id) continue;
+      const recordedAt = String(r.recordedAt || nowIso).slice(0, 40);
+      const dateKey = String(r.dateKey || recordedAt.slice(0, 10)).slice(0, 10);
+      const uid = isAdminOrMgr && typeof r.uid === 'string' && r.uid.trim() ? r.uid.trim() : caller.uid;
+      const clean: Record<string, unknown> = {
+        id,
+        uid,
+        repId: typeof r.repId === 'string' ? r.repId.slice(0, 80) : caller.repId || undefined,
+        repName: String(r.repName || caller.displayName).trim().slice(0, 100),
+        dateKey,
+        recordedAt,
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        accuracyMeters: Math.max(0, Math.round(Number(r.accuracyMeters) || 15)),
+        speedKmh:
+          typeof r.speedKmh === 'number' && Number.isFinite(r.speedKmh) && r.speedKmh >= 0
+            ? Number(r.speedKmh.toFixed(1))
+            : undefined,
+        batteryPct:
+          typeof r.batteryPct === 'number' && Number.isFinite(r.batteryPct)
+            ? Math.max(0, Math.min(100, Math.round(r.batteryPct)))
+            : undefined,
+        batteryCharging: typeof r.batteryCharging === 'boolean' ? r.batteryCharging : undefined,
+        networkType: typeof r.networkType === 'string' ? r.networkType.slice(0, 32) : undefined,
+        isOnline: r.isOnline !== false,
+        isMockSuspected: Boolean(r.isMockSuspected),
+        isOutOfAssignedArea: Boolean(r.isOutOfAssignedArea),
+        source: String(r.source || 'offline_sync').slice(0, 24),
+        syncedAt: nowIso,
+      };
+      bcMap.set(id, clean);
+      acceptedBreadcrumbs++;
+      if (
+        uid === caller.uid &&
+        (!latestForCaller ||
+          String(clean.recordedAt) >= String(latestForCaller.recordedAt || ''))
+      ) {
+        latestForCaller = clean;
+      }
+    }
+
+    const mergedBreadcrumbs = Array.from(bcMap.values())
+      .sort((a, b) => String(a.recordedAt || '').localeCompare(String(b.recordedAt || '')))
+      .slice(-5000);
+    state.workspace.routeBreadcrumbs = mergedBreadcrumbs;
+
+    // Keep live repLocations fresh if this sync brings a newer point
+    if (latestForCaller) {
+      const existingLocs = Array.isArray(state.workspace.repLocations)
+        ? (state.workspace.repLocations as Array<Record<string, unknown>>)
+        : [];
+      const currLoc = existingLocs.find((l) => String(l.uid || '') === caller.uid);
+      if (
+        !currLoc ||
+        String(latestForCaller.recordedAt) >= String(currLoc.lastPingAt || '')
+      ) {
+        state.workspace.repLocations = upsertWorkspaceArrayItem(
+          existingLocs,
+          'uid',
+          caller.uid,
+          {
+            id: caller.uid,
+            orgId: 'atlas-hq',
+            uid: caller.uid,
+            userRole: caller.role,
+            repId: latestForCaller.repId || currLoc?.repId || undefined,
+            repName: latestForCaller.repName || caller.displayName,
+            lat: latestForCaller.lat,
+            lng: latestForCaller.lng,
+            accuracyMeters: latestForCaller.accuracyMeters,
+            speedKmh: latestForCaller.speedKmh,
+            isAtHome: Boolean(currLoc?.isAtHome ?? false),
+            distanceFromHomeMeters: currLoc?.distanceFromHomeMeters,
+            workStatus: currLoc?.workStatus || 'field_work',
+            batteryPct: latestForCaller.batteryPct ?? currLoc?.batteryPct,
+            batteryCharging: latestForCaller.batteryCharging ?? currLoc?.batteryCharging,
+            networkType: latestForCaller.networkType ?? currLoc?.networkType,
+            isOnline: latestForCaller.isOnline !== false,
+            lastPingAt: latestForCaller.recordedAt,
+            dateKey: latestForCaller.dateKey,
+          },
+          'set'
+        );
+      }
+    }
+
+    // 2. Shop Check-Ins
+    const existingCheckIns = Array.isArray(state.workspace.shopCheckIns)
+      ? (state.workspace.shopCheckIns as Array<Record<string, unknown>>)
+      : [];
+    const ciMap = new Map<string, Record<string, unknown>>();
+    for (const item of existingCheckIns) {
+      if (item && typeof item.id === 'string') ciMap.set(item.id, item);
+    }
+
+    const incomingCheckIns = Array.isArray(body.checkIns) ? body.checkIns.slice(0, 150) : [];
+    let acceptedCheckIns = 0;
+    const validOutcomes = new Set(['in_progress', 'ordered', 'recovery', 'no_order']);
+
+    for (const raw of incomingCheckIns) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const id = String(r.id || '').trim().slice(0, 100);
+      const custName = String(r.custName || '').trim().slice(0, 140);
+      const lat = Number(r.lat);
+      const lng = Number(r.lng);
+      if (!id || !custName || !isValidCoord(lat, lng)) continue;
+      const checkInAt = String(r.checkInAt || nowIso).slice(0, 40);
+      const checkOutAt = typeof r.checkOutAt === 'string' ? r.checkOutAt.slice(0, 40) : undefined;
+      const outcomeRaw = String(r.outcome || 'in_progress');
+      const outcome = validOutcomes.has(outcomeRaw) ? outcomeRaw : 'in_progress';
+      const uid = isAdminOrMgr && typeof r.uid === 'string' && r.uid.trim() ? r.uid.trim() : caller.uid;
+
+      const clean: Record<string, unknown> = {
+        id,
+        uid,
+        repId: typeof r.repId === 'string' ? r.repId.slice(0, 80) : caller.repId || undefined,
+        repName: String(r.repName || caller.displayName).trim().slice(0, 100),
+        dateKey: String(r.dateKey || checkInAt.slice(0, 10)).slice(0, 10),
+        custCode: typeof r.custCode === 'string' ? r.custCode.slice(0, 40) : undefined,
+        custName,
+        partyAddress: typeof r.partyAddress === 'string' ? r.partyAddress.slice(0, 200) : undefined,
+        checkInAt,
+        checkOutAt,
+        durationMinutes:
+          typeof r.durationMinutes === 'number' && Number.isFinite(r.durationMinutes)
+            ? Math.max(0, Math.round(r.durationMinutes))
+            : undefined,
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        accuracyMeters: Math.max(0, Math.round(Number(r.accuracyMeters) || 15)),
+        outcome,
+        noOrderReason: typeof r.noOrderReason === 'string' ? r.noOrderReason.slice(0, 120) : undefined,
+        notes: typeof r.notes === 'string' ? r.notes.slice(0, 300) : undefined,
+        orderRef: typeof r.orderRef === 'string' ? r.orderRef.slice(0, 80) : undefined,
+        isOutOfAssignedArea: Boolean(r.isOutOfAssignedArea),
+        syncedFromOffline: Boolean(r.syncedFromOffline),
+        syncedAt: nowIso,
+      };
+      ciMap.set(id, clean);
+      acceptedCheckIns++;
+    }
+
+    state.workspace.shopCheckIns = Array.from(ciMap.values())
+      .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))
+      .slice(0, 2000);
+
+    // 3. Alerts
+    const existingAlerts = Array.isArray(state.workspace.trackingAlerts)
+      ? (state.workspace.trackingAlerts as Array<Record<string, unknown>>)
+      : [];
+    const alMap = new Map<string, Record<string, unknown>>();
+    for (const item of existingAlerts) {
+      if (item && typeof item.id === 'string') alMap.set(item.id, item);
+    }
+
+    const incomingAlerts = Array.isArray(body.alerts) ? body.alerts.slice(0, 100) : [];
+    let acceptedAlerts = 0;
+    const validAlertTypes = new Set([
+      'gps_off',
+      'fake_gps_suspected',
+      'low_battery',
+      'area_breach',
+      'idle_too_long',
+      'net_offline',
+    ]);
+
+    for (const raw of incomingAlerts) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const id = String(r.id || '').trim().slice(0, 100);
+      const alertType = String(r.alertType || '');
+      const message = String(r.message || '').trim().slice(0, 260);
+      if (!id || !validAlertTypes.has(alertType) || !message) continue;
+      const prev = alMap.get(id);
+      const createdAt = String(r.createdAt || nowIso).slice(0, 40);
+      const uid = isAdminOrMgr && typeof r.uid === 'string' && r.uid.trim() ? r.uid.trim() : caller.uid;
+
+      const clean: Record<string, unknown> = {
+        id,
+        uid,
+        repId: typeof r.repId === 'string' ? r.repId.slice(0, 80) : caller.repId || undefined,
+        repName: String(r.repName || caller.displayName).trim().slice(0, 100),
+        dateKey: String(r.dateKey || createdAt.slice(0, 10)).slice(0, 10),
+        createdAt,
+        alertType,
+        severity: r.severity === 'critical' ? 'critical' : 'warning',
+        message,
+        lat: isValidCoord(r.lat, r.lng) ? Number(Number(r.lat).toFixed(6)) : undefined,
+        lng: isValidCoord(r.lat, r.lng) ? Number(Number(r.lng).toFixed(6)) : undefined,
+        batteryPct:
+          typeof r.batteryPct === 'number' && Number.isFinite(r.batteryPct)
+            ? Math.max(0, Math.min(100, Math.round(r.batteryPct)))
+            : undefined,
+        resolved: Boolean(prev?.resolved ?? r.resolved ?? false),
+        resolvedAt: prev?.resolvedAt ?? (r.resolvedAt ? String(r.resolvedAt).slice(0, 40) : undefined),
+        resolvedBy: prev?.resolvedBy ?? (r.resolvedBy ? String(r.resolvedBy).slice(0, 100) : undefined),
+        syncedAt: nowIso,
+      };
+      alMap.set(id, clean);
+      acceptedAlerts++;
+    }
+
+    state.workspace.trackingAlerts = Array.from(alMap.values())
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      .slice(0, 1000);
+
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'tracking',
+      action: 'tracking.sync',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+
+    res.json({
+      ok: true,
+      acceptedBreadcrumbs,
+      acceptedCheckIns,
+      acceptedAlerts,
+      syncedAt: nowIso,
+    });
+  });
+
+  app.get('/api/erp/tracking/summary', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const state = loadState();
+    const ws = state.workspace || {};
+    const isAdminOrMgr = caller.role === 'admin' || caller.role === 'manager';
+    const dateFilter =
+      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+        ? req.query.date
+        : '';
+    const uidFilter =
+      isAdminOrMgr && typeof req.query.uid === 'string' && req.query.uid.trim() && req.query.uid !== 'ALL'
+        ? req.query.uid.trim()
+        : isAdminOrMgr
+          ? ''
+          : caller.uid;
+
+    const filterRows = (arr: unknown) => {
+      const list = Array.isArray(arr) ? (arr as Array<Record<string, unknown>>) : [];
+      return list.filter((row) => {
+        if (uidFilter && String(row.uid || '') !== uidFilter) return false;
+        if (dateFilter && String(row.dateKey || '') !== dateFilter) return false;
+        return true;
+      });
+    };
+
+    const breadcrumbs = filterRows(ws.routeBreadcrumbs);
+    const checkIns = filterRows(ws.shopCheckIns);
+    const alerts = filterRows(ws.trackingAlerts);
+
+    res.json({
+      date: dateFilter || null,
+      uid: uidFilter || null,
+      breadcrumbs,
+      checkIns,
+      alerts,
+    });
+  });
+
+  app.post('/api/erp/tracking/alerts/:id/resolve', async (req: Request, res: Response) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (caller.role !== 'admin' && caller.role !== 'manager') {
+      res.status(403).json({ error: 'Only Admin or Manager can resolve tracking alerts.' });
+      return;
+    }
+
+    const alertId = String(req.params.id || '').trim();
+    const state = loadState();
+    const alerts = Array.isArray(state.workspace?.trackingAlerts)
+      ? (state.workspace.trackingAlerts as Array<Record<string, unknown>>)
+      : [];
+    const idx = alerts.findIndex((a) => String(a.id || '') === alertId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Tracking alert not found.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    alerts[idx] = {
+      ...alerts[idx],
+      resolved: true,
+      resolvedAt: nowIso,
+      resolvedBy: caller.displayName,
+    };
+    state.workspace.trackingAlerts = alerts;
+    saveState(state);
+    broadcastLiveEvent({
+      module: 'tracking',
+      action: 'tracking.alert_resolve',
+      actorUid: caller.uid,
+      actorName: caller.displayName,
+    });
+    res.json({ ok: true, alert: alerts[idx] });
   });
 
   // Computer Operator / Manager / Admin approves or rejects pending Salesman Cash Recovery

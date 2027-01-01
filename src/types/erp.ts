@@ -57,6 +57,7 @@ export type ModuleId =
   | 'license_alerts'
   | 'reorder_planner'
   | 'returns_hub'
+  | 'transfer_out'
   | 'pdc_tracker'
   | 'aging_profit'
   | 'compliance_log'
@@ -155,7 +156,8 @@ export const ALL_MODULES_META: Array<{ id: ModuleId; label: string; category: 'R
   { id: 'short_expiry', label: 'Expired / Short Expiry', category: 'Operations' },
   { id: 'license_alerts', label: 'Drug License & Form-9 Alerts', category: 'Operations' },
   { id: 'reorder_planner', label: 'Auto Reorder Suggestions', category: 'Operations' },
-  { id: 'returns_hub', label: 'Sales & Company Returns', category: 'Operations' },
+  { id: 'returns_hub', label: 'Sales Return (SRN)', category: 'Operations' },
+  { id: 'transfer_out', label: 'Transfer Out (Company Return)', category: 'Operations' },
   { id: 'pdc_tracker', label: 'PDC / Cheque Tracker', category: 'Operations' },
   { id: 'aging_profit', label: 'Overdue Aging & Route Profit', category: 'Reports' },
   { id: 'compliance_log', label: 'Cold-Chain & Narcotics Log', category: 'Governance' },
@@ -852,6 +854,11 @@ export interface BookerOrder {
   settlementPartyId?: string;
   settlementPartyCode?: string;
   settlementPartyName?: string;
+  gpsLat?: number;
+  gpsLng?: number;
+  gpsAccuracyMeters?: number;
+  gpsCapturedAt?: string;
+  gpsSource?: 'live' | 'last_known' | 'unavailable';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -913,6 +920,88 @@ export interface RepLocationPing {
   lastPingAt: string;
   dateKey: string;
   updatedAt?: unknown;
+}
+
+export type RouteBreadcrumbSource =
+  | 'live_watch'
+  | 'offline_sync'
+  | 'checkin'
+  | 'order'
+  | 'recovery'
+  | 'bg_native';
+
+export interface RouteBreadcrumb {
+  id: string;
+  uid: string;
+  repId?: string;
+  repName: string;
+  dateKey: string;
+  recordedAt: string;
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  speedKmh?: number;
+  batteryPct?: number;
+  batteryCharging?: boolean;
+  networkType?: string;
+  isOnline: boolean;
+  isMockSuspected?: boolean;
+  isOutOfAssignedArea?: boolean;
+  source: RouteBreadcrumbSource;
+  syncedAt?: string;
+}
+
+export type ShopVisitOutcome = 'in_progress' | 'ordered' | 'recovery' | 'no_order';
+
+export interface ShopCheckIn {
+  id: string;
+  uid: string;
+  repId?: string;
+  repName: string;
+  dateKey: string;
+  custCode?: string;
+  custName: string;
+  partyAddress?: string;
+  checkInAt: string;
+  checkOutAt?: string;
+  durationMinutes?: number;
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  outcome: ShopVisitOutcome;
+  noOrderReason?: string;
+  notes?: string;
+  orderRef?: string;
+  isOutOfAssignedArea?: boolean;
+  syncedFromOffline?: boolean;
+  syncedAt?: string;
+}
+
+export type TrackingAlertType =
+  | 'gps_off'
+  | 'fake_gps_suspected'
+  | 'low_battery'
+  | 'area_breach'
+  | 'idle_too_long'
+  | 'net_offline';
+
+export interface TrackingAlert {
+  id: string;
+  uid: string;
+  repId?: string;
+  repName: string;
+  dateKey: string;
+  createdAt: string;
+  alertType: TrackingAlertType;
+  severity: 'warning' | 'critical';
+  message: string;
+  lat?: number;
+  lng?: number;
+  batteryPct?: number;
+  resolved?: boolean;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  syncedAt?: string;
 }
 
 export type RecoveryAccountType = 'cash' | 'bank';

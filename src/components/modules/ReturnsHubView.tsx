@@ -61,6 +61,7 @@ interface ReturnsHubViewProps {
   returnsList: PharmaReturn[];
   salesmen?: SalesmanDocument[];
   salesReps?: SalesRep[];
+  mode?: 'sales_return' | 'transfer_out';
   onReload: () => Promise<void>;
 }
 
@@ -114,12 +115,14 @@ export function ReturnsHubView({
   returnsList,
   salesmen = [],
   salesReps = [],
+  mode = 'sales_return',
   onReload,
 }: ReturnsHubViewProps) {
+  const isTransferOutMode = mode === 'transfer_out';
+  const fixedReturnType: PharmaReturnType = isTransferOutMode ? 'company_return' : 'sales_return';
   const canManage = role === 'admin' || role === 'manager';
   const isAdmin = role === 'admin';
   const [workflowTab, setWorkflowTab] = useState<WorkflowTab>('pending');
-  const [typeFilter, setTypeFilter] = useState<'all' | PharmaReturnType>('all');
   const [collectorFilter, setCollectorFilter] = useState<string>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -133,7 +136,7 @@ export function ReturnsHubView({
   const [invReturnOpen, setInvReturnOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
-  const [returnType, setReturnType] = useState<PharmaReturnType>('sales_return');
+  const [returnType, setReturnType] = useState<PharmaReturnType>(fixedReturnType);
   const [returnDate, setReturnDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [company, setCompany] = useState(companies[0] || 'GENERAL');
   const [partyName, setPartyName] = useState('');
@@ -163,11 +166,13 @@ export function ReturnsHubView({
   const [verifying, setVerifying] = useState(false);
   const [verifyErr, setVerifyErr] = useState<string | null>(null);
 
+  // Filter strictly by mode (Sales Return = SRN only; Transfer Out = Company Return / PRN only)
   // Employees only see their own submitted pickup entries
   const scopedReturns = useMemo(() => {
-    if (canManage) return returnsList;
-    return returnsList.filter((r) => r.createdBy === actor.uid);
-  }, [returnsList, canManage, actor.uid]);
+    const byType = returnsList.filter((r) => r.returnType === fixedReturnType);
+    if (canManage) return byType;
+    return byType.filter((r) => r.createdBy === actor.uid);
+  }, [returnsList, fixedReturnType, canManage, actor.uid]);
 
   const collectors = useMemo(() => {
     const s = new Set<string>();
@@ -211,7 +216,6 @@ export function ReturnsHubView({
       if (workflowTab === 'pending' && r.status !== 'pending') return false;
       if (workflowTab === 'approved' && r.status !== 'approved' && r.status !== 'settled') return false;
       if (workflowTab === 'rejected' && r.status !== 'rejected') return false;
-      if (typeFilter !== 'all' && r.returnType !== typeFilter) return false;
       const col = (r.collectedByName || r.createdByName || '').trim();
       if (collectorFilter !== 'all' && col !== collectorFilter) return false;
       if (fromDate && r.returnDate < fromDate) return false;
@@ -221,7 +225,7 @@ export function ReturnsHubView({
         .toLowerCase()
         .includes(q);
     });
-  }, [scopedReturns, workflowTab, typeFilter, collectorFilter, fromDate, toDate, searchQuery]);
+  }, [scopedReturns, workflowTab, collectorFilter, fromDate, toDate, searchQuery]);
 
   const filteredTotal = useMemo(
     () => filtered.reduce((acc, r) => acc + (Number(r.totalAmount) || 0), 0),
@@ -300,6 +304,7 @@ export function ReturnsHubView({
 
   const openPickupModal = () => {
     setErrMsg(null);
+    setReturnType(fixedReturnType);
     const first = products[0];
     setProdId(first?.id || '');
     setManualProdCode('');
@@ -534,10 +539,16 @@ export function ReturnsHubView({
           </div>
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              {companyName} — Return Pickup &amp; Warehouse Verification
+              {isTransferOutMode
+                ? `${companyName} — Transfer Out (Company Return / PRN)`
+                : `${companyName} — Sales Return (SRN) & Warehouse Verification`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Mobile / PC pickup stays <strong>PENDING (not in ERP)</strong> until Warehouse Incharge or Admin verifies &amp; approves. On approval, stock &amp; party credit note auto-adjust into ERP.
+              {isTransferOutMode ? (
+                <>Company ko wapas bhejne wala stock (<strong>Transfer Out / PRN</strong>) yahan record aur approve hota hai.</>
+              ) : (
+                <>Mobile / PC sales return pickup <strong>PENDING</strong> rehta hai jab tak Warehouse Incharge ya Admin verify &amp; approve na karein. Company return ab alag <strong>Transfer Out</strong> menu mein hai.</>
+              )}
             </p>
           </div>
         </div>
@@ -560,21 +571,23 @@ export function ReturnsHubView({
             <Printer className="w-3.5 h-3.5" />
             <span>Print Report</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setInvReturnOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>+ Invoice-Wise Return</span>
-          </button>
+          {!isTransferOutMode && (
+            <button
+              type="button"
+              onClick={() => setInvReturnOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>+ Invoice-Wise Return</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={openPickupModal}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800"
           >
             <Plus className="w-4 h-4" />
-            <span>New Return Pickup</span>
+            <span>{isTransferOutMode ? 'New Transfer Out (PRN)' : 'New Sales Return Pickup'}</span>
           </button>
         </div>
       </div>
@@ -702,19 +715,10 @@ export function ReturnsHubView({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search SRN/PRN, party, item, batch, boy..."
+                placeholder={isTransferOutMode ? 'Search PRN, company, item, batch...' : 'Search SRN, party, item, batch, boy...'}
                 className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
               />
             </div>
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as 'all' | PharmaReturnType)}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="all">All Types</option>
-              <option value="sales_return">Sales Return (SRN)</option>
-              <option value="company_return">Company Return (PRN)</option>
-            </select>
             <select
               value={collectorFilter}
               onChange={(e) => setCollectorFilter(e.target.value)}
@@ -966,17 +970,12 @@ export function ReturnsHubView({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Return Type</label>
-                  <select
-                    value={returnType}
-                    onChange={(e) => setReturnType(e.target.value as PharmaReturnType)}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="sales_return">Party Return (SRN)</option>
-                    <option value="company_return">Company Return (PRN)</option>
-                  </select>
+                  <div className="w-full px-2.5 py-2 border border-slate-200 rounded-lg bg-slate-50 font-semibold text-slate-800">
+                    {isTransferOutMode ? 'Transfer Out / Company Return (PRN)' : 'Sales Return (SRN)'}
+                  </div>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Pickup Date</label>
+                  <label className="block font-semibold text-slate-700 mb-1">{isTransferOutMode ? 'Transfer Date' : 'Pickup Date'}</label>
                   <input
                     type="date"
                     required

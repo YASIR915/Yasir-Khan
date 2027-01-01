@@ -515,8 +515,12 @@ const MODULE_RICH_META: Record<
     keywords: ['reorder', 'auto reorder', 'purchase plan', 'purchase planning', 'out of stock', 'stock cover', 'dead stock', 'fast moving', 'p3'],
   },
   returns_hub: {
-    subtitle: 'Mobile/PC return pickup (pending) -> Warehouse/Admin verify & auto-adjust into ERP stock & ledger',
-    keywords: ['sales return', 'return pickup', 'pending return', 'warehouse verify', 'expiry return', 'company return', 'credit note', 'debit note', 'srn', 'prn', 'damaged', 'k3'],
+    subtitle: 'Mobile/PC sales return pickup (pending) -> Warehouse/Admin verify & auto-adjust into ERP stock & credit note',
+    keywords: ['sales return', 'return pickup', 'pending return', 'warehouse verify', 'expiry return', 'credit note', 'srn', 'damaged', 'k3'],
+  },
+  transfer_out: {
+    subtitle: 'Company Return / Transfer Out (PRN) — send expired, damaged or excess stock back to company',
+    keywords: ['transfer out', 'company return', 'purchase return', 'prn', 'debit note', 'stock return', 'k4'],
   },
   pdc_tracker: {
     subtitle: 'Post-dated cheques received & issued with clearing alerts and bounce tracking',

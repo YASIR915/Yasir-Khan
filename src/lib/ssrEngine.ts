@@ -473,7 +473,9 @@ export function buildSsrReport(params: BuildSsrReportParams): SsrReportResult {
     if (!passesScope(pr.prodCode, comp)) continue;
     const iso = normalizeIsoDate(pr.returnDate);
     const mKey = iso.slice(0, 7);
-    if (!inSelectedWindow(iso, mKey)) continue;
+    const isPrevMonth = Boolean(previousMonthKey) && mKey === previousMonthKey;
+    const isInWindow = inSelectedWindow(iso, mKey);
+    if (!isInWindow && !isPrevMonth) continue;
 
     // Avoid double-counting if this return is already represented by a negative distribution sale row
     if (pr.returnNumber && returnRefsSeen.has(`${pr.prodCode}::${pr.returnNumber.trim().toUpperCase()}`)) {
@@ -488,6 +490,11 @@ export function buildSsrReport(params: BuildSsrReportParams): SsrReportResult {
     const savedTp = rateMap.get(pr.prodCode)?.tpRate;
     const row = ensureRow(pr.prodCode, pr.prodName || '', comp, savedTp || pr.rate || 0);
     const unitTp = savedTp && savedTp > 0 ? savedTp : pr.rate > 0 ? pr.rate : row.tpRate;
+
+    if (isPrevMonth && pr.returnType !== 'company_return') {
+      row.lastMonthQty -= qty;
+    }
+    if (!isInWindow) continue;
 
     if (pr.returnType === 'company_return') {
       row.transferredQty += qty;

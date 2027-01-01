@@ -3,41 +3,77 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  Building2,
   Calendar,
+  CalendarDays,
   CalendarRange,
   Check,
   Copy,
   Download,
   FileBarChart2,
+  MapPin,
+  PhoneCall,
   Printer,
   Search,
   ShieldAlert,
+  ShoppingCart,
   TrendingDown,
   Upload,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import {
+  buildAllSalesRegister,
+  buildAreaSummaryReport,
   buildBlockInvestmentReport,
+  buildCompanySummaryReport,
   buildCustomerStatement,
   buildDailyReport,
   buildDropUpDownReport,
   buildExpiryIntimationReport,
   buildMonthlyReport,
   buildPartyMonthlyClosing,
+  buildRecoveryActionReport,
+  buildSalesmanSummaryReport,
+  buildWeeklySummaryReport,
+  computeSalesBreakdown,
+  filterReportsInputBySaleScope,
+  formatCompanyExpiryClaimText,
   formatExpiryIntimationText,
   getAvailableReportDates,
+  getExpiryProductSummary,
   resolveComparisonPeriods,
+  SALE_SCOPE_LABELS,
   type BlockReason,
   type ComparisonPreset,
   type DevotechReportsInput,
   type ExpiryBucket,
+  type RecoveryPriority,
+  type SaleScope,
   type TrendStatus,
 } from '../../lib/devotechReportsEngine';
+import {
+  AllSalesRegisterPanel,
+  AreaSummaryPanel,
+  CompanySummaryPanel,
+  PeriodFilterBar,
+  RecoveryActionPanel,
+  SalesmanSummaryPanel,
+  WeeklySummaryPanel,
+  resolvePeriodRange,
+  type PeriodPreset,
+} from './DevotechExtendedReports';
 import type { ModuleId } from '../../types/erp';
 
 type ReportTab =
   | 'daily'
+  | 'weekly'
   | 'monthly'
+  | 'recovery_action'
+  | 'salesman'
+  | 'area'
+  | 'company'
+  | 'all_sales'
   | 'customer_ledger'
   | 'block_investment'
   | 'expiry_intimation'
@@ -71,12 +107,18 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
 
 const TABS: Array<{ id: ReportTab; label: string; icon: typeof FileBarChart2 }> = [
   { id: 'daily', label: 'Daily Report', icon: Calendar },
+  { id: 'weekly', label: 'Weekly Summary', icon: CalendarDays },
   { id: 'monthly', label: 'Monthly Report', icon: CalendarRange },
+  { id: 'recovery_action', label: 'Recovery Follow-Up', icon: PhoneCall },
+  { id: 'salesman', label: 'Salesman-wise', icon: UserCheck },
+  { id: 'area', label: 'Area / City-wise', icon: MapPin },
+  { id: 'company', label: 'Company-wise', icon: Building2 },
+  { id: 'all_sales', label: 'All Sales', icon: ShoppingCart },
   { id: 'customer_ledger', label: 'Customer Ledger', icon: Users },
   { id: 'block_investment', label: 'Block Investment', icon: ShieldAlert },
   { id: 'expiry_intimation', label: 'Expiry Intimation', icon: AlertTriangle },
-  { id: 'monthly_closing', label: 'Party Monthly Closing', icon: FileBarChart2 },
-  { id: 'drop_up_down', label: 'Party / Comp Drop Up Down', icon: TrendingDown },
+  { id: 'monthly_closing', label: 'Party Closing', icon: FileBarChart2 },
+  { id: 'drop_up_down', label: 'Drop Up Down', icon: TrendingDown },
 ];
 
 export function DevotechReportsView({
@@ -89,6 +131,7 @@ export function DevotechReportsView({
   const [tab, setTab] = useState<ReportTab>('daily');
 
   // Shared filters
+  const [saleScope, setSaleScope] = useState<SaleScope>('all');
   const [dailyDate, setDailyDate] = useState<string>(avail.latestDate);
   const [monthlyKey, setMonthlyKey] = useState<string>(avail.latestMonth);
   const [search, setSearch] = useState('');
@@ -107,15 +150,34 @@ export function DevotechReportsView({
   const [blockReason, setBlockReason] = useState<BlockReason | 'all'>('all');
   const [blockMinBal, setBlockMinBal] = useState(1000);
 
+  // Extended report shared period & filters
+  const [extPreset, setExtPreset] = useState<PeriodPreset>('this_month');
+  const [extFrom, setExtFrom] = useState<string>(`${avail.latestMonth}-01`);
+  const [extTo, setExtTo] = useState<string>(avail.latestDate);
+  const [areaGranularity, setAreaGranularity] = useState<'area' | 'city'>('area');
+  const [recMinBal, setRecMinBal] = useState<number>(1000);
+  const [recPriority, setRecPriority] = useState<RecoveryPriority | 'all'>('all');
+  const [salesMode, setSalesMode] = useState<'items' | 'invoices'>('invoices');
+  const [salesComp, setSalesComp] = useState('ALL');
+  const [salesSm, setSalesSm] = useState('ALL');
+  const [salesArea, setSalesArea] = useState('ALL');
+
   // Expiry Intimation
   const [expWindow, setExpWindow] = useState<ExpiryBucket | 'all_risk'>('all_risk');
   const [expCompany, setExpCompany] = useState('ALL');
   const [expOnlyPos, setExpOnlyPos] = useState(true);
+  const [expViewMode, setExpViewMode] = useState<'batches' | 'products'>('batches');
   const [copiedExp, setCopiedExp] = useState(false);
+  const [copiedClaimComp, setCopiedClaimComp] = useState<string | null>(null);
 
   // Party Monthly Closing
   const [closingStatus, setClosingStatus] = useState<'all' | 'Due' | 'Over Limit' | 'Advance' | 'Clear'>('all');
   const [closingOnlyActive, setClosingOnlyActive] = useState(true);
+
+  const [extActiveFrom, extActiveTo] = useMemo(
+    () => resolvePeriodRange(extPreset, avail.latestDate, extFrom, extTo),
+    [extPreset, avail.latestDate, extFrom, extTo]
+  );
 
   // Drop Up Down
   const [dropMode, setDropMode] = useState<'company' | 'party'>('company');
@@ -135,25 +197,49 @@ export function DevotechReportsView({
   const effectiveDailyDate = dailyDate || avail.latestDate;
   const effectiveMonthlyKey = monthlyKey || avail.latestMonth;
 
+  const scopedData = useMemo(
+    () => filterReportsInputBySaleScope(data, saleScope),
+    [data, saleScope]
+  );
+
+  const [bdFrom, bdTo, bdLabel] = useMemo((): [string, string, string] => {
+    if (tab === 'daily') return [effectiveDailyDate, effectiveDailyDate, effectiveDailyDate];
+    if (tab === 'monthly' || tab === 'monthly_closing') {
+      return [`${effectiveMonthlyKey}-01`, `${effectiveMonthlyKey}-31`, effectiveMonthlyKey];
+    }
+    if (tab === 'weekly' || tab === 'salesman' || tab === 'area' || tab === 'company' || tab === 'all_sales' || tab === 'recovery_action') {
+      return [extActiveFrom, extActiveTo, `${extActiveFrom} → ${extActiveTo}`];
+    }
+    if (tab === 'drop_up_down') {
+      return [activePeriodB[0], activePeriodB[1], `${activePeriodB[0]} → ${activePeriodB[1]}`];
+    }
+    return [`${effectiveMonthlyKey}-01`, `${effectiveMonthlyKey}-31`, effectiveMonthlyKey];
+  }, [tab, effectiveDailyDate, effectiveMonthlyKey, extActiveFrom, extActiveTo, activePeriodB]);
+
+  const salesBreakdown = useMemo(
+    () => computeSalesBreakdown(data, bdFrom, bdTo),
+    [data, bdFrom, bdTo]
+  );
+
   // Report computations (memoized per active tab so switching is instant even on 58k records)
   const dailyReport = useMemo(
-    () => (tab === 'daily' ? buildDailyReport(data, effectiveDailyDate) : null),
-    [tab, data, effectiveDailyDate]
+    () => (tab === 'daily' ? buildDailyReport(scopedData, effectiveDailyDate) : null),
+    [tab, scopedData, effectiveDailyDate]
   );
   const monthlyReport = useMemo(
-    () => (tab === 'monthly' ? buildMonthlyReport(data, effectiveMonthlyKey) : null),
-    [tab, data, effectiveMonthlyKey]
+    () => (tab === 'monthly' ? buildMonthlyReport(scopedData, effectiveMonthlyKey) : null),
+    [tab, scopedData, effectiveMonthlyKey]
   );
   const customerStmt = useMemo(
     () =>
       tab === 'customer_ledger'
-        ? buildCustomerStatement(data, selectedPartyCode, ledgerFrom, ledgerTo)
+        ? buildCustomerStatement(scopedData, selectedPartyCode, ledgerFrom, ledgerTo)
         : null,
-    [tab, data, selectedPartyCode, ledgerFrom, ledgerTo]
+    [tab, scopedData, selectedPartyCode, ledgerFrom, ledgerTo]
   );
   const blockReport = useMemo(
-    () => (tab === 'block_investment' ? buildBlockInvestmentReport(data, blockMinBal) : null),
-    [tab, data, blockMinBal]
+    () => (tab === 'block_investment' ? buildBlockInvestmentReport(scopedData, blockMinBal) : null),
+    [tab, scopedData, blockMinBal]
   );
   const expiryReport = useMemo(
     () =>
@@ -167,15 +253,15 @@ export function DevotechReportsView({
     [tab, data.stockBatches, avail.latestDate, expWindow, expCompany, expOnlyPos]
   );
   const closingReport = useMemo(
-    () => (tab === 'monthly_closing' ? buildPartyMonthlyClosing(data, effectiveMonthlyKey) : null),
-    [tab, data, effectiveMonthlyKey]
+    () => (tab === 'monthly_closing' ? buildPartyMonthlyClosing(scopedData, effectiveMonthlyKey) : null),
+    [tab, scopedData, effectiveMonthlyKey]
   );
   const dropReport = useMemo(
     () =>
       tab === 'drop_up_down'
-        ? buildDropUpDownReport(data.distributionSales, dropMode, activePeriodA, activePeriodB)
+        ? buildDropUpDownReport(scopedData.distributionSales, dropMode, activePeriodA, activePeriodB)
         : null,
-    [tab, data.distributionSales, dropMode, activePeriodA, activePeriodB]
+    [tab, scopedData.distributionSales, dropMode, activePeriodA, activePeriodB]
   );
 
   const uniqueCompanies = useMemo(() => {
@@ -246,15 +332,84 @@ export function DevotechReportsView({
         ['Name', 'Info', `Prev (${activePeriodA[0]}..${activePeriodA[1]})`, `Curr (${activePeriodB[0]}..${activePeriodB[1]})`, 'Diff', '% Change', 'Unit Diff', 'Status'],
         dropReport.rows.map((r) => [r.label, r.subLabel, r.prevValue, r.currValue, r.diffValue, r.pctChange ?? '', r.unitDiff, r.status])
       );
+    } else if (tab === 'weekly') {
+      const r = buildWeeklySummaryReport(scopedData, extActiveFrom, extActiveTo);
+      downloadCsv(
+        `weekly-summary-${avail.latestDate}.csv`,
+        ['Week', 'Dates', 'Invoices', 'Active Parties', 'Invoiced Sales', 'Returns', 'After Return', 'Recovery', 'Col %', 'WoW %', 'Purchases', 'Expenses'],
+        r.weeks.map((w) => [w.label, w.rangeLabel, w.invoices, w.activeParties, w.grossSales, w.returnsAmount, w.afterReturnSales, w.recoveryAmount, w.collectionPct, w.wowSalesPct ?? '', w.purchaseAmount, w.expenseAmount])
+      );
+    } else if (tab === 'salesman') {
+      const r = buildSalesmanSummaryReport(scopedData, extActiveFrom, extActiveTo);
+      downloadCsv(
+        `salesman-summary-${avail.latestDate}.csv`,
+        ['Salesman', 'Top Area', 'Invoices', 'Parties', 'Gross Sales', 'Returns', 'Net Sales', 'Recovery', 'Rec %', 'Shortfall', 'Share %', 'Rating'],
+        r.rows.map((s) => [s.salesman, s.topArea, s.invoices, s.activeParties, s.grossSales, s.returnsAmount, s.netSales, s.recoveryAmount, s.recoveryPct, s.shortfall, s.sharePct, s.rating])
+      );
+    } else if (tab === 'area') {
+      const r = buildAreaSummaryReport(scopedData, extActiveFrom, extActiveTo, areaGranularity);
+      downloadCsv(
+        `${areaGranularity}-summary-${avail.latestDate}.csv`,
+        ['Area', 'City', 'Top Salesman', 'Parties', 'Active Parties', 'Invoices', 'Net Sales', 'Returns', 'Recovery', 'Rec %', 'Receivable', 'Stuck Bal'],
+        r.rows.map((a) => [a.area, a.city, a.topSalesman, a.partyCount, a.activeParties, a.invoices, a.netSales, a.returnsAmount, a.recoveryAmount, a.recoveryPct, a.receivableBalance, a.stuckBalance])
+      );
+    } else if (tab === 'company') {
+      const r = buildCompanySummaryReport(scopedData, extActiveFrom, extActiveTo, avail.latestDate);
+      downloadCsv(
+        `company-summary-${avail.latestDate}.csv`,
+        ['Company', 'Top Product', 'Parties', 'Units', 'Bonus', 'Discount', 'Disc %', 'Net Sales', 'Returns', 'After Return', 'Share %', 'Expiry Risk'],
+        r.rows.map((c) => [c.company, c.topProduct, c.partiesCovered, c.units, c.bonus, c.discount, c.discountPct, c.netSales, c.returnsAmount, c.afterReturnNet, c.sharePct, c.expiryRiskValue])
+      );
+    } else if (tab === 'recovery_action') {
+      const r = buildRecoveryActionReport(scopedData, extActiveFrom, extActiveTo, recMinBal);
+      downloadCsv(
+        `recovery-followup-${avail.latestDate}.csv`,
+        ['Priority', 'Code', 'Party Name', 'Phone', 'Area', 'Salesman', 'Pending', 'Credit Limit', 'Period Recovery', 'Last Recovery', 'Action Note'],
+        r.rows.map((x) => [x.priority, x.custCode, x.custName, x.phone, x.area, x.salesmanName, x.balance, x.creditLimit, x.periodRecovery, x.lastRecoveryDate, x.actionNote])
+      );
+    } else if (tab === 'all_sales') {
+      const r = buildAllSalesRegister(scopedData, {
+        mode: salesMode,
+        fromIso: extActiveFrom,
+        toIso: extActiveTo,
+        company: salesComp,
+        salesman: salesSm,
+        area: salesArea,
+        search,
+      });
+      if (salesMode === 'invoices') {
+        downloadCsv(
+          `all-sales-invoices-${avail.latestDate}.csv`,
+          ['Date', 'Invoice #', 'Code', 'Party', 'Area', 'Salesman', 'Items', 'Units', 'Bonus', 'Amount'],
+          r.invoiceRows.map((i) => [i.date, i.invoiceNumber, i.partyCode, i.customerName, i.area, i.salesman, i.itemCount, i.units, i.bonus, i.totalAmount])
+        );
+      } else {
+        downloadCsv(
+          `all-sales-items-${avail.latestDate}.csv`,
+          ['Date', 'Invoice #', 'Company', 'Code', 'Party', 'Area', 'Salesman', 'Product', 'Batch', 'Units', 'Bonus', 'Rate', 'Discount', 'Net Value'],
+          r.itemRows.map((i) => [i.date, i.invoiceNo, i.company, i.custCode, i.custName, i.area, i.salesman, i.prodName, i.batch, i.units, i.bonus, i.rate, i.discount, i.netValue])
+        );
+      }
     }
   };
 
   const handleCopyExpiry = async () => {
     if (!expiryReport) return;
-    const text = formatExpiryIntimationText(companyName, expiryReport, 60);
+    const text =
+      expCompany !== 'ALL'
+        ? formatCompanyExpiryClaimText(companyName, expCompany, expiryReport, 80)
+        : formatExpiryIntimationText(companyName, expiryReport, 60);
     await navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedExp(true);
     setTimeout(() => setCopiedExp(false), 2000);
+  };
+
+  const handleCopyCompanyClaim = async (targetComp: string) => {
+    if (!expiryReport) return;
+    const text = formatCompanyExpiryClaimText(companyName, targetComp, expiryReport, 80);
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedClaimComp(targetComp);
+    setTimeout(() => setCopiedClaimComp(null), 1800);
   };
 
   return (
@@ -328,6 +483,74 @@ export function DevotechReportsView({
         })}
       </nav>
 
+      {/* Devotech AccountOn Filter & Reconciliation Strip */}
+      <section className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 print:hidden">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mr-1">Sale Type:</span>
+          {(['excl_fake', 'party_only', 'all'] as SaleScope[]).map((sc) => (
+            <button
+              key={sc}
+              type="button"
+              onClick={() => setSaleScope(sc)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
+                saleScope === sc
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {SALE_SCOPE_LABELS[sc]}
+            </button>
+          ))}
+          <select
+            aria-label="Specific AccountOn filter"
+            value={(['med_rep', 'fake', 'saleman'] as SaleScope[]).includes(saleScope) ? saleScope : ''}
+            onChange={(e) => {
+              const v = e.target.value as SaleScope | '';
+              if (v) setSaleScope(v);
+            }}
+            className={`px-2 py-1 text-xs rounded-md border font-semibold ${
+              (['med_rep', 'fake', 'saleman'] as SaleScope[]).includes(saleScope)
+                ? 'bg-amber-50 border-amber-400 text-amber-900'
+                : 'bg-white border-slate-300 text-slate-600'
+            }`}
+          >
+            <option value="">More filters...</option>
+            <option value="med_rep">Med.Rep. Only</option>
+            <option value="fake">Fake Only</option>
+            <option value="saleman">Saleman Only</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-slate-600">
+          <span className="font-mono text-slate-400">{bdLabel}:</span>
+          <span>Party: <strong className="text-slate-900">{fmtPkr(salesBreakdown.party)}</strong></span>
+          <span>Med.Rep: <strong className="text-slate-900">{fmtPkr(salesBreakdown.medRep)}</strong></span>
+          {salesBreakdown.saleman > 0 && (
+            <span>Saleman: <strong className="text-slate-900">{fmtPkr(salesBreakdown.saleman)}</strong></span>
+          )}
+          <span className={saleScope === 'excl_fake' || saleScope === 'party_only' ? 'text-rose-700 line-through' : 'text-rose-700'}>
+            Fake: <strong>{fmtPkr(salesBreakdown.fake)}</strong>
+          </span>
+          <span className="text-rose-700">Returns: <strong>{fmtPkr(salesBreakdown.returnsTotal)}</strong></span>
+          <span className="text-emerald-700 font-semibold">
+            After Ret ({SALE_SCOPE_LABELS[saleScope]}):{' '}
+            {fmtPkr(
+              (saleScope === 'party_only'
+                ? salesBreakdown.party
+                : saleScope === 'excl_fake'
+                  ? salesBreakdown.exclFake
+                  : saleScope === 'med_rep'
+                    ? salesBreakdown.medRep
+                    : saleScope === 'fake'
+                      ? salesBreakdown.fake
+                      : saleScope === 'saleman'
+                        ? salesBreakdown.saleman
+                        : salesBreakdown.allTotal) - salesBreakdown.returnsTotal
+            )}
+          </span>
+        </div>
+      </section>
+
       {/* TAB 1: DAILY REPORT */}
       {tab === 'daily' && dailyReport && (
         <div className="space-y-4">
@@ -358,7 +581,7 @@ export function DevotechReportsView({
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3">
-            <KpiCard label="Net Sales" value={fmtPkr(dailyReport.kpis.netSales)} sub={`${dailyReport.kpis.invoiceCount} invoices · ${dailyReport.kpis.activeParties} parties`} tone="dark" />
+            <KpiCard label={`Invoiced Sales (${SALE_SCOPE_LABELS[saleScope]})`} value={fmtPkr(dailyReport.kpis.netSales)} sub={`${dailyReport.kpis.invoiceCount} invoices · ${dailyReport.kpis.activeParties} parties`} tone="dark" />
             <KpiCard label="Sales Returns" value={fmtPkr(dailyReport.kpis.returnsAmount)} sub={`${dailyReport.kpis.returnsCount} returns`} tone="rose" />
             <KpiCard label="After Return" value={fmtPkr(dailyReport.kpis.afterReturnSales)} sub={`${dailyReport.kpis.totalUnits} u + ${dailyReport.kpis.totalBonus} b`} tone="emerald" />
             <KpiCard label="Recoveries" value={fmtPkr(dailyReport.kpis.recoveryAmount)} sub={`${dailyReport.kpis.recoveryVoucherCount} CRVs`} tone="blue" />
@@ -465,7 +688,7 @@ export function DevotechReportsView({
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3">
-            <KpiCard label="Net Sales" value={fmtPkr(monthlyReport.kpis.netSales)} sub={`${monthlyReport.kpis.invoiceCount} invoices · Avg ${fmtPkr(monthlyReport.kpis.avgInvoiceValue)}`} tone="dark" />
+            <KpiCard label={`Invoiced Sales (${SALE_SCOPE_LABELS[saleScope]})`} value={fmtPkr(monthlyReport.kpis.netSales)} sub={`${monthlyReport.kpis.invoiceCount} invoices · Avg ${fmtPkr(monthlyReport.kpis.avgInvoiceValue)}`} tone="dark" />
             <KpiCard label="Returns" value={fmtPkr(monthlyReport.kpis.returnsAmount)} sub={`After: ${fmtPkr(monthlyReport.kpis.afterReturnSales)}`} tone="rose" />
             <KpiCard label="Recoveries" value={fmtPkr(monthlyReport.kpis.recoveryAmount)} sub={`Collection: ${monthlyReport.kpis.collectionPct}%`} tone="emerald" />
             <KpiCard label="Purchases" value={fmtPkr(monthlyReport.kpis.purchaseAmount)} sub="Company GRNs" />
@@ -763,11 +986,11 @@ export function DevotechReportsView({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800"
               >
                 {copiedExp ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedExp ? 'Copied!' : 'Copy Intimation Text'}</span>
+                <span>{copiedExp ? 'Copied!' : expCompany !== 'ALL' ? 'Copy Claim Letter' : 'Copy Intimation Text'}</span>
               </button>
             </div>
 
-            <TableCard title={`Company Expiry Risk Summary (${expiryReport.byCompany.length})`}>
+            <TableCard title={`Company Expiry Risk Summary (${expiryReport.byCompany.length}) — click company to filter or copy claim`}>
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 text-slate-600 sticky top-0">
                   <tr>
@@ -776,58 +999,127 @@ export function DevotechReportsView({
                     <th className="text-right px-2 py-2 font-semibold">Expired</th>
                     <th className="text-right px-2 py-2 font-semibold">0–90 Days</th>
                     <th className="text-right px-2 py-2 font-semibold">91–180 Days</th>
-                    <th className="text-right px-3 py-2 font-semibold">Total Risk</th>
+                    <th className="text-right px-2 py-2 font-semibold">Total Risk</th>
+                    <th className="text-right px-3 py-2 font-semibold print:hidden">Claim</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums">
-                  {expiryReport.byCompany.slice(0, 20).map((c) => (
-                    <tr key={c.company} className="hover:bg-slate-50 cursor-pointer" onClick={() => setExpCompany(c.company)}>
-                      <td className="px-3 py-1.5 font-medium text-slate-800">{c.company}</td>
+                  {expiryReport.byCompany.slice(0, 25).map((c) => (
+                    <tr key={c.company} className="hover:bg-slate-50">
+                      <td
+                        className="px-3 py-1.5 font-medium text-slate-800 cursor-pointer hover:text-blue-700"
+                        onClick={() => setExpCompany(c.company)}
+                      >
+                        {c.company}
+                      </td>
                       <td className="px-2 py-1.5 text-right">{c.batches}</td>
                       <td className="px-2 py-1.5 text-right text-rose-700">{fmtPkr(c.expiredValue)}</td>
                       <td className="px-2 py-1.5 text-right text-amber-700">{fmtPkr(c.days90Value)}</td>
                       <td className="px-2 py-1.5 text-right text-blue-700">{fmtPkr(c.days180Value)}</td>
-                      <td className="px-3 py-1.5 text-right font-bold">{fmtPkr(c.totalRiskValue)}</td>
+                      <td className="px-2 py-1.5 text-right font-bold">{fmtPkr(c.totalRiskValue)}</td>
+                      <td className="px-3 py-1.5 text-right print:hidden">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCompanyClaim(c.company)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[10px] font-semibold"
+                        >
+                          {copiedClaimComp === c.company ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedClaimComp === c.company ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </TableCard>
 
-            <TableCard title={`Expiry Intimation Batches (${filtered.length})`}>
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 text-slate-600 sticky top-0">
-                  <tr>
-                    <th className="text-left px-3 py-2 font-semibold">Company</th>
-                    <th className="text-left px-2 py-2 font-semibold">Product</th>
-                    <th className="text-left px-2 py-2 font-semibold">Batch</th>
-                    <th className="text-left px-2 py-2 font-semibold">Expiry</th>
-                    <th className="text-right px-2 py-2 font-semibold">Days</th>
-                    <th className="text-right px-2 py-2 font-semibold">Units+B</th>
-                    <th className="text-right px-2 py-2 font-semibold">TP</th>
-                    <th className="text-right px-3 py-2 font-semibold">Risk Value</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 tabular-nums">
-                  {limitRows(filtered).map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="px-3 py-1.5 text-slate-600 truncate max-w-[160px]">{r.company}</td>
-                      <td className="px-2 py-1.5 font-medium text-slate-900">{r.prodName}</td>
-                      <td className="px-2 py-1.5 font-mono text-slate-600">{r.batchCode}</td>
-                      <td className="px-2 py-1.5 font-mono">{r.expiryDate}</td>
-                      <td className={`px-2 py-1.5 text-right font-semibold ${r.daysLeft < 0 ? 'text-rose-700' : r.daysLeft <= 90 ? 'text-amber-700' : 'text-blue-700'}`}>
-                        {r.daysLeft < 0 ? `${r.daysLeft}d` : `${r.daysLeft}d`}
-                      </td>
-                      <td className="px-2 py-1.5 text-right">{r.closingUnits}{r.closingBonus > 0 ? `+${r.closingBonus}` : ''}</td>
-                      <td className="px-2 py-1.5 text-right text-slate-500">{fmtNum(r.rate)}</td>
-                      <td className="px-3 py-1.5 text-right font-semibold">{fmtPkr(r.valueAtRisk)}</td>
+            <div className="flex items-center gap-2 print:hidden">
+              <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setExpViewMode('batches')}
+                  className={`px-3 py-1.5 ${expViewMode === 'batches' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}`}
+                >
+                  Batch-wise ({filtered.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpViewMode('products')}
+                  className={`px-3 py-1.5 ${expViewMode === 'products' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}`}
+                >
+                  Product-wise Summary
+                </button>
+              </div>
+            </div>
+
+            {expViewMode === 'products' ? (() => {
+              const prodRows = getExpiryProductSummary({ ...expiryReport, rows: filtered });
+              return (
+                <TableCard title={`Product-wise Expiry Risk Summary (${prodRows.length} products)`}>
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-semibold">Company</th>
+                        <th className="text-left px-2 py-2 font-semibold">Product</th>
+                        <th className="text-right px-2 py-2 font-semibold">Batches</th>
+                        <th className="text-left px-2 py-2 font-semibold">Earliest Exp</th>
+                        <th className="text-right px-2 py-2 font-semibold">Total Units</th>
+                        <th className="text-right px-3 py-2 font-semibold">Total Risk Value</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                      {limitRows(prodRows).map((p) => (
+                        <tr key={`${p.company}-${p.prodCode}-${p.prodName}`} className="hover:bg-slate-50">
+                          <td className="px-3 py-1.5 text-slate-600 truncate max-w-[160px]">{p.company}</td>
+                          <td className="px-2 py-1.5 font-medium text-slate-900">{p.prodName}</td>
+                          <td className="px-2 py-1.5 text-right">{p.batchCount}</td>
+                          <td className="px-2 py-1.5 font-mono">{p.earliestExpiry}</td>
+                          <td className="px-2 py-1.5 text-right">{fmtNum(p.totalUnits)}</td>
+                          <td className="px-3 py-1.5 text-right font-semibold text-rose-700">{fmtPkr(p.totalRiskValue)}</td>
+                        </tr>
+                      ))}
+                      {prodRows.length === 0 && <EmptyRow cols={6} text="Is filter mein koi expiring product nahi." />}
+                    </tbody>
+                  </table>
+                  {prodRows.length > 150 && !showAllRows && <ShowAllButton total={prodRows.length} onClick={() => setShowAllRows(true)} />}
+                </TableCard>
+              );
+            })() : (
+              <TableCard title={`Expiry Intimation Batches (${filtered.length})`}>
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="text-left px-3 py-2 font-semibold">Company</th>
+                      <th className="text-left px-2 py-2 font-semibold">Product</th>
+                      <th className="text-left px-2 py-2 font-semibold">Batch</th>
+                      <th className="text-left px-2 py-2 font-semibold">Expiry</th>
+                      <th className="text-right px-2 py-2 font-semibold">Days</th>
+                      <th className="text-right px-2 py-2 font-semibold">Units+B</th>
+                      <th className="text-right px-2 py-2 font-semibold">TP</th>
+                      <th className="text-right px-3 py-2 font-semibold">Risk Value</th>
                     </tr>
-                  ))}
-                  {filtered.length === 0 && <EmptyRow cols={8} text="Is filter mein koi expiring batch nahi." />}
-                </tbody>
-              </table>
-              {filtered.length > 150 && !showAllRows && <ShowAllButton total={filtered.length} onClick={() => setShowAllRows(true)} />}
-            </TableCard>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {limitRows(filtered).map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-1.5 text-slate-600 truncate max-w-[160px]">{r.company}</td>
+                        <td className="px-2 py-1.5 font-medium text-slate-900">{r.prodName}</td>
+                        <td className="px-2 py-1.5 font-mono text-slate-600">{r.batchCode}</td>
+                        <td className="px-2 py-1.5 font-mono">{r.expiryDate}</td>
+                        <td className={`px-2 py-1.5 text-right font-semibold ${r.daysLeft < 0 ? 'text-rose-700' : r.daysLeft <= 90 ? 'text-amber-700' : 'text-blue-700'}`}>
+                          {`${r.daysLeft}d`}
+                        </td>
+                        <td className="px-2 py-1.5 text-right">{r.closingUnits}{r.closingBonus > 0 ? `+${r.closingBonus}` : ''}</td>
+                        <td className="px-2 py-1.5 text-right text-slate-500">{fmtNum(r.rate)}</td>
+                        <td className="px-3 py-1.5 text-right font-semibold">{fmtPkr(r.valueAtRisk)}</td>
+                      </tr>
+                    ))}
+                    {filtered.length === 0 && <EmptyRow cols={8} text="Is filter mein koi expiring batch nahi." />}
+                  </tbody>
+                </table>
+                {filtered.length > 150 && !showAllRows && <ShowAllButton total={filtered.length} onClick={() => setShowAllRows(true)} />}
+              </TableCard>
+            )}
           </div>
         );
       })()}
@@ -1036,6 +1328,190 @@ export function DevotechReportsView({
           </div>
         );
       })()}
+
+      {/* EXTENDED REPORTS: WEEKLY, SALESMAN, AREA/CITY, COMPANY, RECOVERY FOLLOW-UP, ALL SALES */}
+      {tab === 'weekly' && (
+        <WeeklySummaryPanel
+          data={scopedData}
+          fromIso={extActiveFrom}
+          toIso={extActiveTo}
+          filterBar={
+            <PeriodFilterBar
+              preset={extPreset}
+              onPresetChange={setExtPreset}
+              fromDate={extFrom}
+              toDate={extTo}
+              onFromChange={setExtFrom}
+              onToChange={setExtTo}
+            />
+          }
+        />
+      )}
+
+      {tab === 'salesman' && (
+        <SalesmanSummaryPanel
+          data={scopedData}
+          fromIso={extActiveFrom}
+          toIso={extActiveTo}
+          search={search}
+          filterBar={
+            <PeriodFilterBar
+              preset={extPreset}
+              onPresetChange={setExtPreset}
+              fromDate={extFrom}
+              toDate={extTo}
+              onFromChange={setExtFrom}
+              onToChange={setExtTo}
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="Salesman / top area..."
+            />
+          }
+        />
+      )}
+
+      {tab === 'area' && (
+        <AreaSummaryPanel
+          data={scopedData}
+          fromIso={extActiveFrom}
+          toIso={extActiveTo}
+          granularity={areaGranularity}
+          search={search}
+          showAllRows={showAllRows}
+          onShowAll={() => setShowAllRows(true)}
+          filterBar={
+            <PeriodFilterBar
+              preset={extPreset}
+              onPresetChange={setExtPreset}
+              fromDate={extFrom}
+              toDate={extTo}
+              onFromChange={setExtFrom}
+              onToChange={setExtTo}
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="Area / city / salesman..."
+              extra={
+                <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setAreaGranularity('area')}
+                    className={`px-2.5 py-1.5 ${areaGranularity === 'area' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}`}
+                  >
+                    Area / Route
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAreaGranularity('city')}
+                    className={`px-2.5 py-1.5 ${areaGranularity === 'city' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}`}
+                  >
+                    City-wise
+                  </button>
+                </div>
+              }
+            />
+          }
+        />
+      )}
+
+      {tab === 'company' && (
+        <CompanySummaryPanel
+          data={scopedData}
+          fromIso={extActiveFrom}
+          toIso={extActiveTo}
+          latestDate={avail.latestDate}
+          search={search}
+          showAllRows={showAllRows}
+          onShowAll={() => setShowAllRows(true)}
+          onOpenExpiryForCompany={(comp) => {
+            setExpCompany(comp);
+            setTab('expiry_intimation');
+            setShowAllRows(false);
+            setSearch('');
+          }}
+          filterBar={
+            <PeriodFilterBar
+              preset={extPreset}
+              onPresetChange={setExtPreset}
+              fromDate={extFrom}
+              toDate={extTo}
+              onFromChange={setExtFrom}
+              onToChange={setExtTo}
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="Company / top product..."
+            />
+          }
+        />
+      )}
+
+      {tab === 'recovery_action' && (
+        <RecoveryActionPanel
+          companyName={companyName}
+          data={scopedData}
+          fromIso={extActiveFrom}
+          toIso={extActiveTo}
+          search={search}
+          minBalance={recMinBal}
+          onMinBalanceChange={setRecMinBal}
+          priorityFilter={recPriority}
+          onPriorityFilterChange={setRecPriority}
+          showAllRows={showAllRows}
+          onShowAll={() => setShowAllRows(true)}
+          onOpenLedger={(code) => {
+            setSelectedPartyCode(code);
+            setTab('customer_ledger');
+            setShowAllRows(false);
+          }}
+          filterBar={
+            <PeriodFilterBar
+              preset={extPreset}
+              onPresetChange={setExtPreset}
+              fromDate={extFrom}
+              toDate={extTo}
+              onFromChange={setExtFrom}
+              onToChange={setExtTo}
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="Party / code / area / salesman..."
+            />
+          }
+        />
+      )}
+
+      {tab === 'all_sales' && (
+        <AllSalesRegisterPanel
+          data={scopedData}
+          mode={salesMode}
+          onModeChange={(m) => {
+            setSalesMode(m);
+            setShowAllRows(false);
+          }}
+          fromIso={extActiveFrom}
+          toIso={extActiveTo}
+          company={salesComp}
+          onCompanyChange={setSalesComp}
+          salesman={salesSm}
+          onSalesmanChange={setSalesSm}
+          area={salesArea}
+          onAreaChange={setSalesArea}
+          search={search}
+          showAllRows={showAllRows}
+          onShowAll={() => setShowAllRows(true)}
+          filterBar={
+            <PeriodFilterBar
+              preset={extPreset}
+              onPresetChange={setExtPreset}
+              fromDate={extFrom}
+              toDate={extTo}
+              onFromChange={setExtFrom}
+              onToChange={setExtTo}
+              search={search}
+              onSearchChange={setSearch}
+              searchPlaceholder="Invoice / party / product / batch..."
+            />
+          }
+        />
+      )}
     </div>
   );
 }

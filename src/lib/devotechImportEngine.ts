@@ -480,6 +480,9 @@ interface RawReturn {
 interface RawReturnItem {
   srid: string;
   sno: string;
+  origSno?: string;
+  itemid?: string;
+  batchid?: string;
   qty: number;
   bqty: number;
   amt: number;
@@ -495,6 +498,17 @@ interface RawCreditNote {
   amt: number;
   acntid: string;
   saleid: string;
+}
+
+interface RawCreditNoteItem {
+  cnid: string;
+  sno: string;
+  itemid?: string;
+  batchid?: string;
+  qty: number;
+  bqty: number;
+  amt: number;
+  rate: number;
 }
 
 interface RawPurchase {
@@ -633,6 +647,7 @@ export class DevotechDumpCollector {
   private readonly returns: RawReturn[] = [];
   private readonly returnItemsBySr = new Map<string, RawReturnItem[]>();
   private readonly creditNotes: RawCreditNote[] = [];
+  private readonly creditNoteItemsByCn = new Map<string, RawCreditNoteItem[]>();
   private readonly purchases: RawPurchase[] = [];
   private readonly crcptsMisc: RawCashReceiptMisc[] = [];
   private readonly cpymntsMisc: RawCashPaymentMisc[] = [];
@@ -933,6 +948,9 @@ export class DevotechDumpCollector {
         const row: RawReturnItem = {
           srid,
           sno: g('sno'),
+          origSno: g('origsno') || g('ssno') || g('salesno') || g('sale_sno') || g('isno') || undefined,
+          itemid: g('itemid') || g('item_id') || g('itid') || g('prodid') || undefined,
+          batchid: g('batchid') || g('batch_id') || undefined,
           qty: toNum(g('qty')),
           bqty: toNum(g('bqty')),
           amt: toNum(g('amt')),
@@ -956,6 +974,24 @@ export class DevotechDumpCollector {
           acntid: g('acntid'),
           saleid: g('saleid'),
         });
+        break;
+      }
+      case 'crnitems': {
+        const cnid = g('typeid') || g('cnid') || g('crnid') || g('crnoteid') || g('memoid') || g('nid');
+        if (!cnid) return;
+        const row: RawCreditNoteItem = {
+          cnid,
+          sno: g('sno') || g('srno') || '',
+          itemid: g('itemid') || g('item_id') || g('itid') || g('prodid') || undefined,
+          batchid: g('batchid') || g('batch_id') || undefined,
+          qty: toNum(g('qty') || g('qnty') || g('units')),
+          bqty: toNum(g('bqty') || g('bonus')),
+          amt: toNum(g('amt') || g('netamt') || g('amount') || g('total')),
+          rate: toNum(g('tp') || g('rate') || g('price')),
+        };
+        const list = this.creditNoteItemsByCn.get(cnid);
+        if (list) list.push(row);
+        else this.creditNoteItemsByCn.set(cnid, [row]);
         break;
       }
       case 'purc': {
@@ -1715,39 +1751,234 @@ export class DevotechDumpCollector {
       }
     }
 
-    // 9. Map Sales Returns & Credit Notes
+    // 9. Map Sales Returns & Credit Notes (item-level via sritems -> sitems so SSR & Company reports deduct exact qty/value)
     const pharmaReturns: PharmaReturn[] = [];
     for (const sr of this.returns) {
       if (!inRange(sr.date)) continue;
       const origSale = this.sales.get(sr.saleid);
       const partyId = origSale?.partyid || '';
       const partyName = partyId ? this.getHeadName(partyId) : `Sale #${sr.saleid}`;
-      const srLines = this.returnItemsBySr.get(sr.srid) || [];
-      const totalQty = srLines.reduce((acc, x) => acc + x.qty, 0);
-      pharmaReturns.push({
-        id: `devo_sr_${sr.srid}`,
-        orgId: ORG_ID,
-        returnNumber: `SRN-${sr.srid}`,
-        returnType: 'sales_return',
-        returnDate: sr.date || todayDate,
-        company: 'GENERAL',
-        partyName,
-        partyCode: partyId ? makeCode('P', partyId, this.parties.get(partyId)?.code) : undefined,
-        prodCode: 'MULTI',
-        prodName: `Devotech Sales Return (${sr.returnType || 'return'})`,
-        qty: round2(totalQty || 1),
-        rate: totalQty > 0 ? round2(sr.netamt / totalQty) : round2(sr.netamt),
-        totalAmount: round2(sr.netamt),
-        condition: 'resaleable',
-        status: 'settled',
-        refNo: origSale?.invno || sr.saleid,
-        remarks: sr.reason || undefined,
-        erpAdjusted: true,
-        createdBy,
-        createdByName: createdBy,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+      const partyCode = partyId ? makeCode('P', partyId, this.parties.get(partyId)?.code) : undefined;
+      const refNo = origSale?.invno || sr.saleid;
+      const origLines = this.saleItemsBySale.get(sr.saleid) || [];
+      const origBySno = new Map<string, RawSaleItem>();
+      origLines.forEach((ol) => {
+        if (ol.sno) origBySno.set(String(ol.sno).trim(), ol);
       });
+
+      const srLines = this.returnItemsBySr.get(sr.srid) || [];
+      const isFullReturn = sr.returnType.trim().toLowerCase() === 'full';
+      const returnRemarks = [sr.returnType ? `type:${sr.returnType}` : '', sr.reason].filter(Boolean).join(' · ') || undefined;
+      const srNet = round2(sr.netamt);
+
+      if (srLines.length > 0) {
+        const rawAmtSum = srLines.reduce((acc, x) => acc + Math.max(0, x.amt), 0);
+        const scale = rawAmtSum > 0.01 && Math.abs(rawAmtSum - srNet) > 0.05 ? srNet / rawAmtSum : 1;
+        let runningAmt = 0;
+        const usedOrigIndexes = new Set<number>();
+        const matchOrigLine = (ln: RawReturnItem, idx: number): RawSaleItem | undefined => {
+          if (origLines.length === 0) return undefined;
+          if (origLines.length === 1) return origLines[0];
+
+          const lnQty = Math.max(0, ln.qty);
+          const lnRate = lnQty > 0 ? Math.max(0, ln.amt) / lnQty : 0;
+          const rateClose = (ol: RawSaleItem): boolean => {
+            if (ol.qty <= 0 || lnRate <= 0) return false;
+            const olRate = ol.amt / ol.qty;
+            return Math.abs(olRate - lnRate) <= Math.max(0.5, olRate * 0.03);
+          };
+
+          // 1) Explicit itemid FK (best match by unit rate if same item appears multiple times)
+          if (ln.itemid) {
+            const byItem = origLines
+              .map((ol, i) => ({ ol, i }))
+              .filter((x) => x.ol.itemid === ln.itemid);
+            if (byItem.length === 1) {
+              usedOrigIndexes.add(byItem[0].i);
+              return byItem[0].ol;
+            }
+            if (byItem.length > 1) {
+              byItem.sort((a, b) => {
+                const aUsed = usedOrigIndexes.has(a.i) ? 1 : 0;
+                const bUsed = usedOrigIndexes.has(b.i) ? 1 : 0;
+                if (aUsed !== bUsed) return aUsed - bUsed;
+                const ar = a.ol.qty > 0 ? Math.abs(a.ol.amt / a.ol.qty - lnRate) : Number.MAX_SAFE_INTEGER;
+                const br = b.ol.qty > 0 ? Math.abs(b.ol.amt / b.ol.qty - lnRate) : Number.MAX_SAFE_INTEGER;
+                return ar - br;
+              });
+              usedOrigIndexes.add(byItem[0].i);
+              return byItem[0].ol;
+            }
+          }
+
+          // 2) Explicit original sale line serial number
+          if (ln.origSno) {
+            const byOrigSno = origBySno.get(String(ln.origSno).trim());
+            if (byOrigSno) return byOrigSno;
+          }
+
+          // 3) Exact (qty, amt) match against invoice lines (handles Devotech sritems where sno is return-local 1..N)
+          const exactMatches = origLines
+            .map((ol, i) => ({ ol, i }))
+            .filter(
+              (x) =>
+                !usedOrigIndexes.has(x.i) &&
+                Math.abs(x.ol.qty - lnQty) <= 0.01 &&
+                Math.abs(x.ol.amt - ln.amt) <= Math.max(0.5, x.ol.amt * 0.01)
+            );
+          if (exactMatches.length > 0) {
+            usedOrigIndexes.add(exactMatches[0].i);
+            return exactMatches[0].ol;
+          }
+
+          // 4) Unit rate match with qty <= invoiced qty (prefer strict <= 0.5 exact-rate match before loose 3%)
+          const rateMatches = origLines
+            .map((ol, i) => ({ ol, i, diff: ol.qty > 0 ? Math.abs(ol.amt / ol.qty - lnRate) : Number.MAX_SAFE_INTEGER }))
+            .filter((x) => !usedOrigIndexes.has(x.i) && rateClose(x.ol) && lnQty <= x.ol.qty + 0.01);
+          if (rateMatches.length > 0) {
+            rateMatches.sort((a, b) => {
+              const aStrict = a.diff <= 0.5 ? 0 : 1;
+              const bStrict = b.diff <= 0.5 ? 0 : 1;
+              if (aStrict !== bStrict) return aStrict - bStrict;
+              return a.diff - b.diff;
+            });
+            usedOrigIndexes.add(rateMatches[0].i);
+            return rateMatches[0].ol;
+          }
+
+          // 5) Batch ID match
+          if (ln.batchid) {
+            const byBatch = origLines.find((ol) => ol.batchid === ln.batchid);
+            if (byBatch) return byBatch;
+          }
+
+          // 6) Safe fallback to sno / index only when unit rate does not contradict
+          const snoCand = ln.sno ? origBySno.get(String(ln.sno).trim()) : undefined;
+          if (snoCand && (lnRate <= 0 || rateClose(snoCand))) return snoCand;
+          const idxCand = origLines[idx];
+          if (idxCand && (lnRate <= 0 || rateClose(idxCand))) return idxCand;
+          return undefined;
+        };
+
+        srLines.forEach((ln, idx) => {
+          const origLine = matchOrigLine(ln, idx);
+          const itemId = ln.itemid || origLine?.itemid || '';
+          const batchId = ln.batchid || origLine?.batchid || '';
+          const it = itemId ? this.items.get(itemId) : undefined;
+          const batch = batchId ? this.batches.get(batchId) : undefined;
+          const company = it ? this.getCompanyForGroup(it.grpid, it.compname) : 'GENERAL';
+          const prodCode = it ? makeCode('ITM', it.itemid, it.code) : itemId ? `ITM-${itemId}` : 'MULTI';
+          const prodName = it?.itemfname || `Devotech Sales Return (${sr.returnType || 'return'})`;
+          const qty = round2(Math.max(0, ln.qty));
+          const isLast = idx === srLines.length - 1;
+          const lineAmt = isLast && scale !== 1 ? round2(srNet - runningAmt) : round2(Math.max(0, ln.amt) * scale);
+          runningAmt += lineAmt;
+          const snoSuffix = ln.sno || String(idx + 1);
+
+          pharmaReturns.push({
+            id: `devo_sr_${sr.srid}_${snoSuffix}`,
+            orgId: ORG_ID,
+            returnNumber: srLines.length > 1 ? `SRN-${sr.srid}-${snoSuffix}` : `SRN-${sr.srid}`,
+            returnType: 'sales_return',
+            returnDate: sr.date || todayDate,
+            company,
+            partyName,
+            partyCode,
+            prodCode,
+            prodName,
+            batchCode: batch?.batchname || undefined,
+            expiryDate: batch?.edate || undefined,
+            qty: qty || 1,
+            rate: qty > 0 ? round2(lineAmt / qty) : lineAmt,
+            totalAmount: lineAmt,
+            condition: 'resaleable',
+            status: 'settled',
+            refNo,
+            remarks: returnRemarks,
+            erpAdjusted: true,
+            createdBy,
+            createdByName: createdBy,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        });
+      } else if (
+        isFullReturn &&
+        origLines.length > 0 &&
+        (() => {
+          const rawSum = origLines.reduce((acc, x) => acc + Math.max(0, x.amt), 0);
+          return rawSum > 0.01 && Math.abs(rawSum - srNet) <= Math.max(1, rawSum * 0.02);
+        })()
+      ) {
+        const rawAmtSum = origLines.reduce((acc, x) => acc + Math.max(0, x.amt), 0);
+        const scale = rawAmtSum > 0.01 && Math.abs(rawAmtSum - srNet) > 0.05 ? srNet / rawAmtSum : 1;
+        let runningAmt = 0;
+
+        origLines.forEach((ol, idx) => {
+          const it = this.items.get(ol.itemid);
+          const batch = this.batches.get(ol.batchid);
+          const company = it ? this.getCompanyForGroup(it.grpid, it.compname) : 'GENERAL';
+          const prodCode = it ? makeCode('ITM', it.itemid, it.code) : `ITM-${ol.itemid}`;
+          const prodName = it?.itemfname || `Item #${ol.itemid}`;
+          const qty = round2(Math.max(0, ol.qty));
+          const isLast = idx === origLines.length - 1;
+          const lineAmt = isLast && scale !== 1 ? round2(srNet - runningAmt) : round2(Math.max(0, ol.amt) * scale);
+          runningAmt += lineAmt;
+          const snoSuffix = ol.sno || String(idx + 1);
+
+          pharmaReturns.push({
+            id: `devo_sr_${sr.srid}_${snoSuffix}`,
+            orgId: ORG_ID,
+            returnNumber: origLines.length > 1 ? `SRN-${sr.srid}-${snoSuffix}` : `SRN-${sr.srid}`,
+            returnType: 'sales_return',
+            returnDate: sr.date || todayDate,
+            company,
+            partyName,
+            partyCode,
+            prodCode,
+            prodName,
+            batchCode: batch?.batchname || undefined,
+            expiryDate: batch?.edate || undefined,
+            qty: qty || 1,
+            rate: qty > 0 ? round2(lineAmt / qty) : lineAmt,
+            totalAmount: lineAmt,
+            condition: 'resaleable',
+            status: 'settled',
+            refNo,
+            remarks: returnRemarks,
+            erpAdjusted: true,
+            createdBy,
+            createdByName: createdBy,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        });
+      } else {
+        pharmaReturns.push({
+          id: `devo_sr_${sr.srid}`,
+          orgId: ORG_ID,
+          returnNumber: `SRN-${sr.srid}`,
+          returnType: 'sales_return',
+          returnDate: sr.date || todayDate,
+          company: 'GENERAL',
+          partyName,
+          partyCode,
+          prodCode: 'MULTI',
+          prodName: `Devotech Sales Return (${sr.returnType || 'return'})`,
+          qty: 1,
+          rate: srNet,
+          totalAmount: srNet,
+          condition: 'resaleable',
+          status: 'settled',
+          refNo,
+          remarks: returnRemarks,
+          erpAdjusted: true,
+          createdBy,
+          createdByName: createdBy,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
     }
 
     for (const cn of this.creditNotes) {
@@ -1775,6 +2006,59 @@ export class DevotechDumpCollector {
         createdAt: nowIso,
         updatedAt: nowIso,
       });
+
+      // Emit item-level credit note returns into pharmaReturns (id prefix devo_cn_item_ prevents double-counting in party ledgers)
+      const cnLines = this.creditNoteItemsByCn.get(cn.typeid) || this.creditNoteItemsByCn.get(cn.memono) || [];
+      if (cnLines.length > 0) {
+        const cnNet = round2(cn.amt);
+        const rawCnSum = cnLines.reduce((acc, x) => acc + Math.max(0, x.amt || x.qty * x.rate), 0);
+        const scale = rawCnSum > 0.01 && cnNet > 0.01 && Math.abs(rawCnSum - cnNet) > 0.05 ? cnNet / rawCnSum : 1;
+        let runningAmt = 0;
+        const origSale = cn.saleid && cn.saleid !== '0' ? this.sales.get(cn.saleid) : undefined;
+        const refNo = origSale?.invno || (cn.saleid && cn.saleid !== '0' ? cn.saleid : `CN-${cn.memono}`);
+        const partyCode = makeCode('P', targetId, p?.code);
+
+        cnLines.forEach((ln, idx) => {
+          const it = ln.itemid ? this.items.get(ln.itemid) : undefined;
+          const batch = ln.batchid ? this.batches.get(ln.batchid) : undefined;
+          const company = it ? this.getCompanyForGroup(it.grpid, it.compname) : 'GENERAL';
+          const prodCode = it ? makeCode('ITM', it.itemid, it.code) : ln.itemid ? `ITM-${ln.itemid}` : 'MULTI';
+          const prodName = it?.itemfname || `Credit Note #${cn.memono}`;
+          const qty = round2(Math.max(0, ln.qty));
+          const rawLineAmt = Math.max(0, ln.amt || qty * ln.rate);
+          const isLast = idx === cnLines.length - 1;
+          const lineAmt = isLast && scale !== 1 ? round2(cnNet - runningAmt) : round2(rawLineAmt * scale);
+          runningAmt += lineAmt;
+          const snoSuffix = ln.sno || String(idx + 1);
+
+          pharmaReturns.push({
+            id: `devo_cn_item_${cn.typeid}_${snoSuffix}`,
+            orgId: ORG_ID,
+            returnNumber: cnLines.length > 1 ? `CN-${cn.memono}-${snoSuffix}` : `CN-${cn.memono}`,
+            returnType: 'sales_return',
+            returnDate: cn.date || todayDate,
+            company,
+            partyName: name,
+            partyCode,
+            prodCode,
+            prodName,
+            batchCode: batch?.batchname || undefined,
+            expiryDate: batch?.edate || undefined,
+            qty: qty || 1,
+            rate: qty > 0 ? round2(lineAmt / qty) : lineAmt,
+            totalAmount: lineAmt,
+            condition: 'resaleable',
+            status: 'settled',
+            refNo,
+            remarks: cn.reason ? `Devotech Credit Note · ${cn.reason}` : 'Devotech Credit Note (crnitems)',
+            erpAdjusted: true,
+            createdBy,
+            createdByName: createdBy,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        });
+      }
     }
 
     // 10. Map Purchases

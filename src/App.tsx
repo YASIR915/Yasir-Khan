@@ -133,6 +133,7 @@ import {
   type DevotechImportMeta,
 } from './lib/devotechPersistence';
 import {
+  isModuleAllowedInPortalMode,
   resolveInitialPortalReadOnly,
   setPortalReadOnlyMode,
 } from './lib/devotechPortalMode';
@@ -301,7 +302,8 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   field_recovery: 'Field Recovery & Operator Approvals',
   license_alerts: 'Drug License & Form-9 Expiry Alerts',
   reorder_planner: 'Auto Reorder Suggestions & Purchase Planning',
-  returns_hub: 'Return Pickup & Warehouse Verification (SRN / PRN)',
+  returns_hub: 'Sales Return (SRN) & Warehouse Verification',
+  transfer_out: 'Transfer Out — Company Return (PRN)',
   pdc_tracker: 'PDC / Post-Dated Cheque Tracker',
   aging_profit: 'Overdue Recovery Aging (30/60/90+) & Route Profit',
   compliance_log: 'Cold-Chain Temperature & Narcotics Register',
@@ -339,7 +341,7 @@ const MODULE_TITLES: Record<ModuleId, string> = {
   salesman_list: 'Salesman Master List',
   salesman_reports: 'Salesman Reports & Migration',
   pdc_register: 'PDC (Post-Dated Cheques) Register',
-  deep_accounting: 'Deep Accounting, Assets, Partners & Budgets',
+  deep_accounting: 'Capital (3 Heads), JV, Trial Balance & Status Report',
   hr_payroll_suite: 'HR, Loans, Leave/OT & Commission Engine',
   employee_joining: 'Employee Joining Form (2 Guarantors · Sign & Stamp Upload)',
   fleet_compliance: 'Fleet Fuel, Certificates & Narcotics Register',
@@ -375,7 +377,9 @@ function ErpWorkspace() {
     clearOfflineAdminPin,
     logout,
   } = useAuth();
-  const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
+  const [activeModule, setActiveModule] = useState<ModuleId>(() =>
+    resolveInitialPortalReadOnly(null, false) ? 'devotech_reports' : 'dashboard'
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [loadingData, setLoadingData] = useState(true);
@@ -566,6 +570,19 @@ function ErpWorkspace() {
   };
 
   const customModules = profile?.role !== 'admin' ? profile?.allowedModules : undefined;
+
+  // In Reporting Portal Mode, keep users strictly on Reports, Tracking, and SQL Import screens
+  useEffect(() => {
+    if (!portalReadOnly) return;
+    if (isModuleAllowedInPortalMode(activeModule)) return;
+    if (canAccessModule(effectiveRole, 'devotech_reports', customModules)) {
+      setActiveModule('devotech_reports');
+    } else if (canAccessModule(effectiveRole, 'party_ledger', customModules)) {
+      setActiveModule('party_ledger');
+    } else if (canAccessModule(effectiveRole, 'mr_sales', customModules)) {
+      setActiveModule('mr_sales');
+    }
+  }, [portalReadOnly, activeModule, effectiveRole, customModules]);
   const brand = useMemo(() => resolveBrandIdentity(settings), [settings]);
   const erpName = brand.softwareName;
   const companyDisplayName = brand.companyName;
@@ -1575,6 +1592,7 @@ function ErpWorkspace() {
         applyMode: mode,
         replaceAll: fullTakeover,
         replacedModules: { ...options.modules },
+        unmappedTables: scan.unmappedTables || [],
       };
       devotechMetaRef.current = devotechMeta;
 
@@ -2340,8 +2358,13 @@ function ErpWorkspace() {
           hasExpiredLicense={licenseAlertSummary.expired.length > 0}
           pendingReturnCount={
             effectiveRole === 'employee'
-              ? pharmaReturns.filter((r) => r.status === 'pending' && r.createdBy === actor.uid).length
-              : pharmaReturns.filter((r) => r.status === 'pending').length
+              ? pharmaReturns.filter((r) => r.status === 'pending' && r.returnType === 'sales_return' && r.createdBy === actor.uid).length
+              : pharmaReturns.filter((r) => r.status === 'pending' && r.returnType === 'sales_return').length
+          }
+          pendingTransferOutCount={
+            effectiveRole === 'employee'
+              ? pharmaReturns.filter((r) => r.status === 'pending' && r.returnType === 'company_return' && r.createdBy === actor.uid).length
+              : pharmaReturns.filter((r) => r.status === 'pending' && r.returnType === 'company_return').length
           }
           activeRecallCount={batchRecalls.filter((r) => r.status === 'active').length}
           damageHoldCount={damagedStock.filter((d) => d.status === 'in_damage' || d.status === 'partial_out').length}
@@ -2350,6 +2373,7 @@ function ErpWorkspace() {
           syncingOutbox={syncingOutbox}
           lastSyncedAt={lastSyncedAt}
           onSyncNow={() => handleSyncOfflineQueue({ interactive: true })}
+          portalReadOnly={portalReadOnly}
         />
 
         {/* Online Reconnect Verification Banner when signed in via Offline PIN or Offline Reload */}
@@ -2567,9 +2591,9 @@ function ErpWorkspace() {
           <div className="bg-amber-50 border-b border-amber-300 px-4 sm:px-6 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-              <span className="font-bold text-amber-900">Devotech Portal (Read-Only)</span>
+              <span className="font-bold text-amber-900">Devotech Reporting &amp; Tracking Portal</span>
               <span className="text-amber-800">
-                — New entries (Invoice, Cash Book, Recovery, Purchase, Stock, Returns, CCV) filhal band hain. Sirf Reports, Exports &amp; SQL Import active hain.
+                — Working Devotech mein hogi; is ERP mein sirf Reporting, Tracking &amp; Daily SQL Import active hain (Invoice / Cash Receipt band).
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -2970,6 +2994,28 @@ function ErpWorkspace() {
               returnsList={pharmaReturns}
               salesmen={salesmen}
               salesReps={salesReps}
+              mode="sales_return"
+              onReload={loadWorkspaceData}
+            />
+          )}
+
+          {activeModule === 'transfer_out' && canAccessModule(effectiveRole, 'transfer_out', customModules) && (
+            <ReturnsHubView
+              role={effectiveRole}
+              actor={actor}
+              companyName={settings.companyName}
+              currency={settings.currency}
+              companies={effectiveCompanies}
+              customers={customers}
+              distributionSales={distributionSales}
+              invoices={invoices}
+              invoiceItemsById={invoiceItemsById}
+              products={products}
+              stockBatches={stockBatches}
+              returnsList={pharmaReturns}
+              salesmen={salesmen}
+              salesReps={salesReps}
+              mode="transfer_out"
               onReload={loadWorkspaceData}
             />
           )}
@@ -3222,6 +3268,19 @@ function ErpWorkspace() {
               onUpdateExtensions={handleUpdateExtensions}
               expenses={expenses}
               actorName={actor.displayName}
+              companyName={companyDisplayName}
+              customers={customers}
+              vendors={vendors}
+              products={products}
+              banks={banks}
+              cashBookEntries={cashBookEntries}
+              distributionSales={distributionSales}
+              recoveryVouchers={recoveryVouchers}
+              partyLedgerNotes={partyLedgerNotes}
+              purchaseOrders={purchaseOrders}
+              salarySlips={salarySlips}
+              pharmaReturns={pharmaReturns}
+              onOpenInvestorPortal={() => setActiveModule('investor_portal')}
             />
           )}
 
@@ -3739,6 +3798,7 @@ function ErpWorkspace() {
               onTogglePortalReadOnly={handleTogglePortalReadOnly}
               onApplyImport={handleApplyDevotechImport}
               onNavigateModule={(mod) => setActiveModule(mod)}
+              savedUnmappedTables={devotechMetaRef.current?.unmappedTables}
               onExportCurrentJson={() => {
                 if (!latestBackupDatasetRef.current) return;
                 downloadBackupJson(buildBackupBundle(latestBackupDatasetRef.current, actor.displayName, 'manual'));

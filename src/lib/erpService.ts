@@ -5648,6 +5648,11 @@ export async function createBookerOrder(
     settlementPartyId?: string;
     settlementPartyCode?: string;
     settlementPartyName?: string;
+    gpsLat?: number;
+    gpsLng?: number;
+    gpsAccuracyMeters?: number;
+    gpsCapturedAt?: string;
+    gpsSource?: 'live' | 'last_known' | 'unavailable';
   }
 ): Promise<string> {
   assertPortalWritable('Booker Order');
@@ -5697,6 +5702,11 @@ export async function createBookerOrder(
         settlementPartyId: effectiveMode === 'fake' ? input.settlementPartyId : undefined,
         settlementPartyCode: effectiveMode === 'fake' ? input.settlementPartyCode : undefined,
         settlementPartyName: effectiveMode === 'fake' ? input.settlementPartyName : undefined,
+        gpsLat: input.gpsLat,
+        gpsLng: input.gpsLng,
+        gpsAccuracyMeters: input.gpsAccuracyMeters,
+        gpsCapturedAt: input.gpsCapturedAt,
+        gpsSource: input.gpsSource,
       },
     });
     return id;
@@ -5728,6 +5738,17 @@ export async function createBookerOrder(
       if (input.settlementPartyId?.trim()) staffOrder.settlementPartyId = safeDocKey(input.settlementPartyId);
       if (input.settlementPartyCode?.trim()) staffOrder.settlementPartyCode = clampText(input.settlementPartyCode, 40);
     }
+    if (typeof input.gpsLat === 'number' && Number.isFinite(input.gpsLat)) {
+      staffOrder.gpsLat = Number(input.gpsLat.toFixed(6));
+    }
+    if (typeof input.gpsLng === 'number' && Number.isFinite(input.gpsLng)) {
+      staffOrder.gpsLng = Number(input.gpsLng.toFixed(6));
+    }
+    if (typeof input.gpsAccuracyMeters === 'number' && Number.isFinite(input.gpsAccuracyMeters)) {
+      staffOrder.gpsAccuracyMeters = Math.max(0, Math.round(input.gpsAccuracyMeters));
+    }
+    if (input.gpsCapturedAt) staffOrder.gpsCapturedAt = clampText(input.gpsCapturedAt, 40);
+    if (input.gpsSource) staffOrder.gpsSource = input.gpsSource;
     await queueStaffServerMutation({
       collection: 'bookerOrders',
       docId: id,
@@ -5773,6 +5794,17 @@ export async function createBookerOrder(
       if (input.settlementPartyId?.trim()) payload.settlementPartyId = safeDocKey(input.settlementPartyId);
       if (input.settlementPartyCode?.trim()) payload.settlementPartyCode = clampText(input.settlementPartyCode, 40);
     }
+    if (typeof input.gpsLat === 'number' && Number.isFinite(input.gpsLat)) {
+      payload.gpsLat = Number(input.gpsLat.toFixed(6));
+    }
+    if (typeof input.gpsLng === 'number' && Number.isFinite(input.gpsLng)) {
+      payload.gpsLng = Number(input.gpsLng.toFixed(6));
+    }
+    if (typeof input.gpsAccuracyMeters === 'number' && Number.isFinite(input.gpsAccuracyMeters)) {
+      payload.gpsAccuracyMeters = Math.max(0, Math.round(input.gpsAccuracyMeters));
+    }
+    if (input.gpsCapturedAt) payload.gpsCapturedAt = clampText(input.gpsCapturedAt, 40);
+    if (input.gpsSource) payload.gpsSource = input.gpsSource;
 
     await setDoc(ref, payload);
     await logAudit(

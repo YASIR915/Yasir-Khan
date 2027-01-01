@@ -6,12 +6,28 @@ import {
   CheckCircle2,
   Download,
   Plus,
+  Scale,
   Trash2,
+  TrendingUp,
   Users,
   Wallet,
   XCircle,
+  ListChecks,
 } from 'lucide-react';
-import type { Expense } from '../../types/erp';
+import type {
+  BankAccount,
+  CashBookEntry,
+  Customer,
+  DistributionSale,
+  Expense,
+  MRSalarySlip,
+  PartyLedgerNote,
+  PharmaReturn,
+  Product,
+  PurchaseOrder,
+  RecoveryVoucher,
+  Vendor,
+} from '../../types/erp';
 import type {
   CoaAccount,
   CoaAccountType,
@@ -24,25 +40,101 @@ import type {
   PartnerTxnType,
 } from '../../types/extensions';
 import { daysBetweenIso, exportRowsToCsv, formatPkr, makeExtId } from '../../lib/erpExtensionsStore';
+import { buildAccountingSnapshot } from '../../lib/accountingEngine';
+import { AccountingReportsPanel } from './AccountingReportsPanel';
 
 interface DeepAccountingViewProps {
   extensions: ErpExtensionsState;
   onUpdateExtensions: (next: ErpExtensionsState) => Promise<void>;
   expenses: Expense[];
   actorName: string;
+  companyName?: string;
+  customers?: Customer[];
+  vendors?: Vendor[];
+  products?: Product[];
+  banks?: BankAccount[];
+  cashBookEntries?: CashBookEntry[];
+  distributionSales?: DistributionSale[];
+  recoveryVouchers?: RecoveryVoucher[];
+  partyLedgerNotes?: PartyLedgerNote[];
+  purchaseOrders?: PurchaseOrder[];
+  salarySlips?: MRSalarySlip[];
+  pharmaReturns?: PharmaReturn[];
+  onOpenInvestorPortal?: () => void;
 }
 
-type TabId = 'coa_jv' | 'fixed_assets' | 'partners' | 'expense_budgets';
+type TabId =
+  | 'capital_heads'
+  | 'coa_jv'
+  | 'trial_balance'
+  | 'business_status'
+  | 'account_summary'
+  | 'fixed_assets'
+  | 'partners'
+  | 'expense_budgets';
 
 export function DeepAccountingView({
   extensions,
   onUpdateExtensions,
   expenses,
   actorName,
+  companyName = 'Al-Harram',
+  customers = [],
+  vendors = [],
+  products = [],
+  banks = [],
+  cashBookEntries = [],
+  distributionSales = [],
+  recoveryVouchers = [],
+  partyLedgerNotes = [],
+  purchaseOrders = [],
+  salarySlips = [],
+  pharmaReturns = [],
+  onOpenInvestorPortal,
 }: DeepAccountingViewProps) {
   const today = new Date().toISOString().slice(0, 10);
   const currentMonth = today.slice(0, 7);
-  const [tab, setTab] = useState<TabId>('coa_jv');
+  const [tab, setTab] = useState<TabId>('capital_heads');
+  const [reportDateFrom, setReportDateFrom] = useState('');
+  const [reportDateTo, setReportDateTo] = useState('');
+
+  const accountingSnapshot = useMemo(
+    () =>
+      buildAccountingSnapshot({
+        extensions,
+        customers,
+        vendors,
+        products,
+        banks,
+        cashBookEntries,
+        distributionSales,
+        recoveryVouchers,
+        partyLedgerNotes,
+        purchaseOrders,
+        expenses,
+        salarySlips,
+        pharmaReturns,
+        dateFrom: reportDateFrom || undefined,
+        dateTo: reportDateTo || undefined,
+      }),
+    [
+      extensions,
+      customers,
+      vendors,
+      products,
+      banks,
+      cashBookEntries,
+      distributionSales,
+      recoveryVouchers,
+      partyLedgerNotes,
+      purchaseOrders,
+      expenses,
+      salarySlips,
+      pharmaReturns,
+      reportDateFrom,
+      reportDateTo,
+    ]
+  );
 
   // --- Tab 1: CoA & JV ---
   const [newAcc, setNewAcc] = useState({ code: '', name: '', type: 'asset' as CoaAccountType, openingBalance: '0' });
@@ -80,6 +172,26 @@ export function DeepAccountingView({
   const tbTotals = useMemo(() => {
     return trialBalance.reduce((s, r) => ({ debit: s.debit + r.debit, credit: s.credit + r.credit }), { debit: 0, credit: 0 });
   }, [trialBalance]);
+
+  const jvLiveSummary = useMemo(() => {
+    let drCents = 0;
+    let crCents = 0;
+    let activeLines = 0;
+    for (const row of jvLines) {
+      const dr = Math.max(0, Number(row.debit) || 0);
+      const cr = Math.max(0, Number(row.credit) || 0);
+      if (dr <= 0 && cr <= 0) continue;
+      if (!row.accountId) continue;
+      drCents += Math.round(dr * 100);
+      crCents += Math.round(cr * 100);
+      activeLines += 1;
+    }
+    const totalDebit = drCents / 100;
+    const totalCredit = crCents / 100;
+    const diff = Math.abs(drCents - crCents) / 100;
+    const isBalanced = activeLines >= 2 && drCents > 0 && crCents > 0 && drCents === crCents;
+    return { activeLines, totalDebit, totalCredit, diff, isBalanced };
+  }, [jvLines]);
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,8 +233,17 @@ export function DeepAccountingView({
     }
     const totalDebit = Number(parsedLines.reduce((s, l) => s + l.debit, 0).toFixed(2));
     const totalCredit = Number(parsedLines.reduce((s, l) => s + l.credit, 0).toFixed(2));
-    if (Math.abs(totalDebit - totalCredit) > 0.01) {
-      setJvError(`Journal Voucher is unbalanced: Debit (${formatPkr(totalDebit)}) ≠ Credit (${formatPkr(totalCredit)}).`);
+    const totalDebitCents = Math.round(totalDebit * 100);
+    const totalCreditCents = Math.round(totalCredit * 100);
+    if (totalDebitCents <= 0 || totalCreditCents <= 0) {
+      setJvError('Debit aur Credit amount 0 se zyada hona chahiye.');
+      return;
+    }
+    if (totalDebitCents !== totalCreditCents) {
+      const diff = Number(Math.abs(totalDebit - totalCredit).toFixed(2));
+      setJvError(
+        `JV save nahi ho sakta — amount same nahi hai! Debit (${formatPkr(totalDebit)}) ≠ Credit (${formatPkr(totalCredit)}) · Difference: ${formatPkr(diff)}`
+      );
       return;
     }
     const seq = String(extensions.journalVouchers.length + 1).padStart(4, '0');
@@ -279,18 +400,24 @@ export function DeepAccountingView({
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-base font-semibold text-slate-900">Deep Accounting, Assets, Partners &amp; Expense Budgets</h2>
+        <h2 className="text-base font-semibold text-slate-900">
+          Capital (3 Heads), JV, Trial Balance, Business Status &amp; Account Summary
+        </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Double-entry Journal Vouchers, Trial Balance, Fixed Asset Depreciation, Partner Capital/Drawings &amp; Budget Approvals
+          Tahir Gul · Gul Rehman · Yasir Office capital heads, Double-Entry Journal Vouchers, Live Trial Balance, Business Status Report, and Account-Wise Transaction Summary (Party, Company Head, Bank, Cash, Expense &amp; JV).
         </p>
       </div>
 
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
-          { id: 'coa_jv', label: 'Chart of Accounts & JV', icon: BookOpen },
-          { id: 'fixed_assets', label: 'Fixed Assets & Depreciation', icon: Building2 },
-          { id: 'partners', label: 'Partner Capital & Drawings', icon: Users },
-          { id: 'expense_budgets', label: 'Expense Budgets & Approvals', icon: Wallet },
+          { id: 'capital_heads', label: 'Capital (3 Heads)', icon: Users },
+          { id: 'coa_jv', label: 'Journal Vouchers (JV)', icon: BookOpen },
+          { id: 'trial_balance', label: 'Trial Balance', icon: Scale },
+          { id: 'business_status', label: 'Business Status Report', icon: TrendingUp },
+          { id: 'account_summary', label: 'Account-Wise Txn Summary', icon: ListChecks },
+          { id: 'fixed_assets', label: 'Fixed Assets', icon: Building2 },
+          { id: 'partners', label: 'Partner Equity', icon: Users },
+          { id: 'expense_budgets', label: 'Expense Budgets', icon: Wallet },
         ].map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
@@ -309,6 +436,22 @@ export function DeepAccountingView({
           );
         })}
       </div>
+
+      {(tab === 'capital_heads' ||
+        tab === 'trial_balance' ||
+        tab === 'business_status' ||
+        tab === 'account_summary') && (
+        <AccountingReportsPanel
+          mode={tab}
+          companyName={companyName}
+          snapshot={accountingSnapshot}
+          dateFrom={reportDateFrom}
+          dateTo={reportDateTo}
+          onDateFromChange={setReportDateFrom}
+          onDateToChange={setReportDateTo}
+          onOpenInvestorPortal={onOpenInvestorPortal}
+        />
+      )}
 
       {tab === 'coa_jv' && (
         <div className="space-y-5">
@@ -365,7 +508,39 @@ export function DeepAccountingView({
                   </div>
                 ))}
               </div>
-              <div className="flex items-center justify-between pt-2">
+              <div
+                className={`p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  jvLiveSummary.isBalanced
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : jvLiveSummary.totalDebit > 0 || jvLiveSummary.totalCredit > 0
+                      ? 'bg-red-50 border-red-200 text-red-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                  <span>Dr: <strong>{formatPkr(jvLiveSummary.totalDebit)}</strong></span>
+                  <span>Cr: <strong>{formatPkr(jvLiveSummary.totalCredit)}</strong></span>
+                  {jvLiveSummary.diff > 0 && (
+                    <span className="font-semibold text-red-700">
+                      Diff: {formatPkr(jvLiveSummary.diff)}
+                    </span>
+                  )}
+                </div>
+                <span className="inline-flex items-center gap-1 font-semibold">
+                  {jvLiveSummary.isBalanced ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Balanced — Ready to Save</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
+                      <span>Debit = Credit required to Save</span>
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-1">
                 <button
                   type="button"
                   onClick={() => setJvLines([...jvLines, { accountId: extensions.coaAccounts[0]?.id || '', debit: '', credit: '', memo: '' }])}
@@ -373,7 +548,16 @@ export function DeepAccountingView({
                 >
                   <Plus className="w-3.5 h-3.5" /> Add Line
                 </button>
-                <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg">
+                <button
+                  type="submit"
+                  disabled={!jvLiveSummary.isBalanced}
+                  title={
+                    jvLiveSummary.isBalanced
+                      ? 'Post balanced Journal Voucher'
+                      : 'Debit aur Credit amount barabar honay par hi save hoga'
+                  }
+                  className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg transition-colors"
+                >
                   Post Journal Voucher
                 </button>
               </div>

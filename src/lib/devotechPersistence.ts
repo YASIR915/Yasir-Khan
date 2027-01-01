@@ -17,6 +17,11 @@ export interface DevotechImportMeta {
     inventory?: boolean;
     journalVouchers?: boolean;
   };
+  unmappedTables?: Array<{
+    table: string;
+    rowCount: number;
+    suggestedFeature: string;
+  }>;
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   assertPortalWritable,
   getPortalReadOnlyMode,
   isBlockedByPortalReadOnly,
+  isModuleAllowedInPortalMode,
   PORTAL_READ_ONLY_MESSAGE,
   resolveInitialPortalReadOnly,
   setPortalReadOnlyMode,
@@ -64,4 +65,28 @@ test('isBlockedByPortalReadOnly blocks operational entry routes and allows reads
   assert.equal(isBlockedByPortalReadOnly('POST', '/api/erp/automail/send'), false);
   assert.equal(isBlockedByPortalReadOnly('POST', '/api/erp/repo-sync/create-pr'), false);
   assert.equal(isBlockedByPortalReadOnly('PUT', '/api/erp/credit-policy'), false);
+});
+
+test('isModuleAllowedInPortalMode allows reporting/tracking/import and blocks invoicing/cash entry modules', () => {
+  // Allowed reporting, tracking, import
+  assert.equal(isModuleAllowedInPortalMode('devotech_reports'), true);
+  assert.equal(isModuleAllowedInPortalMode('devotech_import'), true);
+  assert.equal(isModuleAllowedInPortalMode('party_ledger'), true);
+  assert.equal(isModuleAllowedInPortalMode('deep_accounting'), true);
+  assert.equal(isModuleAllowedInPortalMode('sales_drops'), true);
+  assert.equal(isModuleAllowedInPortalMode('short_expiry'), true);
+  assert.equal(isModuleAllowedInPortalMode('recovery_reports'), true);
+  assert.equal(isModuleAllowedInPortalMode('tracking'), true);
+  assert.equal(isModuleAllowedInPortalMode('backup'), true);
+
+  // Blocked entry / operational modules
+  assert.equal(isModuleAllowedInPortalMode('sales'), false);
+  assert.equal(isModuleAllowedInPortalMode('cashbook'), false);
+  assert.equal(isModuleAllowedInPortalMode('cash_receipt'), false);
+  assert.equal(isModuleAllowedInPortalMode('invoice_receipt'), false);
+  assert.equal(isModuleAllowedInPortalMode('payment_out'), false);
+  assert.equal(isModuleAllowedInPortalMode('procurement'), false);
+  assert.equal(isModuleAllowedInPortalMode('ccv_new'), false);
+  assert.equal(isModuleAllowedInPortalMode('returns_hub'), false);
+  assert.equal(isModuleAllowedInPortalMode('dashboard'), false);
 });

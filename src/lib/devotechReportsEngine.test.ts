@@ -1,14 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAllSalesRegister,
+  buildAreaSummaryReport,
   buildBlockInvestmentReport,
+  buildCompanySummaryReport,
   buildCustomerStatement,
   buildDailyReport,
   buildDropUpDownReport,
   buildExpiryIntimationReport,
   buildMonthlyReport,
   buildPartyMonthlyClosing,
+  buildRecoveryActionReport,
+  buildSalesmanSummaryReport,
+  buildWeeklySummaryReport,
+  classifyInvoiceAccountOn,
+  classifySaleFlag,
+  computeSalesBreakdown,
+  extractAreaLabel,
+  filterReportsInputBySaleScope,
+  formatCompanyExpiryClaimText,
   formatExpiryIntimationText,
+  formatRecoveryReminderText,
+  getExpiryProductSummary,
   resolveComparisonPeriods,
   type DevotechReportsInput,
 } from './devotechReportsEngine.ts';
@@ -162,3 +176,147 @@ test('buildDropUpDownReport handles single-month half split and ranks drops firs
   const sh = rep.rows.find((r) => r.label === 'SHAIGAN');
   assert.equal(sh?.status, 'new');
 });
+
+test('extractAreaLabel parses area and city cleanly from Devotech comma-separated addresses', () => {
+  assert.equal(extractAreaLabel('AHQ, PARACHINAR, KURRAM', 'area'), 'PARACHINAR, KURRAM');
+  assert.equal(extractAreaLabel('AHQ, PARACHINAR, KURRAM', 'city'), 'KURRAM');
+  assert.equal(extractAreaLabel('KDA CAMP, KOHAT', 'area'), 'KDA CAMP, KOHAT');
+  assert.equal(extractAreaLabel('', 'area'), 'UNASSIGNED');
+});
+
+test('buildWeeklySummaryReport groups month weeks and computes WoW growth and collection %', () => {
+  const rep = buildWeeklySummaryReport(baseInput);
+  assert.equal(rep.weeks.length, 2); // W1 (Dec 05) and W3 (Dec 20)
+  assert.equal(rep.weeks[0].weekKey, '2026-12-W1');
+  assert.equal(rep.weeks[0].grossSales, 5000);
+  assert.equal(rep.weeks[1].weekKey, '2026-12-W3');
+  assert.equal(rep.weeks[1].grossSales, 3000);
+  assert.equal(rep.weeks[1].returnsAmount, 500);
+  assert.equal(rep.weeks[1].recoveryAmount, 2000);
+  assert.equal(rep.weeks[1].collectionPct, 80); // 2000 / 2500
+  assert.equal(rep.weeks[1].wowSalesPct, -40); // (3000 - 5000) / 5000
+  assert.equal(rep.kpis.bestWeekLabel, '2026-12 W1');
+});
+
+test('buildSalesmanSummaryReport aggregates sales, returns, recovery %, shortfall, and rating', () => {
+  const rep = buildSalesmanSummaryReport(baseInput);
+  const gul = rep.rows.find((r) => r.salesman === 'GUL TAJ');
+  assert.ok(gul);
+  assert.equal(gul.grossSales, 8000);
+  assert.equal(gul.returnsAmount, 500);
+  assert.equal(gul.netSales, 7500);
+  assert.equal(gul.recoveryAmount, 2000);
+  assert.equal(gul.shortfall, 5500);
+  assert.equal(gul.recoveryPct, 26.67);
+});
+
+test('buildAreaSummaryReport computes area and city sales, stuck balance, and receivables', () => {
+  const inputWithAddrs: DevotechReportsInput = {
+    ...baseInput,
+    customers: [
+      { ...baseInput.customers[0], address: 'DHQ, KDA CAMP, KOHAT' },
+      { ...baseInput.customers[1], address: 'MAIN BAZAR, THALL, HANGU' },
+      { ...baseInput.customers[2], address: 'MAIN BAZAR, THALL, HANGU' },
+    ],
+  };
+  const areaRep = buildAreaSummaryReport(inputWithAddrs, '', '', 'area');
+  const kda = areaRep.rows.find((r) => r.area === 'KDA CAMP, KOHAT');
+  assert.equal(kda?.netSales, 7500);
+  assert.equal(kda?.recoveryAmount, 2000);
+  assert.equal(kda?.stuckBalance, 0); // c1 paid 2000
+
+  const cityRep = buildAreaSummaryReport(inputWithAddrs, '', '', 'city');
+  const hangu = cityRep.rows.find((r) => r.area === 'HANGU');
+  assert.equal(hangu?.receivableBalance, 6500); // c2 (4000) + c3 (2500)
+  assert.equal(hangu?.stuckBalance, 6500); // neither paid
+});
+
+test('buildCompanySummaryReport computes bonus %, returns, share %, top product, and expiry risk', () => {
+  const rep = buildCompanySummaryReport(baseInput, '', '', '2026-12-31');
+  const lisko = rep.rows.find((r) => r.company === 'LISKO');
+  assert.ok(lisko);
+  assert.equal(lisko.netSales, 6000);
+  assert.equal(lisko.returnsAmount, 500);
+  assert.equal(lisko.afterReturnNet, 5500);
+  assert.equal(lisko.expiryRiskValue, 2000); // b1 (10*100) + b2 (20*50)
+  assert.equal(lisko.topProduct, 'PROD 1');
+});
+
+test('buildRecoveryActionReport prioritizes Critical/High parties and formats WhatsApp reminder', () => {
+  const rep = buildRecoveryActionReport(baseInput, '', '', 1000);
+  assert.equal(rep.kpis.partyCount, 3);
+  const c2 = rep.rows.find((r) => r.custCode === '102');
+  assert.equal(c2?.priority, 'Critical'); // inactive
+  const msg = formatRecoveryReminderText('Al-Harram', c2!);
+  assert.ok(msg.includes('CITY MEDICOSE'));
+  assert.ok(msg.includes('4,000'));
+});
+
+test('buildAllSalesRegister filters item-level and invoice-level sales cleanly', () => {
+  const itemRep = buildAllSalesRegister(baseInput, { mode: 'items', company: 'LISKO' });
+  assert.equal(itemRep.totals.count, 2);
+  assert.equal(itemRep.totals.totalNet, 6000);
+  const invRep = buildAllSalesRegister(baseInput, { mode: 'invoices', fromIso: '2026-12-15', toIso: '2026-12-31' });
+  assert.equal(invRep.totals.count, 1);
+  assert.equal(invRep.totals.totalNet, 3000);
+});
+
+test('getExpiryProductSummary and formatCompanyExpiryClaimText produce company claim details', () => {
+  const expRep = buildExpiryIntimationReport(baseInput.stockBatches, '2026-12-31');
+  const prods = getExpiryProductSummary(expRep);
+  assert.equal(prods.length, 2);
+  const claim = formatCompanyExpiryClaimText('Al-Harram', 'LISKO', expRep);
+  assert.ok(claim.includes('LISKO'));
+  assert.ok(claim.includes('EXPIRED MED'));
+  assert.ok(claim.includes('SHORT MED'));
+  assert.ok(!claim.includes('ZERO STOCK EXP'));
+});
+
+test('classifyInvoiceAccountOn, filterReportsInputBySaleScope, and computeSalesBreakdown separate Party, Med.Rep., Saleman, and Fake sales', () => {
+  const mixedInput: DevotechReportsInput = {
+    ...baseInput,
+    invoices: [
+      { ...baseInput.invoices[0], id: 'p1', issueDate: '2026-12-10', totalAmount: 10000, accountOn: 'normal', notes: 'AccountOn: Party' },
+      { ...baseInput.invoices[0], id: 'm1', issueDate: '2026-12-10', totalAmount: 3000, accountOn: 'normal', notes: 'AccountOn: Med.Rep. · HAND' },
+      { ...baseInput.invoices[0], id: 's1', issueDate: '2026-12-10', totalAmount: 500, accountOn: 'normal', notes: 'AccountOn: Saleman' },
+      { ...baseInput.invoices[0], id: 'f1', issueDate: '2026-12-10', totalAmount: 2000, accountOn: 'fake', notes: 'AccountOn: Fake' },
+    ],
+    distributionSales: [
+      { ...baseInput.distributionSales[0], id: 'dp1', isoDate: '2026-12-10', netValue: 10000, flag: 'Party' },
+      { ...baseInput.distributionSales[0], id: 'dm1', isoDate: '2026-12-10', netValue: 3000, flag: 'Med.Rep.' },
+      { ...baseInput.distributionSales[0], id: 'ds1', isoDate: '2026-12-10', netValue: 500, flag: 'Saleman' },
+      { ...baseInput.distributionSales[0], id: 'df1', isoDate: '2026-12-10', netValue: 2000, flag: 'Fake' },
+    ],
+    pharmaReturns: [
+      { ...baseInput.pharmaReturns[0], returnDate: '2026-12-10', totalAmount: 1200 },
+    ],
+  };
+
+  assert.equal(classifyInvoiceAccountOn(mixedInput.invoices[0]), 'party');
+  assert.equal(classifyInvoiceAccountOn(mixedInput.invoices[1]), 'med_rep');
+  assert.equal(classifyInvoiceAccountOn(mixedInput.invoices[2]), 'saleman');
+  assert.equal(classifyInvoiceAccountOn(mixedInput.invoices[3]), 'fake');
+  assert.equal(classifySaleFlag(mixedInput.distributionSales[3]), 'fake');
+
+  const bd = computeSalesBreakdown(mixedInput, '2026-12-10', '2026-12-10');
+  assert.equal(bd.party, 10000);
+  assert.equal(bd.medRep, 3000);
+  assert.equal(bd.saleman, 500);
+  assert.equal(bd.fake, 2000);
+  assert.equal(bd.exclFake, 13500);
+  assert.equal(bd.allTotal, 15500);
+  assert.equal(bd.returnsTotal, 1200);
+  assert.equal(bd.partyAfterReturn, 8800);
+  assert.equal(bd.exclFakeAfterReturn, 12300);
+
+  const exclFake = filterReportsInputBySaleScope(mixedInput, 'excl_fake');
+  assert.equal(exclFake.invoices.length, 3);
+  assert.equal(exclFake.distributionSales.length, 3);
+  assert.equal(buildDailyReport(exclFake, '2026-12-10').kpis.netSales, 13500);
+
+  const partyOnly = filterReportsInputBySaleScope(mixedInput, 'party_only');
+  assert.equal(partyOnly.invoices.length, 1);
+  assert.equal(partyOnly.distributionSales.length, 1);
+  assert.equal(buildDailyReport(partyOnly, '2026-12-10').kpis.netSales, 10000);
+});
+

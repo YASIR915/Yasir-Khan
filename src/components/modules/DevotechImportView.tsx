@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Download,
   FileArchive,
   FileSpreadsheet,
   FolderUp,
@@ -30,6 +31,7 @@ import {
   DevotechModuleKey,
   DevotechProgress,
   DevotechScanResult,
+  DevotechUnmappedTable,
   DevotechUploadMode,
   scanDevotechSqlFiles,
 } from '../../lib/devotechImportEngine';
@@ -54,6 +56,7 @@ interface DevotechImportViewProps {
   }>;
   onNavigateModule: (mod: ModuleId) => void;
   onExportCurrentJson?: () => void;
+  savedUnmappedTables?: DevotechUnmappedTable[];
   portalReadOnly?: boolean;
   togglingPortalMode?: boolean;
   onTogglePortalReadOnly?: (nextReadOnly: boolean) => Promise<void>;
@@ -102,6 +105,7 @@ export function DevotechImportView({
   onApplyImport,
   onNavigateModule,
   onExportCurrentJson,
+  savedUnmappedTables = [],
   portalReadOnly = false,
   togglingPortalMode = false,
   onTogglePortalReadOnly,
@@ -763,18 +767,55 @@ export function DevotechImportView({
           {/* Unmapped Devotech Tables / Missing Feature Gap Report */}
           {scan.unmappedTables && scan.unmappedTables.length > 0 && (
             <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
                 <div>
                   <h3 className="text-xs font-bold text-amber-950">
                     Devotech Gap Report — {scan.unmappedTables.length} Extra Tables Is ERP Mein Abhi Mapped Nahi Hain
                   </h3>
                   <p className="text-[11px] text-amber-900/80 mt-0.5">
-                    Ye tables aap ki SQL file mein maujood hain (data ke saath), lekin abhi import engine inhein skip kar raha hai. Jin features ko aap chahain bata dein, hum unhein ERP mein add kar denge.
+                    Ye saari tables aap ki SQL file mein maujood hain (data ke saath), lekin abhi import engine inhein skip kar raha hai. Copy ya CSV download karke yahan paste kar dein taake hum batayein aur add karein.
                   </p>
                 </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = scan.unmappedTables
+                        .map((t, i) => `${i + 1}. ${t.table} (${t.rowCount.toLocaleString('en-US')} rows) — ${t.suggestedFeature}`)
+                        .join('\n');
+                      void handleCopy('unmapped_all', text);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100"
+                  >
+                    {copiedKey === 'unmapped_all' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedKey === 'unmapped_all' ? 'Copied' : `Copy All (${scan.unmappedTables.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rows = [
+                        'Table,Rows,Suggested Feature',
+                        ...scan.unmappedTables.map(
+                          (t) => `"${t.table.replace(/"/g, '""')}",${t.rowCount},"${t.suggestedFeature.replace(/"/g, '""')}"`
+                        ),
+                      ];
+                      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `devotech-extra-tables-${scan.unmappedTables.length}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    CSV
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
-                {scan.unmappedTables.slice(0, 36).map((t) => (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-96 overflow-y-auto pr-1">
+                {scan.unmappedTables.map((t) => (
                   <div
                     key={t.table}
                     className="bg-white border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs"
@@ -940,6 +981,75 @@ export function DevotechImportView({
             )}
           </section>
         </>
+      )}
+
+      {/* Last Saved Gap Report (persisted across refreshes after an import) */}
+      {!scan && savedUnmappedTables.length > 0 && (
+        <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+            <div>
+              <h3 className="text-xs font-bold text-amber-950">
+                Last Import Gap Report — {savedUnmappedTables.length} Extra Devotech Tables
+              </h3>
+              <p className="text-[11px] text-amber-900/80 mt-0.5">
+                Pichle import mein skip ki gayi saari tables. Copy All ya CSV download karke dekh sakte hain.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = savedUnmappedTables
+                    .map((t, i) => `${i + 1}. ${t.table} (${t.rowCount.toLocaleString('en-US')} rows) — ${t.suggestedFeature}`)
+                    .join('\n');
+                  void handleCopy('saved_unmapped_all', text);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100"
+              >
+                {copiedKey === 'saved_unmapped_all' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'saved_unmapped_all' ? 'Copied' : `Copy All (${savedUnmappedTables.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const rows = [
+                    'Table,Rows,Suggested Feature',
+                    ...savedUnmappedTables.map(
+                      (t) => `"${t.table.replace(/"/g, '""')}",${t.rowCount},"${t.suggestedFeature.replace(/"/g, '""')}"`
+                    ),
+                  ];
+                  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `devotech-extra-tables-${savedUnmappedTables.length}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-96 overflow-y-auto pr-1">
+            {savedUnmappedTables.map((t) => (
+              <div
+                key={t.table}
+                className="bg-white border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono font-bold text-slate-900 truncate">{t.table}</div>
+                  <div className="text-[10px] text-slate-600 truncate">{t.suggestedFeature}</div>
+                </div>
+                <span className="font-mono text-[11px] font-bold text-amber-800 shrink-0">
+                  {t.rowCount.toLocaleString('en-US')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

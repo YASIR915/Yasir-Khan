@@ -77,3 +77,46 @@ export function isBlockedByPortalReadOnly(method: string, pathname: string): boo
     (rule) => rule.method === upper && rule.pattern.test(cleanPath)
   );
 }
+
+/**
+ * Modules allowed in Reporting & Tracking Portal Mode (Read-Only).
+ * Operational entry screens (Invoicing, Cash Receipts, Cash Book, Purchases,
+ * CCV creation, Returns entry, Payroll, etc.) are hidden & redirected here.
+ */
+export const PORTAL_REPORTING_MODULES: ReadonlySet<string> = new Set([
+  // Primary unified Devotech Reports Hub
+  'devotech_reports',
+  // Detailed Reports & Tracking Views (Read-Only)
+  'distribution',
+  'ssr',
+  'sales_drops',
+  'aging_profit',
+  'smart_analytics',
+  'discount_claim_report',
+  'recovery_reports',
+  'party_ledger',
+  'item_ledger',
+  'short_expiry',
+  'license_alerts',
+  'mr_sales',
+  'salesman_reports',
+  'profit',
+  'deep_accounting',
+  'tax_register',
+  'banks',
+  'items',
+  'tracking',
+  'sas_export',
+  // Import & Admin Maintenance
+  'devotech_import',
+  'backup',
+  'audit',
+  'team',
+  'settings',
+  'repo_sync',
+]);
+
+export function isModuleAllowedInPortalMode(moduleId: string): boolean {
+  return PORTAL_REPORTING_MODULES.has(String(moduleId || '').trim());
+}
+
